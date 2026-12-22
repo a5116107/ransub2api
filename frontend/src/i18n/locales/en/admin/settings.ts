@@ -743,6 +743,7 @@ export default {
           recovery_reserve_percent: 'Global recovery reserve (%)',
           reserveHint: 'Only retries of previously failed declaration probes may use the global reserve. Site and credential limits still apply. Fractional capacity leaves at least one ordinary probe. New accounts, previews, quality answers and all grading (including retries) use the ordinary budget.',
           deferralHint: 'Budget pressure defers detection without penalizing the upstream, publishing a partial declaration, or extending previous evidence. A released slot is available again; consumed request quota is not refunded.',
+          limitReached: 'At the limit when checked: {items}.',
           minuteUsage: 'Requests this minute', dayUsage: 'Requests today (UTC)', activeUsage: 'Active requests',
           observedAt: 'Database observation: {value}', saved: 'Probe budget saved.',
           invalid: 'Enter whole numbers within the displayed limits; the reserve must be 0–80%.',

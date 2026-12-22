@@ -736,6 +736,7 @@ export default {
           recovery_reserve_percent: '全局恢复预留（%）',
           reserveHint: '仅上次倍率探测失败的账号复测可使用全局预留，仍受站点和凭据上限约束。小数容量取整时至少保留一个普通探测名额。新账号、配置预览、质量答题及所有判题（含重试）使用普通预算。',
           deferralHint: '预算不足会延期，不处罚上游、不发布部分声明、不延长旧证据。并发槽释放后可复用，已消耗的请求额度不退还。',
+          limitReached: '读取时已达上限：{items}。',
           minuteUsage: '本分钟调用', dayUsage: '今日调用（UTC）', activeUsage: '进行中请求',
           observedAt: '数据库观测时间：{value}', saved: '探测预算已保存。',
           invalid: '请输入范围内的整数，恢复预留须在 0–80% 之间。',

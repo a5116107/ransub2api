@@ -912,6 +912,58 @@ describe('Shared physical probe budgets', () => {
     expect(wrapper.get<HTMLInputElement>('#probe-budget-requests_per_day').element.value).toBe('800')
     expect(api.getMonitoringProbeBudget).toHaveBeenCalledTimes(1)
   })
+  it.each(['zh', 'en'])('flags only enforced limits in the last reading, not a draft, in %s', async locale => {
+    const full = { ...summary(), settings: { ...settings(), enabled: true, requests_per_minute: 17, concurrency: 2, tokens_per_day: 1200 } }
+    api.getMonitoringProbeBudget.mockResolvedValueOnce(full)
+    const wrapper = await open(locale)
+    const warning = () => wrapper.find('[data-testid="probe-budget-limit-reached"]')
+    const text = warning().text()
+    expect(text).toContain(locale === 'zh' ? '读取时已达上限' : 'At the limit when checked')
+    expect(text).toContain(locale === 'zh' ? '本分钟调用' : 'Requests this minute')
+    expect(text).toContain(locale === 'zh' ? '进行中请求' : 'Active requests')
+    expect(text).toContain(locale === 'zh' ? '今日已报告 Token' : 'Reported tokens today')
+    expect(text).not.toContain(locale === 'zh' ? '本分钟已报告 Token' : 'Reported tokens this minute')
+    expect(text).not.toContain(locale === 'zh' ? '今日调用' : 'Requests today')
+    await wrapper.get('#probe-budget-requests_per_minute').setValue(20)
+    await wrapper.get('[role="switch"]').trigger('click')
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click'); await flushPromises()
+    expect(warning().text()).toBe(text)
+    for (const value of [
+      { ...full, settings: { ...full.settings, enabled: false } },
+      { ...full, minute_used: 16, active_requests: 1, day_tokens: 1199 },
+      { ...full, minute_used: '17', active_requests: 2.5, day_tokens: undefined },
+    ]) {
+      api.getMonitoringProbeBudget.mockResolvedValueOnce(value)
+      await wrapper.get('[data-testid="probe-budget-refresh"]').trigger('click'); await flushPromises()
+      expect(warning().exists()).toBe(false)
+    }
+    expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+  })
+
+  it.each(['refresh', 'conflict', 'stale read', 'read error', 'zero time'])('withdraws old counts and queues after %s without discarding edits or replaying a write', async failure => {
+    const full = { ...summary(), settings: { ...settings(), enabled: true, requests_per_day: 123 }, coverage: coverage() }
+    api.getMonitoringProbeBudget.mockResolvedValueOnce(full)
+    const wrapper = await open('en')
+    expect(wrapper.find('[data-testid="probe-budget-group-queues"]').exists()).toBe(true)
+    const refresh = failure === 'refresh' || failure === 'zero time'
+    if (!refresh) await wrapper.get('#probe-budget-key_concurrency').setValue('7')
+    if (failure === 'conflict') api.updateMonitoringProbeBudget.mockRejectedValueOnce({ status: 409 })
+    else if (failure === 'stale read') api.getMonitoringProbeBudget.mockResolvedValueOnce(full)
+    else if (failure === 'zero time') api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...full, observed_at: '0001-01-01T00:00:00Z' })
+    else api.getMonitoringProbeBudget.mockRejectedValueOnce(new Error('unavailable'))
+    await wrapper.get(`[data-testid="probe-budget-${refresh ? 'refresh' : 'save'}"]`).trigger('click'); await flushPromises()
+    for (const key of ['usage', 'limit-reached', 'group-queues', 'capacity-verdict']) {
+      expect(wrapper.find(`[data-testid="probe-budget-${key}"]`).exists()).toBe(false)
+    }
+    expect(wrapper.get('[role="alert"]').text()).toContain(refresh ? 'Budget read failed' : failure === 'conflict' ? 'Another administrator' : 'usage refresh failed')
+    if (!refresh) expect(wrapper.get<HTMLInputElement>('#probe-budget-key_concurrency').element.value).toBe('7')
+    if (!refresh && failure !== 'conflict') expect(wrapper.get('[role="status"]').text()).toContain('saved')
+    await wrapper.get('[data-testid="probe-budget-refresh"]').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="probe-budget-usage"]').text()).toContain('17 / 600')
+    expect(wrapper.find('[data-testid="probe-budget-limit-reached"]').exists()).toBe(false)
+    expect(api.updateMonitoringProbeBudget).toHaveBeenCalledTimes(refresh ? 0 : 1)
+  })
+
   it.each(['en', 'zh'])('shows actual usage, unknown coverage and overshoot separately in %s', async locale => {
     api.getMonitoringProbeBudget.mockResolvedValue({ ...summary(), settings: { ...settings(), tokens_per_day: 1000 } })
     const wrapper = await open(locale)

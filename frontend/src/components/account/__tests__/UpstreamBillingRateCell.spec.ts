@@ -78,6 +78,24 @@ describe('UpstreamBillingRateCell', () => {
     expect(account.extra!.upstream_billing_probe!.fresh_until).toBe('2026-07-13T00:30:00Z')
     wrapper.unmount()
   })
+  it('reads the stored budget reason without inventing a retry date or exposing unknown fields', async () => {
+    const account = (reason: string, retry_at: string) => makeAccount({ extra: {
+      upstream_billing_probe_deferral: { reason, scope: 'global_day', retry_at }
+    } })
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account: account('token_limit', '0001-01-01T00:00:00Z'), now: Date.now() } })
+    const notice = () => wrapper.get('[data-testid="upstream-billing-deferral"]').text()
+    expect(notice()).toContain('admin.settings.upstreamBillingProbe.budget.token_limit')
+    expect(notice()).toContain('modelTrace.retryUnknown')
+    expect(notice()).not.toContain('budget_unavailable')
+    await wrapper.setProps({ account: account('PRIVATE_REASON', 'PRIVATE_TIME') })
+    expect(notice()).not.toContain('PRIVATE_')
+    expect(notice()).toContain('modelTrace.budgetReasonUnknown')
+    expect(notice()).not.toContain('Invalid Date')
+    await wrapper.setProps({ account: account('request_limit', '2026-11-18T00:00:00Z') })
+    expect(notice()).toContain('admin.settings.upstreamBillingProbe.budget.retryAt')
+    expect(notice()).not.toContain('retryUnknown')
+    wrapper.unmount()
+  })
   const scopeAccount = (conclusion: 'covered' | 'excluded' | 'unknown' | 'conflict' = 'covered'): Account => makeAccount({ extra: {
     upstream_billing_probe: {
       status: 'ok', received_at: '2026-07-13T00:00:00Z', fresh_until: '2026-07-13T01:00:00Z',

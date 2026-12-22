@@ -391,9 +391,9 @@ import scheduledTests from '@/api/admin/scheduledTests'
 import { accountLocation, focusAccountLink, positiveRouteID, useAccountJourney } from '@/router/upstreamWorkbench'
 import * as accountsAPI from '@/api/admin/accounts'
 import * as groupsAPI from '@/api/admin/groups'
-import { CANDY_PROMPT, STATE_PROBE_QUESTION, stateProbeVerdict, type StateProbeVerdict } from '@/utils/intelligenceTest'
+import { CANDY_PROMPT, DEFAULT_STATE_PROBE_CRON, STATE_PROBE_QUESTION, stateProbeVerdict, type StateProbeVerdict } from '@/utils/intelligenceTest'
 import { buildQualityRulePatch, copyQualityRuleConfig, qualityRuleFieldValue, qualityActionPayload, qualityUsesGroups, qualityUsesModelResults, qualityUsesRetestRest, defaultQualityBPS, qualityBPSError, qualityBPSForm, qualityJudgeConfigured, qualityRuleFields, type QualityRuleField } from '@/utils/qualityRulePatch'
-import { DEFAULT_STATE_PROBE_CRON } from '@/utils/intelligenceTest'
+import { readProbeDeferral } from '@/utils/monitoringProbeBudget'
 import QualityGroupReview from '@/components/admin/operations/QualityGroupReview.vue'
 import QualityOwnershipReview from '@/components/admin/operations/QualityOwnershipReview.vue'
 import QualityProbeSchedule from '@/components/admin/operations/QualityProbeSchedule.vue'
@@ -529,6 +529,7 @@ function readJudgeDependency(judgment: ScheduledTestResult['quality_judgment']) 
     beforeInventory.includes(d.reason) && d.candidate_accounts !== null ||
     d.reason === 'no_candidates' && d.candidate_accounts !== 0 ||
     d.reason === 'judge_request_failed' && (!d.failed_calls || d.failed_calls + d.budget_deferred_calls !== d.request_calls) ||
+    d.reason === 'judge_budget_deferred' && (!d.budget_deferred_calls || d.failed_calls + d.budget_deferred_calls !== d.request_calls) ||
     d.reason === 'all_slots_busy' && (!d.candidate_accounts || d.busy_accounts !== d.candidate_accounts)) return { ...unknown, reason: 'unsupported' }
   return { status: d.status, reason: d.reason, observation: d, counts: keys.map(key => [key, d[key]] as const) }
 }
@@ -894,7 +895,18 @@ function isProbeResult(result: ScheduledTestResult) { return result.pelican_conf
 function sampleIssue(result: ScheduledTestResult) {
   const cfg = result.pelican_config, judgment = result.quality_judgment
   if (result.status !== 'failed' || !cfg?.quality || (cfg.question_kind !== 'candy' && cfg.question_kind !== 'random_reasoning') ||
-    cfg.quality_429_streak || result.budget_deferral || judgment?.budget_deferral) return null
+    cfg.quality_429_streak || result.budget_deferral) return null
+  if (judgment?.budget_deferral) {
+    const denial = readProbeDeferral(judgment.budget_deferral)
+    if (!denial.reasonKey || denial.pluginUnmetered || cfg.quality_http_status || judgment.verdict !== 'unknown') return null
+    if (judgment.reason === 'answer_budget_deferred') {
+      return result.error_message === judgment.reason && !result.response_text && !judgment.kind && !judgment.dependency ? 'answerDeferred' : null
+    }
+    if (judgment.reason !== 'judge_budget_deferred' || result.error_message !== 'judge_inconclusive') return null
+    if (judgment.kind === 'jev') return judgment.dependency ? null : 'gradingDeferred'
+    const dependency = readJudgeDependency(judgment)
+    return dependency.status === 'blocked' && dependency.reason === judgment.reason ? 'gradingDeferred' : null
+  }
   if (!judgment) {
     if (result.response_text || result.error_message === 'answer_mismatch' || result.error_message === 'answer_budget_deferred' || isJudgeInconclusive(result)) return null
     if (cfg.quality_http_status === 402) return 'answerPaymentRequired'
@@ -910,7 +922,7 @@ function sampleIssue(result: ScheduledTestResult) {
 }
 function resultLabel(result: ScheduledTestResult) {
   if (!result.status) return t('qualityOps.notLoaded')
-  if (isJudgeBudgetDeferred(result)) return t('qualityOps.judgeBudgetDeferred')
+  if (isJudgeBudgetDeferred(result)) return t(`qualityOps.${sampleIssue(result) ?? 'judgeBudgetDeferred'}`)
   if (result.pelican_config?.quality_429_streak) return rateLimitLabel(result.pelican_config.quality_429_streak)
   if (result.status === 'skipped') return t(result.error_message === 'model_catalog_unavailable' ? 'qualityOps.catalogUnavailable' : result.error_message === 'model_unavailable' ? 'qualityOps.modelUnavailableSkipped' : 'qualityOps.modelUnsupportedSkipped')
   if (result.pelican_config?.question_kind === 'ciallo') {
@@ -1536,12 +1548,11 @@ function isJudgeBudgetDeferred(result: ScheduledTestResult) {
   return judgment?.verdict === 'unknown' && (judgment.reason === 'judge_budget_deferred' || judgment.reason === 'answer_budget_deferred')
 }
 function judgeBudgetExplanation(result: ScheduledTestResult) {
-  const denial = result.quality_judgment?.budget_deferral
-  const reasons = ['request_limit', 'recovery_reserve', 'concurrency_limit', 'budget_unavailable']
-  const reason = denial && reasons.includes(denial.reason) ? denial.reason : 'budget_unavailable'
-  const prefix = 'admin.settings.upstreamBillingProbe.budget'
-  const retryAt = typeof denial?.retry_at === 'string' ? Date.parse(denial.retry_at) : NaN
-  return `${t(`${prefix}.${reason}`)} ${Number.isFinite(retryAt) ? t(`${prefix}.retryAt`, { value: new Date(retryAt).toISOString() }) : t('qualityOps.judgeBudgetRetryUnknown')}`
+  const { reasonKey, retryAt, pluginUnmetered } = readProbeDeferral(result.quality_judgment?.budget_deferral)
+  const reason = t(reasonKey || 'admin.settings.upstreamBillingProbe.budget.budget_unavailable')
+  if (pluginUnmetered) return `${reason} ${t('modelTrace.pluginMeteringResume')}`
+  const retry = retryAt ? t('admin.settings.upstreamBillingProbe.budget.retryAt', { value: new Date(retryAt).toLocaleString() }) : t('qualityOps.judgeBudgetRetryUnknown')
+  return `${reason} ${retry}`
 }
 function selectJudgeKind(event: Event) {
   const judge = form.value.pelican_config.quality.judge

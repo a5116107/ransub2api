@@ -9,19 +9,15 @@
     <p v-if="error" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ error }}</p>
     <p v-if="notice" role="status" class="text-sm text-emerald-700 dark:text-emerald-300">{{ notice }}</p>
     <template v-if="summary">
-      <p class="text-sm font-medium text-gray-800 dark:text-gray-200" data-testid="probe-budget-mode">{{ t(`${prefix}.${summary.settings.enabled ? 'enforced' : 'observeOnly'}`) }}</p>
-      <div class="grid gap-4 sm:grid-cols-3" data-testid="probe-budget-usage">
-        <div v-for="counter in counters" :key="counter.label" class="min-w-0">
+      <p class="text-sm font-medium text-gray-800 dark:text-gray-200" data-testid="probe-budget-mode" aria-live="polite">
+        {{ t(`${prefix}.${summary.settings.enabled ? 'enforced' : 'observeOnly'}`) }}
+        <strong v-if="limitsReached" data-testid="probe-budget-limit-reached">{{ t(`${prefix}.limitReached`, { items: limitsReached }) }}</strong>
+      </p>
+      <div v-for="row in counterRows" :key="row.id" class="grid gap-4" :class="row.id === 'tokens' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'" :data-testid="`probe-budget-${row.id}`">
+        <div v-for="counter in row.items" :key="counter.label" class="min-w-0">
           <p class="text-sm text-gray-700 dark:text-gray-200">{{ t(`${prefix}.${counter.label}`) }}</p>
-          <p class="font-mono text-sm text-gray-900 dark:text-white">{{ counter.used }} / {{ counter.limit }}</p>
-          <progress class="h-2 w-full accent-blue-600" :aria-label="t(`${prefix}.${counter.label}`)" :value="counter.used" :max="counter.limit" />
-        </div>
-      </div>
-      <div class="grid gap-4 sm:grid-cols-2" data-testid="probe-budget-tokens">
-        <div v-for="counter in tokenCounters" :key="counter.label" class="min-w-0">
-          <p class="text-sm text-gray-700 dark:text-gray-200">{{ t(`${prefix}.${counter.label}`) }}</p>
-          <p class="font-mono text-sm text-gray-900 dark:text-white">{{ displayUsage(counter.used) }} / {{ counter.limit > 0 ? counter.limit : t(`${prefix}.unlimited`) }}</p>
-          <progress v-if="counter.limit > 0 && counter.used !== undefined" class="h-2 w-full accent-blue-600" :aria-label="t(`${prefix}.${counter.label}`)" :value="counter.used" :max="counter.limit" />
+          <p class="font-mono text-sm text-gray-900 dark:text-white">{{ displayUsage(counter.used) }} / {{ row.id === 'tokens' && counter.limit === 0 ? t(`${prefix}.unlimited`) : displayUsage(counter.limit) }}</p>
+          <progress v-if="hasLimit(counter)" class="h-2 w-full accent-blue-600" :aria-label="t(`${prefix}.${counter.label}`)" :value="counter.used" :max="counter.limit" />
         </div>
       </div>
       <p class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" data-testid="probe-budget-coverage">{{ t(`${prefix}.usageCoverage`, { reported: displayUsage(summary.usage_reported), unknown: displayUsage(summary.usage_unknown), pending: displayUsage(summary.usage_pending) }) }}</p>
@@ -221,6 +217,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
+import { isProbeTimestamp } from '@/utils/monitoringProbeBudget'
 import Toggle from '@/components/common/Toggle.vue'
 import MonitoringProbeQueueRuntime from './MonitoringProbeQueueRuntime.vue'
 import type { MonitoringProbeBudgetSummary, MonitoringProbeCoverage, MonitoringProbeCandidateDimension, UsageMonitoringRuntime, OllamaMonitoringRuntime } from '@/types/monitoringProbeBudget'
@@ -340,7 +337,7 @@ const cnRuntimeInterval = computed(() => {
 })
 const cnInventory = computed(() => {
   const scan = cnRuntime.value?.last_scan
-  return scan && typeof scan.complete === 'boolean' && Number.isFinite(Date.parse(scan.observed_at)) &&
+  return scan && typeof scan.complete === 'boolean' && isProbeTimestamp(scan.observed_at) &&
     [scan.targets, scan.balance_targets, scan.quota_targets].every(value => Number.isSafeInteger(value) && value >= 0) &&
     scan.targets === scan.balance_targets + scan.quota_targets ? scan : null
 })
@@ -354,7 +351,7 @@ const cnPriority = computed(() => {
 // Both activity-driven runners expose the same bounded observation. Neither
 // this presentation nor a successful scan forecasts future physical calls.
 function usageRuntimeView(kind: 'ollama' | 'opencode', raw: UsageMonitoringRuntime | OllamaMonitoringRuntime | null | undefined) {
-  const runtime = raw?.version === 1 && raw.scope === 'responding_process' && Number.isFinite(Date.parse(raw.observed_at)) ? raw : null
+  const runtime = raw?.version === 1 && raw.scope === 'responding_process' && isProbeTimestamp(raw.observed_at) ? raw : null
   const state = runtime?.state && ['running', 'stopping', 'stopped', 'not_started', 'unavailable'].includes(runtime.state) ? runtime.state : 'unknown'
   const periodicState = runtime?.periodic_state && ['enabled', 'disabled', 'role_disabled', 'not_started', 'stopping', 'stopped'].includes(runtime.periodic_state) ? runtime.periodic_state : 'unknown'
   const refreshes = runtime && Number.isSafeInteger(runtime.active_refreshes) && runtime.active_refreshes >= 0 && runtime.active_refreshes <= 4 ? runtime.active_refreshes : null
@@ -362,7 +359,7 @@ function usageRuntimeView(kind: 'ollama' | 'opencode', raw: UsageMonitoringRunti
     [runtime.pending_rate_limit_probes, runtime.active_rate_limit_probes].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value >= 0) &&
     typeof runtime.active_rate_limit_probes === 'number' && runtime.active_rate_limit_probes <= 1 && refreshes !== null
     ? { pending: runtime.pending_rate_limit_probes as number, active: runtime.active_rate_limit_probes, refreshes } : null
-  const lastScan = runtime?.last_scan && Number.isFinite(Date.parse(runtime.last_scan.observed_at)) ? runtime.last_scan : null
+  const lastScan = runtime?.last_scan && isProbeTimestamp(runtime.last_scan.observed_at) ? runtime.last_scan : null
   const scanState = lastScan?.state && ['observed', 'disabled', 'not_leader', 'coordination_unavailable', 'settings_unavailable', 'inventory_unavailable'].includes(lastScan.state) ? lastScan.state : 'unknown'
   const limit = runtime?.scan_limit
   const scan = lastScan && scanState === 'observed' && typeof lastScan.limit_reached === 'boolean' &&
@@ -375,7 +372,7 @@ function usageRuntimeView(kind: 'ollama' | 'opencode', raw: UsageMonitoringRunti
 const usageRuntimes = computed(() => [usageRuntimeView('ollama', coverage.value?.ollama_usage), usageRuntimeView('opencode', coverage.value?.opencode_usage)])
 const responsesRuntime = computed(() => {
   const runtime = coverage.value?.responses_capability
-  return runtime?.version === 1 && runtime.scope === 'responding_process' && Number.isFinite(Date.parse(runtime.observed_at)) ? runtime : null
+  return runtime?.version === 1 && runtime.scope === 'responding_process' && isProbeTimestamp(runtime.observed_at) ? runtime : null
 })
 const responsesCounts = computed(() => {
   const r = responsesRuntime.value
@@ -400,17 +397,36 @@ const responsesLastStarted = computed(() => responsesCounts.value && responsesCo
 const responsesLastFinished = computed(() => responsesCounts.value && responsesCounts.value.finished > 0 ? responsesRuntime.value?.last_finished_at ?? undefined : undefined)
 const error = ref('')
 const notice = ref('')
-const counters = computed(() => summary.value ? [
-  { label: 'minuteUsage', used: summary.value.minute_used, limit: summary.value.settings.requests_per_minute },
-  { label: 'dayUsage', used: summary.value.day_used, limit: summary.value.settings.requests_per_day },
-  { label: 'activeUsage', used: summary.value.active_requests, limit: summary.value.settings.concurrency },
-] : [])
-const tokenCounters = computed(() => summary.value ? [
-  { label: 'minuteTokens', used: summary.value.minute_tokens, limit: summary.value.settings.tokens_per_minute ?? 0 },
-  { label: 'dayTokens', used: summary.value.day_tokens, limit: summary.value.settings.tokens_per_day ?? 0 },
-] : [])
+const counterRows = computed(() => {
+  const current = summary.value
+  if (!current) return []
+  const { settings } = current
+  return [
+    { id: 'usage', items: [
+      { label: 'minuteUsage', used: current.minute_used, limit: settings.requests_per_minute },
+      { label: 'dayUsage', used: current.day_used, limit: settings.requests_per_day },
+      { label: 'activeUsage', used: current.active_requests, limit: settings.concurrency },
+    ] },
+    { id: 'tokens', items: [
+      { label: 'minuteTokens', used: current.minute_tokens, limit: settings.tokens_per_minute },
+      { label: 'dayTokens', used: current.day_tokens, limit: settings.tokens_per_day },
+    ] },
+  ]
+})
+function hasLimit({ used, limit }: { used: number; limit: number }) {
+  return measured(used) && measured(limit) && limit > 0
+}
+function measured(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+const limitsReached = computed(() => {
+  if (summary.value?.settings.enabled !== true) return ''
+  return counterRows.value.flatMap(row => row.items)
+    .filter(counter => hasLimit(counter) && counter.used >= counter.limit)
+    .map(({ label }) => t(`${prefix}.${label}`)).join(' · ')
+})
 function displayUsage(value: number | null | undefined) {
-  return Number.isSafeInteger(value) && Number(value) >= 0 ? value : t(`${prefix}.unknownUsage`)
+  return measured(value) ? value : t(`${prefix}.unknownUsage`)
 }
 
 function capacityReason(reason: string) {
@@ -419,7 +435,7 @@ function capacityReason(reason: string) {
 }
 
 function displayWindow(value: string | undefined) {
-  return value && Number.isFinite(Date.parse(value)) ? value : t(`${prefix}.unknownUsage`)
+  return value && isProbeTimestamp(value) ? value : t(`${prefix}.unknownUsage`)
 }
 
 function validateForm() {
@@ -443,9 +459,28 @@ async function preview() {
   error.value = notice.value = ''
   try { await compileCoverage() }
   catch (cause: unknown) {
-    coverage.value = null
-    error.value = t(`${prefix}.${(cause as { status?: number })?.status === 409 ? 'conflict' : 'capacityPreviewFailed'}`)
+    const conflict = (cause as { status?: number })?.status === 409
+    if (conflict) clearObservation()
+    else coverage.value = null
+    error.value = t(`${prefix}.${conflict ? 'conflict' : 'capacityPreviewFailed'}`)
   } finally { previewing.value = false }
+}
+
+function clearObservation() {
+  summary.value = null
+  coverage.value = null
+}
+
+async function readObservation(savedRevision?: number) {
+  clearObservation()
+  const next = await adminAPI.accounts.getMonitoringProbeBudget()
+  if (!isProbeTimestamp(next.observed_at) || !measured(next.settings.revision) || typeof next.settings.enabled !== 'boolean' ||
+      (savedRevision !== undefined && next.settings.revision !== savedRevision)) return false
+  Object.assign(form, next.settings)
+  summary.value = next
+  coverage.value = next.coverage?.budget_revision === next.settings.revision ? next.coverage : null
+  coverageKey.value = JSON.stringify(form)
+  return true
 }
 
 async function load() {
@@ -453,11 +488,8 @@ async function load() {
   loading.value = true
   error.value = notice.value = ''
   try {
-    summary.value = await adminAPI.accounts.getMonitoringProbeBudget()
-    Object.assign(form, summary.value.settings)
-    coverage.value = summary.value.coverage ?? null
-    coverageKey.value = JSON.stringify(form)
-    loaded.value = true
+    if (await readObservation()) loaded.value = true
+    else error.value = t(`${prefix}.loadFailed`)
   } catch {
     error.value = t(`${prefix}.loadFailed`)
   } finally {
@@ -483,15 +515,13 @@ async function save() {
     notice.value = t(`${prefix}.saved`)
     // A failed read must not turn a completed policy write into a failed save.
     try {
-      summary.value = await adminAPI.accounts.getMonitoringProbeBudget()
-      coverage.value = summary.value.coverage ?? null
-      coverageKey.value = JSON.stringify(form)
-    }
-    catch { error.value = t(`${prefix}.summaryFailed`) }
+      if (!await readObservation(form.revision)) error.value = t(`${prefix}.summaryFailed`)
+    } catch { error.value = t(`${prefix}.summaryFailed`) }
   } catch (cause: unknown) {
     const failure = cause as { status?: number; reason?: string }
     const changedCapacity = failure?.reason === 'MONITORING_PROBE_COVERAGE_IMPOSSIBLE'
-    if (changedCapacity || !previewCompleted) coverage.value = null
+    if (failure?.status === 409) clearObservation()
+    else if (changedCapacity || !previewCompleted) coverage.value = null
     error.value = t(`${prefix}.${failure?.status === 409 ? 'conflict' : changedCapacity ? 'capacityBlocked' : !previewCompleted ? 'capacityPreviewFailed' : 'saveFailed'}`)
   } finally {
     saving.value = false

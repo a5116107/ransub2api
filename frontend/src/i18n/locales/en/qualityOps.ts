@@ -412,6 +412,8 @@ export default {
   "configureJudge": "Select a grading group and model and enter grading instructions",
   "judgeModelsUnavailable": "Model suggestions are unavailable; enter a model ID supported by the grading group",
   "judgeReason": "Grading reason",
+  "answerDeferred": "Answer deferred by budget",
+  "gradingDeferred": "Grading deferred by budget",
   "judgeBudgetDeferred": "Detection deferred",
   "judgeBudgetDeferredHint": "The local shared budget deferred answer generation or grading. Answer quality remains unknown; no upstream penalty, evidence renewal or recovery is granted. The existing plan controls subsequent detection.",
   "judgeBudgetRetryUnknown": "No verifiable earliest retry time is available.",

@@ -103,8 +103,10 @@
     </div>
     <details v-if="deferral" class="my-1 max-w-sm text-xs text-amber-800 dark:text-amber-300" data-testid="upstream-billing-deferral">
       <summary class="cursor-pointer">{{ t('admin.settings.upstreamBillingProbe.budget.deferred') }}</summary>
-      <p class="mt-1">{{ t(`admin.settings.upstreamBillingProbe.budget.${deferralReason}`) }}</p>
-      <p>{{ t('admin.settings.upstreamBillingProbe.budget.retryAt', { value: formatDate(deferral.retry_at) }) }}</p>
+      <p class="mt-1">{{ t(deferral.reasonKey || 'modelTrace.budgetReasonUnknown') }}</p>
+      <p v-if="deferral.pluginUnmetered">{{ t('modelTrace.pluginMeteringResume') }}</p>
+      <p v-else-if="deferral.retryAt">{{ t('admin.settings.upstreamBillingProbe.budget.retryAt', { value: new Date(deferral.retryAt).toLocaleString() }) }}</p>
+      <p v-else>{{ t('modelTrace.retryUnknown') }}</p>
       <p>{{ t('admin.settings.upstreamBillingProbe.budget.deferralHint') }}</p>
     </details>
     <details v-if="isMultiGroup" class="my-1 max-w-sm text-xs" data-testid="upstream-billing-groups">
@@ -236,6 +238,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { getPlatformSpec } from '@/constants/platformCatalog'
 import { formatMultiplier } from '@/utils/formatters'
+import { readProbeDeferral } from '@/utils/monitoringProbeBudget'
 import type { UpstreamBillingData, Account, UpstreamBalanceData, UpstreamBalanceSnapshot, UpstreamBillingProbeSnapshot } from '@/types'
 
 const props = withDefaults(defineProps<{
@@ -261,8 +264,10 @@ const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000
 const eligible = computed(() => props.account.type === 'apikey' || props.account.type === 'gateway')
 const newAPIGateway = computed(() => props.account.type === 'gateway' && props.account.credentials?.upstream_kind === 'new_api')
 const snapshot = computed<UpstreamBillingProbeSnapshot | undefined>(() => props.account.extra?.upstream_billing_probe)
-const deferral = computed(() => props.account.extra?.upstream_billing_probe_deferral)
-const deferralReason = computed(() => ['request_limit', 'recovery_reserve', 'concurrency_limit', 'budget_unavailable'].includes(deferral.value?.reason ?? '') ? deferral.value!.reason : 'budget_unavailable')
+const deferral = computed(() => {
+  const value = props.account.extra?.upstream_billing_probe_deferral
+  return value && readProbeDeferral(value)
+})
 const data = computed(() => snapshot.value?.data)
 const applicability = computed(() => data.value?.rate_applicability)
 const manualApplicability = computed(() => props.account.extra?.upstream_billing_manual_applicability)

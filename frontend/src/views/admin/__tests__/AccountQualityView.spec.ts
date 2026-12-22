@@ -2272,6 +2272,68 @@ describe('quality operations', () => {
     expect(wrapper.text()).not.toContain('qualityOps.wrongAnswer')
     wrapper.unmount()
   })
+  const dayLimit = { reason: 'token_limit', scope: 'global_day', retry_at: '2026-11-18T00:00:00Z' }
+  const deferredAnswer = { verdict: 'unknown', reason: 'answer_budget_deferred', budget_deferral: dayLimit }
+  const deferredGrading = { ...noGrader, reason: 'judge_budget_deferred', budget_deferral: dayLimit, dependency: {
+    ...noGrader.dependency, reason: 'judge_budget_deferred', candidate_accounts: 1, slot_checks: 1, request_calls: 1, budget_deferred_calls: 1 } }
+  it.each([
+    { label: 'answerDeferred', judgment: deferredAnswer, answer: '' },
+    { label: 'gradingDeferred', judgment: deferredGrading, answer: '21' },
+    { label: 'gradingDeferred', judgment: { ...deferredGrading, kind: 'jev', dependency: undefined }, answer: '21' },
+  ])('distinguishes $label before fetching content and keeps the result neutral', async ({ label, judgment, answer }) => {
+    const op = { ...failedRound, error_message: answer ? 'judge_inconclusive' : 'answer_budget_deferred', quality_judgment: judgment }
+    vi.mocked(listQualityOperations).mockResolvedValueOnce({ items: [op] as any, next_cursor: 0 })
+    vi.mocked(scheduledTests.getResult).mockResolvedValueOnce({ ...op, response_text: answer } as any)
+    const wrapper = mountView(); await flushPromises()
+    const row = wrapper.get('[data-operation-id="103"]')
+    expect(row.get('.cell-secondary').text()).toBe(`qualityOps.${label}`)
+    expect(row.get('.test-count').classes()).toContain('test-neutral')
+    expect(scheduledTests.getResult).not.toHaveBeenCalled()
+    await row.get('.detail-button').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="quality-round-overview"]').text()).toContain(`qualityOps.${label}`)
+    expect(wrapper.get('[data-testid="quality-result-badge"]').classes()).toContain('tone-neutral')
+    const message = wrapper.get('[data-testid="quality-judge-budget-deferral"]').text()
+    expect(message).toContain('admin.settings.upstreamBillingProbe.budget.token_limit')
+    expect(message).toContain('admin.settings.upstreamBillingProbe.budget.retryAt')
+    expect(message).not.toContain('budget_unavailable')
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe(`qualityOps.${label}`)
+    expect(wrapper.get('.response-content').text()).toBe(answer || 'qualityOps.budgetNoAnswer')
+    wrapper.unmount()
+  })
+  it('keeps missing, mixed or conflicting budget evidence out of the round reason', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    const grading = { ...failedRound, error_message: 'judge_inconclusive', quality_judgment: deferredGrading }
+    for (const change of [{ total_count: 2, result_ids: [103, 102] }, { expected_count: 2 }, { quality_429_streak: 1 },
+      { status: 'success' }, { error_message: 'answer_mismatch' }, { budget_deferral: dayLimit },
+      { pelican_config: { ...failedRound.pelican_config, quality_http_status: 503 } }]) {
+      expect(vm.roundResult({ ...grading, ...change }).label).toBe('qualityOps.roundInconclusive')
+    }
+    for (const change of [{ verdict: 'incorrect' }, { dependency: undefined }, { dependency: noGrader.dependency },
+      { dependency: { ...deferredGrading.dependency, budget_deferred_calls: 0 } }, { kind: 'jev' },
+      { budget_deferral: undefined }, { budget_deferral: { ...dayLimit, reason: 'constructor' } },
+      { budget_deferral: { ...dayLimit, scope: 'system' } }, { budget_deferral: { ...dayLimit, scope: 'PRIVATE' } }]) {
+      expect(vm.roundResult({ ...grading, quality_judgment: { ...deferredGrading, ...change } }).label).toBe('qualityOps.roundInconclusive')
+    }
+    const answering = { ...failedRound, error_message: 'answer_budget_deferred', quality_judgment: deferredAnswer }
+    for (const change of [{ response_text: 'partial' }, { error_message: 'judge_inconclusive' },
+      { quality_judgment: { ...deferredAnswer, dependency: noGrader.dependency } }]) {
+      expect(vm.roundResult({ ...answering, ...change }).label).toBe('qualityOps.roundInconclusive')
+    }
+    expect(vm.roundResult({ ...grading, pelican_config: { ...failedRound.pelican_config, quality_batch: { decision: 'pending' } } }).label).toBe('qualityOps.outcomes.comparison_pending')
+    wrapper.unmount()
+  })
+  it('keeps the reason but never promises retries from zero time or unmetered plugins', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    const explain = (denial: typeof dayLimit) => vm.judgeBudgetExplanation({ quality_judgment: { ...deferredAnswer, budget_deferral: denial } })
+    const zero = explain({ ...dayLimit, retry_at: '0001-01-01T00:00:00Z' })
+    expect(zero).toContain('admin.settings.upstreamBillingProbe.budget.token_limit')
+    expect(zero).toContain('qualityOps.judgeBudgetRetryUnknown')
+    const plugin = explain({ ...dayLimit, reason: 'plugin_metering_unavailable', scope: 'plugin' })
+    expect(plugin).toContain('modelTrace.pluginMeteringReason')
+    expect(plugin).toContain('modelTrace.pluginMeteringResume')
+    expect(plugin).not.toContain('retryAt')
+    wrapper.unmount()
+  })
   it('never promotes the latest sample to a mixed, partial or inconsistent round', async () => {
     const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
     const sample = { ...failedRound, error_message: 'judge_inconclusive', quality_judgment: noGrader }

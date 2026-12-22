@@ -412,6 +412,8 @@ export default {
   "configureJudge": "请选择判题分组、模型并填写判题提示词",
   "judgeModelsUnavailable": "暂时无法加载模型候选，可直接输入判题分组支持的模型 ID",
   "judgeReason": "判题理由",
+  "answerDeferred": "答题因预算延期",
+  "gradingDeferred": "判题因预算延期",
   "judgeBudgetDeferred": "检测已延期",
   "judgeBudgetDeferredHint": "本地共享预算暂不允许答题或判题，答案质量未知；不处罚上游、不续期旧通过证据，也不触发恢复。后续检测由原计划执行。",
   "judgeBudgetRetryUnknown": "尚无可核对的最早重试时间。",

@@ -264,13 +264,17 @@ func TestQualityJudgeDependencySharedProductRetestsPostgres(t *testing.T) {
 	settings.KeyRequestsPerMinute, settings.SiteRequestsPerMinute = 1000, 1000
 	_, err := budget.SaveSettings(ctx, settings)
 	require.NoError(t, err)
-	tester := service.NewAccountTestService(accounts, nil, nil, nil, nil, repository.NewHTTPUpstream(cfg), cfg, nil)
-	tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
-	scheduled := service.ProvideScheduledTestService(plans, results, nil, tester)
-	slots := service.NewConcurrencyService(nil)
-	judge := service.NewQualityJudgeService(accounts, groups, slots, tester, nil, budget)
-	runner := service.ProvideScheduledTestRunnerService(plans, scheduled, tester, nil, cfg, judge, nil, nil, &service.ChannelMonitorV2Service{}, slots, nil)
-	t.Cleanup(runner.Stop)
+	newWorker := func() (*service.ScheduledTestService, *service.ScheduledTestRunnerService) {
+		tester := service.NewAccountTestService(accounts, nil, nil, nil, nil, repository.NewHTTPUpstream(cfg), cfg, nil)
+		tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
+		scheduled := service.ProvideScheduledTestService(plans, results, nil, tester)
+		slots := service.NewConcurrencyService(nil)
+		judge := service.NewQualityJudgeService(accounts, groups, slots, tester, nil, budget)
+		runner := service.ProvideScheduledTestRunnerService(plans, scheduled, tester, nil, cfg, judge, nil, nil, &service.ChannelMonitorV2Service{}, slots, nil)
+		t.Cleanup(runner.Stop)
+		return scheduled, runner
+	}
+	scheduled, runner := newWorker()
 	var group int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('Shared product','openai','active') RETURNING id`).Scan(&group))
 	exec := func(query string, args ...any) {
@@ -395,13 +399,18 @@ func TestQualityJudgeDependencySharedProductRetestsPostgres(t *testing.T) {
 	require.Equal(t, 99, priority)
 	// The operator sees rounds, not retries. Verify the public history shape
 	// without requiring a second detail request to classify each failure.
-	router := gin.New()
-	router.GET("/api/v1/admin/account-quality-results", admin.NewScheduledTestHandler(scheduled).ListQualityHistory)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/admin/account-quality-results", nil))
-	require.Equal(t, http.StatusOK, w.Code)
-	var page service.QualityHistoryPage
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+	readPage := func() service.QualityHistoryPage {
+		t.Helper()
+		router := gin.New()
+		router.GET("/api/v1/admin/account-quality-results", admin.NewScheduledTestHandler(scheduled).ListQualityHistory)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/admin/account-quality-results", nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		var page service.QualityHistoryPage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+		return page
+	}
+	page := readPage()
 	require.Len(t, page.Items, 25)
 	reasons := make(map[string]int)
 	for _, op := range page.Items {
@@ -462,4 +471,87 @@ func TestQualityJudgeDependencySharedProductRetestsPostgres(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
 	require.Zero(t, downstream)
 	t.Logf("17 shared grading rules: rounds=%d answers=%d grades=%d budget=%d unknown=%d tokens=%d active=%d downstream=%d", len(page.Items), answers.Load(), grades.Load(), summary.DayUsed, summary.UsageUnknown, summary.DayTokens, summary.ActiveRequests, downstream)
+
+	// The last five tokens pay for the answer, not a second grading call.
+	// Recreate the worker against the same database before the next claim.
+	rule = rules[6]
+	passed := run(rule, "passed", true)
+	settings = summary.Settings
+	settings.TokensPerDay = summary.DayTokens + 10 + 5
+	settings, err = budget.SaveSettings(ctx, settings)
+	require.NoError(t, err)
+	checkUsage := func(extraAnswers, extraGrades int32) {
+		t.Helper()
+		current, err := budget.Summary(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 27+extraAnswers, answers.Load())
+		require.EqualValues(t, 5+extraGrades, grades.Load())
+		calls := int64(extraAnswers + extraGrades)
+		require.Equal(t, summary.DayUsed+calls, current.DayUsed)
+		require.Equal(t, summary.DayTokens+5*calls, current.DayTokens)
+		require.Equal(t, summary.UsageReported+calls, current.UsageReported)
+		require.Equal(t, summary.UsageUnknown, current.UsageUnknown)
+		require.Zero(t, current.ActiveRequests)
+		require.Zero(t, current.UsagePending)
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
+		require.Zero(t, downstream)
+		t.Logf("shared daily limit: answers=%d grades=%d budget=%d tokens=%d unknown=%d active=%d pending=%d downstream=%d", answers.Load(), grades.Load(), current.DayUsed, current.DayTokens, current.UsageUnknown, current.ActiveRequests, current.UsagePending, downstream)
+	}
+	grading := run(rule, "inconclusive", true)
+	require.Equal(t, "21", grading.ResponseText)
+	checkUsage(2, 1)
+	runner.Stop()
+	budget = repository.NewMonitoringProbeBudgetRepository(db)
+	scheduled, runner = newWorker()
+	answer := run(rule, "inconclusive", true)
+	require.Empty(t, answer.ResponseText)
+	checkUsage(2, 1)
+	page = readPage()
+	require.Len(t, page.Items, 27) // one deleted account's earlier round is hidden
+	for idx, sample := range []*service.ScheduledTestResult{answer, grading} {
+		op := page.Items[idx]
+		require.Equal(t, []int64{sample.ID}, op.ResultIDs)
+		require.True(t, op.RoundComplete)
+		require.Equal(t, 1, op.TotalCount)
+		require.Zero(t, op.PassedCount)
+		require.Zero(t, op.SkippedCount)
+		require.Empty(t, op.ResponseText)
+		require.Equal(t, "inconclusive", op.QualityAction)
+		require.Equal(t, "failed", op.Status)
+		require.Equal(t, sample.QualityJudgment, op.QualityJudgment)
+		j := op.QualityJudgment
+		require.NotNil(t, j)
+		require.Equal(t, "unknown", j.Verdict)
+		require.NotNil(t, j.BudgetDeferral)
+		require.Equal(t, "token_limit", j.BudgetDeferral.Reason)
+		require.Equal(t, "global_day", j.BudgetDeferral.Scope)
+		require.True(t, j.BudgetDeferral.RetryAt.Equal(summary.ObservedAt.UTC().Truncate(24*time.Hour).Add(24*time.Hour)))
+		if sample == answer {
+			require.Empty(t, j.Kind)
+			require.Nil(t, j.Dependency)
+			require.Equal(t, "answer_budget_deferred", op.ErrorMessage)
+			require.Equal(t, op.ErrorMessage, j.Reason)
+		} else {
+			require.Equal(t, "llm", j.Kind)
+			require.Equal(t, "judge_inconclusive", op.ErrorMessage)
+			require.Equal(t, "judge_budget_deferred", j.Reason)
+			require.NotNil(t, j.Dependency)
+			require.Equal(t, "blocked", j.Dependency.Status)
+			require.Equal(t, j.Reason, j.Dependency.Reason)
+			require.Equal(t, 1, j.Dependency.BudgetDeferredCalls)
+			require.Equal(t, 1, j.Dependency.RequestCalls)
+			require.Zero(t, j.Dependency.FailedCalls)
+		}
+	}
+	original, err := scheduled.GetResult(ctx, rule.ID, passed.ID)
+	require.NoError(t, err)
+	require.NotNil(t, original.PelicanConfig.QualityMeasurement)
+	require.Equal(t, passed.PelicanConfig.QualityMeasurement.ValidUntil, original.PelicanConfig.QualityMeasurement.ValidUntil)
+	settings.TokensPerDay = summary.Settings.TokensPerDay
+	_, err = budget.SaveSettings(ctx, settings)
+	require.NoError(t, err)
+	recovered := run(rule, "passed", true)
+	require.Equal(t, "success", recovered.Status)
+	require.Greater(t, recovered.ID, answer.ID)
+	checkUsage(3, 2)
 }

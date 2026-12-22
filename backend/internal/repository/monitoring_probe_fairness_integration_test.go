@@ -942,6 +942,10 @@ func TestMonitoringProbeBudgetSharedWaitSkipsIneligibleHead(t *testing.T) {
 			}
 			_, err := repo.SaveSettings(t.Context(), policy)
 			require.NoError(t, err)
+			// The seed can block the head only while both use the same UTC bucket.
+			_, nextMinute := installMonitoringBudgetWindowClock(t, db, false, false)
+			_, err = db.ExecContext(t.Context(), `UPDATE fixture_budget_window_clock SET after_at=before_at`)
+			require.NoError(t, err)
 			head := service.MonitoringProbeBudgetRequest{SiteHash: "blocked-site", KeyHashes: []string{"blocked-key"}}
 			candidate := service.MonitoringProbeBudgetRequest{SiteHash: "independent-site", KeyHashes: []string{"independent-key"}}
 			var active string
@@ -988,6 +992,42 @@ func TestMonitoringProbeBudgetSharedWaitSkipsIneligibleHead(t *testing.T) {
 			} else {
 				require.Equal(t, 1, count, "do not retire another call's still-live ticket")
 			}
+			if blocked != "key_tokens" {
+				return
+			}
+
+			// After rollover the original review is eligible again. Later work
+			// must wait for it, without consuming any of the new minute's budget.
+			_, err = db.ExecContext(t.Context(), `UPDATE fixture_budget_window_clock SET after_at=$1`, nextMinute)
+			require.NoError(t, err)
+			later := &monitoringBudgetWaiter{id: uuid.NewString(), deadline: time.Now().Add(time.Second)}
+			first := &monitoringBudgetWaiter{id: oldID, queued: true, deadline: later.deadline}
+			r := repo.(*monitoringProbeBudgetRepository)
+			id, err = r.acquire(t.Context(), candidate, later)
+			require.Empty(t, id)
+			var denial *service.MonitoringProbeBudgetDenial
+			require.ErrorAs(t, err, &denial)
+			require.Equal(t, "concurrency_limit", denial.Reason)
+			require.Equal(t, 2, monitoringFairWaiters(t, db))
+			checkUsage := func(wantUsed, wantTokens int64) {
+				t.Helper()
+				var used, tokens int64
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COALESCE(sum(used) FILTER (WHERE bucket_start=$1),0),sum(tokens_used)
+ FROM monitoring_probe_budget_counters WHERE dimension='global_minute'`, nextMinute.Truncate(time.Minute)).Scan(&used, &tokens))
+				require.Equal(t, wantUsed, used)
+				require.Equal(t, wantTokens, tokens)
+			}
+			checkUsage(0, 7)
+			id, err = r.acquire(t.Context(), head, first)
+			require.NoError(t, err)
+			require.Equal(t, oldID, id)
+			require.NoError(t, repo.Release(t.Context(), id, service.MonitoringProbeTokenUsage{Tokens: 7, Reported: true}))
+			id, err = r.acquire(t.Context(), candidate, later)
+			require.NoError(t, err)
+			require.Equal(t, later.id, id)
+			require.NoError(t, repo.Release(t.Context(), id, service.MonitoringProbeTokenUsage{}))
+			require.Zero(t, monitoringFairWaiters(t, db))
+			checkUsage(2, 14)
 		})
 	}
 }

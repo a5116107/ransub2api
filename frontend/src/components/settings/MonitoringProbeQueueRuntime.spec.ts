@@ -166,6 +166,58 @@ it('does not renew scan or waiting times on refresh, and drops the previous inst
   expect(wrapper.find('[data-testid="group-queue-cycle-v2"]').exists()).toBe(false)
 })
 
+it.each(['0001-01-01T00:00:00Z', '2026-02-29T00:00:00Z', '2026-11-23T24:00:00Z', '2026-11-23T15:00:00', '2026-11-23', '0', 'PRIVATE_TIME'])(
+  'keeps valid queue counts but rejects the unverified retry or scan time %s', async value => {
+    const queue = runtime()
+    queue.cycle!.budget_deferral!.retry_at = value
+    const wrapper = open({ v2: queue })
+    const notice = wrapper.getComponent(MonitoringProbeBudgetNotice)
+    expect(notice.text()).toContain('reported token budget')
+    expect(notice.text()).toContain('Retry time is unknown')
+    expect(notice.find('time').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="group-queue-cycle-v2"]').exists()).toBe(true)
+    const invalid = runtime()
+    invalid.last_scan!.observed_at = value
+    await wrapper.setProps({ queues: { v2: invalid } })
+    expect(wrapper.find('[data-testid="group-queue-scan-v2"]').exists()).toBe(false)
+  })
+
+it.each([null, undefined, 0])('retains counts and the reason when retry_at is %s', retry_at => {
+  const queue = runtime()
+  Object.assign(queue.cycle!.budget_deferral!, { retry_at })
+  const wrapper = open({ v2: queue })
+  expect(wrapper.get('[data-testid="group-queue-cycle-v2"]').findAll('dd').map(n => n.text())).toEqual(['4', '0', '4', '2'])
+  const notice = wrapper.getComponent(MonitoringProbeBudgetNotice)
+  expect(notice.text()).toContain('reported token budget')
+  expect(notice.text()).toContain('Retry time is unknown')
+  expect(notice.find('time').exists()).toBe(false)
+})
+
+it.each([
+  ['budget_paused', 'key_minute', 'Unknown'], ['budget_paused', 'site_minute', 'Unknown'],
+  ['deferred', 'global_day', 'Unknown'], ['deferred', 'key_minute', 'Some probes deferred'],
+  ['budget_paused', 'PRIVATE_SCOPE', 'Unknown'],
+])('checks %s against the reported %s scope without discarding counts', (state, scope, expected) => {
+  const queue = runtime()
+  queue.state = state
+  queue.cycle!.budget_deferral!.scope = scope
+  const wrapper = open({ v2: queue })
+  expect(wrapper.get('[data-testid="group-queue-state-v2"]').text()).toBe(expected)
+  expect(wrapper.get('[data-testid="group-queue-cycle-v2"]').findAll('dd').map(n => n.text())).toEqual(['4', '0', '4', '2'])
+  if (scope === 'PRIVATE_SCOPE') {
+    expect(wrapper.text()).not.toContain('PRIVATE_')
+    expect(wrapper.getComponent(MonitoringProbeBudgetNotice).find('time').exists()).toBe(false)
+  }
+})
+
+it('recognizes a valid offset and nanosecond retry on a leap day', () => {
+  const queue = runtime()
+  const retry = '2028-02-29T00:01:02.123456789+08:00'
+  queue.cycle!.budget_deferral!.retry_at = retry
+  const notice = open({ v2: queue }).getComponent(MonitoringProbeBudgetNotice)
+  expect(notice.get('time').attributes('datetime')).toBe(retry)
+})
+
 it('sanitizes unknown deferral reasons and scopes through the existing notice', () => {
   const value = runtime()
   value.cycle!.budget_deferral = { reason: 'PRIVATE_REASON', scope: 'PRIVATE_SCOPE', retry_at: 'PRIVATE_RETRY' }
