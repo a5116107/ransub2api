@@ -837,6 +837,13 @@ func TestProcurementTextCostPhysicalHTTPAndRecovery(t *testing.T) {
 				ModelMapping: map[string]map[string]string{PlatformOpenAI: {publicModel: "gpt-fixture"}}}
 			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
 			ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, publicModel)
+			// The physical target did not change, but the response can now lower
+			// the sale after the send. Recheck the source even on a warm route.
+			channel.BillingModelSource = BillingModelSourceResponse
+			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
+			send(body, key, "procurement_text_cost_unavailable")
+			channel.BillingModelSource = BillingModelSourceChannelMapped
+			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
 			send(body, key, "")
 			in.Account.Credentials["model_mapping"] = map[string]any{publicModel: "unused-account-model"}
 			send(body, key, "")

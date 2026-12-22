@@ -34,7 +34,7 @@ func pr612HTTPConfig() *config.Config {
 
 // Both schedulable accounts point at synthetic loopback upstreams. Any automatic
 // account retry or physical resubmission is visible in the server submission count.
-func pr612HTTPHandler(t *testing.T, cfg *config.Config, baseURL, mode string) *OpenAIGatewayHandler {
+func pr612HTTPHandler(t *testing.T, cfg *config.Config, baseURL, mode string) (*OpenAIGatewayHandler, *readable409UsageRepo) {
 	t.Helper()
 	accounts := make([]service.Account, 2)
 	for i := range accounts {
@@ -46,13 +46,16 @@ func pr612HTTPHandler(t *testing.T, cfg *config.Config, baseURL, mode string) *O
 			accounts[i].Extra["openai_responses_supported"] = false
 		}
 	}
-	gateway := service.NewOpenAIGatewayService(openAIImagesFailoverAccountRepo{accounts: accounts}, nil, nil, nil, nil, nil, nil, nil,
-		cfg, nil, nil, nil, nil, nil, repository.NewHTTPUpstream(cfg), nil, nil, nil, nil, nil, nil, nil, nil)
+	usage := &readable409UsageRepo{}
+	gateway := service.ProvideOpenAIGatewayService(service.OpenAIGatewayDependencies{
+		Accounts: openAIImagesFailoverAccountRepo{accounts: accounts}, Config: cfg, Upstream: repository.NewHTTPUpstream(cfg),
+		Billing: service.NewBillingService(cfg, nil), UsageLogs: usage, Deferred: &service.DeferredService{},
+	})
 	ownOpenAIGatewayFixture(t, gateway)
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billing.Stop)
 	return NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing,
-		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg), usage
 }
 
 func TestPR612DelayedHeadersFailoverToNextAccount(t *testing.T) {
@@ -81,13 +84,14 @@ func TestPR612DelayedHeadersFailoverToNextAccount(t *testing.T) {
 					canceled <- struct{}{}
 				}))
 				defer upstream.Close()
-				h := pr612HTTPHandler(t, pr612HTTPConfig(), upstream.URL, mode)
+				h, usage := pr612HTTPHandler(t, pr612HTTPConfig(), upstream.URL, mode)
 				h.maxAccountSwitches = 2
 				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 				defer cancel()
 				c, rec := newOpenAIResponsesFailoverTestContext(t, ctx)
 				c.Request.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"model":"gpt-5.1","stream":%v,"input":"synthetic"}`, stream)))
 				h.Responses(c)
+				require.Empty(t, usage.snapshot())
 				require.Equal(t, int32(2), submissions.Load(), "header timeout should fail over to the next account")
 				require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
 				wantPath := "/v1/responses"
@@ -116,10 +120,11 @@ func TestPR612ExplicitHTTPRefusalRetainsFailover(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":{"type":"rate_limit_error","message":"synthetic refusal"}}`)
 	}))
 	defer upstream.Close()
-	h := pr612HTTPHandler(t, pr612HTTPConfig(), upstream.URL, "responses")
+	h, usage := pr612HTTPHandler(t, pr612HTTPConfig(), upstream.URL, "responses")
 	h.maxAccountSwitches = 2
 	c, _ := newOpenAIResponsesFailoverTestContext(t, t.Context())
 	h.Responses(c)
+	require.Empty(t, usage.snapshot())
 	require.Equal(t, int32(2), submissions.Load(), "explicit HTTP refusals retain account failover")
 }
 
@@ -270,7 +275,7 @@ func TestPR612HeaderTimeoutFailoverSucceedsWithSecondAccount(t *testing.T) {
 				// the Chat bridge retains its existing no-heartbeat behavior.
 				cfg.Gateway.StreamKeepaliveInterval = 1
 				cfg.Gateway.OpenAIResponseHeaderTimeout = 2
-				h := pr612HTTPHandler(t, cfg, upstream.URL, mode)
+				h, usage := pr612HTTPHandler(t, cfg, upstream.URL, mode)
 				h.maxAccountSwitches = 2
 				template, _ := newOpenAIResponsesFailoverTestContext(t, t.Context())
 				ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -292,6 +297,11 @@ func TestPR612HeaderTimeoutFailoverSucceedsWithSecondAccount(t *testing.T) {
 				require.Equal(t, int32(2), submissions.Load(), "only the failed account and one healthy account may be submitted")
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 				require.Contains(t, rec.Body.String(), "OK")
+				rows := usage.snapshot()
+				require.Len(t, rows, 1, "a successful response must reach usage recording")
+				require.Equal(t, int64(2), rows[0].AccountID)
+				require.Equal(t, 1, rows[0].InputTokens)
+				require.Equal(t, 1, rows[0].OutputTokens)
 				require.Empty(t, service.GetOpsStreamErrors(final), "a recovered timeout is not a downstream failure")
 				if stream {
 					if mode != "chat" {

@@ -276,9 +276,11 @@ type saleSnapshotBillingRepo struct {
 	commands []service.UsageBillingCommand
 }
 
-func (r *saleSnapshotBillingRepo) StageUsageBilling(ctx context.Context, command *service.UsageBillingCommand, usage *service.UsageLog) error {
+// The live gateway settles in one transaction. Observe its commands rather
+// than the separate recovery journal, which this repository no longer stages.
+func (r *saleSnapshotBillingRepo) ApplyUsage(ctx context.Context, command *service.UsageBillingCommand, usage *service.UsageLog) (*service.UsageBillingRecovery, error) {
 	r.commands = append(r.commands, *command)
-	return r.usageBillingRepository.StageUsageBilling(ctx, command, usage)
+	return r.usageBillingRepository.ApplyUsage(ctx, command, usage)
 }
 
 func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, platform, source string) {

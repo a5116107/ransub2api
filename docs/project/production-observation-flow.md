@@ -125,8 +125,23 @@ flowchart TD
 ```
 
 - [请求处理](../../backend/internal/handler/openai_gateway_handler.go)区分发送前否决、上游可重试错误、客户取消和已输出失败。[响应头超时](../../backend/internal/service/openai_http_phase_guard.go)存在专门分支：已发送、尚未提交业务结果时，可能进入重选；只发送保活心跳和已输出答案是两件事。仍受客户端状态、请求类型和重试上限等限制，并非所有超时都能再试。
-- [费用计算](../../backend/internal/service/openai_gateway_usage.go)在计价结果存在时对该类重试应用 `1 + HeaderTimeoutRetries`。同样用量，基准费用记作 1，若有 2 次这类重试，现有[费用用例](../../backend/internal/service/openai_gateway_record_usage_test.go)校验为 3；[超时用例](../../backend/internal/service/openai_http_phase_guard_test.go)单独校验空响应和仅心跳的路径。它们不是本次生产账单，也不证明任何实际供应商扣了三次费。
+- [费用计算](../../backend/internal/service/openai_gateway_usage.go)：**一条用量不一定只收一份钱。** 这里每多一次已发送、等响应头超时后重试，最终成功的费用就多一份。明确限流后换号不按这条加收。见[费用用例](../../backend/internal/service/openai_gateway_record_usage_test.go)和[超时用例](../../backend/internal/service/openai_http_phase_guard_test.go)。
 - **对应产品决策**：切换是否成功、客户实际付了多少、平台发生几次可能计费的尝试，要分别核对。新产品“执行不明不重放，安全接替不另向客户收费”是[拟议规则](monitor-driven-scheduling-design.md#supply-rules)，不是现状承诺。
+
+**本地对照，不是生产账单。** [隔离回放](../../backend/internal/repository/profit_operations_http_integration_test.go)中，每次成功都用 100 个输入、50 个输出，原价 0.002 美元。客户按 0.2 倍，最终账号按 0.05 倍估算。普通和流式结果一致，钱包、本人扣款回执和密钥额度相符。
+
+| 请求结果 | 发送次数 | 用量条数 | 客户扣款（美元） | 估算成本（美元） |
+| --- | --- | --- | --- | --- |
+| 直接成功 | 1 | 1 | 0.0004 | 0.0001 |
+| 超时 1 次后成功 | 2 | 1 | 0.0008 | 0.0002 |
+| 超时 2 次后成功 | 3 | 1 | 0.0012 | 0.0003 |
+| 限流（429）后成功 | 2 | 1 | 0.0004 | 0.0001 |
+| 超时、限流后成功 | 3 | 1 | 0.0008 | 0.0002 |
+| 3 次全超时，返回 502 | 3 | 0 | 0 | 0 |
+
+**上游报了另一个模型名怎么办？** 同一请求，关闭按响应计价扣 0.0004 美元；开启且有明确半价时扣 0.0002，叠加一次超时又回到 0.0004。提价、零价或缺价时仍按原价规则。开启严格利润保护后，这类发送前未确定售价的请求在本地测试中没有发出。自报名称不是验真结果。
+
+**实际支出仍待对账。** 利润页按最终账号估算，缺少每次发送的供应商账单。即使客户没有扣款，也不能据此认定平台没有支出。
 
 ### 七天业务样本｜不要用观察时的开关解释过去的用量
 
