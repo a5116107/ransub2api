@@ -1167,7 +1167,21 @@ func TestAPIContracts(t *testing.T) {
 					"support_ticket_config": {
 						"categories": ["账户与充值", "API 使用问题", "模型与渠道", "建议与反馈", "其他"],
 						"max_open_per_user": 5,
-						"notice": ""
+						"notice": "",
+						"min_account_age_days": 7,
+						"min_total_recharge": 500,
+						"max_message_chars": 10000,
+						"max_pending_user_messages": 5,
+						"violation_limit": 3,
+						"violation_window_hours": 24,
+						"temp_ban_hours": 24,
+						"attachment_max_size_mb": 5,
+						"attachment_max_per_message": 4,
+						"ai_review": {
+							"enabled": false,
+							"group_id": 0,
+							"model": ""
+						}
 					},
 					"prism_browser_enabled": false,
 					"prism_browser_base_url": "http://127.0.0.1:8319/v1",
@@ -1564,7 +1578,21 @@ func TestAPIContracts(t *testing.T) {
 					"support_ticket_config": {
 						"categories": ["账户与充值", "API 使用问题", "模型与渠道", "建议与反馈", "其他"],
 						"max_open_per_user": 5,
-						"notice": ""
+						"notice": "",
+						"min_account_age_days": 7,
+						"min_total_recharge": 500,
+						"max_message_chars": 10000,
+						"max_pending_user_messages": 5,
+						"violation_limit": 3,
+						"violation_window_hours": 24,
+						"temp_ban_hours": 24,
+						"attachment_max_size_mb": 5,
+						"attachment_max_per_message": 4,
+						"ai_review": {
+							"enabled": false,
+							"group_id": 0,
+							"model": ""
+						}
 					},
 					"prism_browser_enabled": false,
 					"prism_browser_base_url": "http://127.0.0.1:8319/v1",
