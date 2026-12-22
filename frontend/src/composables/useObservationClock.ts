@@ -30,5 +30,5 @@ export function useObservationClock() {
   }
 
   onScopeDispose(clear)
-  return { observedNow, observe, clear }
+  return { observedNow, observe, tick, clear }
 }

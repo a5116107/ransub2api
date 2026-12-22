@@ -1,3 +1,4 @@
+import { smartToolVisibility } from '@/utils/smartOpsSidebar'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -62,8 +63,8 @@ beforeEach(() => {
   vi.mocked(reviewProcurementRegistration).mockResolvedValue(review)
 })
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.restoreAllMocks(); vi.useRealTimers() })
-async function view() {
-  const w = mount(Inventory, { attachTo: document.body, global: { stubs: { Select: SelectStub, ConfirmDialog: Confirmation } } })
+async function view(visible: (path: string) => boolean = () => true) {
+  const w = mount(Inventory, { attachTo: document.body, global: { provide: { [smartToolVisibility]: visible }, stubs: { Select: SelectStub, ConfirmDialog: Confirmation } } })
   wrappers.push(w)
   ;(w.element as HTMLDetailsElement).open = true
   await w.trigger('toggle'); await flushPromises()
@@ -647,6 +648,16 @@ describe('source registration in the existing operations page', () => {
     await w.get('[data-testid="source-recheck"]').trigger('click'); await flushPromises()
     expect(w.get('[data-testid="registration-review"]').text()).toContain('registration.declare')
     expect(w.get('[data-testid="source-save"]').attributes('disabled')).toBeDefined()
+    expect(createProcurementSource).not.toHaveBeenCalled()
+  })
+  it('keeps the site and registration review usable without links to a hidden account tool', async () => {
+    vi.mocked(reviewProcurementRegistration).mockResolvedValue({ ...review, action: 'registered', mapping_id: 1, version_key: undefined })
+    const w = await view(path => path !== '/admin/accounts')
+    expect(w.get('[data-testid="source-row"]').text()).toContain('Route A')
+    expect(w.find('#source-account-1-9').exists()).toBe(false)
+    await draft(w)
+    expect(w.get('[data-testid="registration-review"]').text()).toContain('Supplier A / Purchase A')
+    expect(w.findAll('a[href^="/admin/accounts"]')).toHaveLength(0)
     expect(createProcurementSource).not.toHaveBeenCalled()
   })
   it('shows the original site, group and account for an existing registration, not a successful new save', async () => {

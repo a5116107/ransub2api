@@ -516,6 +516,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	responseModelObserver := &upstreamResponseModelObserver{}
 
 	strictSession := smartProtocolStrict(ctx)
+	fixedSource := openAIFixedSourceGate(ctx) != nil
 	statefulSession := smartProtocolStateful(ctx)
 	preserveAgentHistory := s.preserveOpenAIAgentHistory(payload)
 	if statefulSession && gjson.GetBytes(payload, "store").Type != gjson.True {
@@ -742,11 +743,6 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			return nil, admissionErr
 		}
-		// Freeze the first-send boundary. Rejected-field network attempts remain
-		// in forwarding and in the compatible helper-entry legacy timer.
-		if forwardStart.IsZero() {
-			forwardStart = requesttiming.Now(ctx)
-		}
 		if recovery := openAIWSAgentRecoveryFromContext(ctx); recovery != nil {
 			source, _ := ctx.Value(openAIWSAgentSourceKey{}).([]byte)
 			if err := recovery.begin(latest, source, body, upstreamReq, "http_bridge"); err != nil {
@@ -910,7 +906,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		result := &OpenAIForwardResult{
 			RequestID:                     responseID,
 			Usage:                         usage,
-			UsageUnavailable:              strictSession && !usageObserved,
+			UsageUnavailable:              openAIWSTurnUsageUnavailable(upstreamTerminalEvent, usageObserved, strictSession, fixedSource),
 			ObservedUsageOnError:          strictSession && usageObserved,
 			streamReadIncomplete:          strictSession && upstreamTerminalEvent == "",
 			Model:                         originalModel,
@@ -1070,11 +1066,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			firstTokenMs = &ms
 		}
 		if openAIWSMessageShouldParseUsage(eventType, upstreamMessage) {
-			parseOpenAIWSResponseUsageFromCompletedEvent(upstreamMessage, &usage)
-			if strictSession {
-				if _, observed := extractOpenAIUsageFromJSONBytes(upstreamMessage); observed {
-					usageObserved = true
-				}
+			if observeOpenAIWSUsage(upstreamMessage, &usage, fixedSource) {
+				usageObserved = true
 			}
 		}
 		if eventType == "error" || eventType == "response.failed" {
@@ -1192,7 +1185,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				isOpenAIWSTerminalEvent(eventType)
 			if stageBeforeSemanticOutput && !commitStagedMessages && !isKeepalive {
 				if pendingClientMessageBytes+int64(len(clientMessage)) > openAIFirstOutputStageMaxBytes {
-					if strictSession {
+					if strictSession || fixedSource {
 						return resultWithUsage(), errors.New("upstream event staging limit exceeded")
 					}
 					return nil, s.newOpenAIStreamFailoverError(
@@ -1295,6 +1288,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		return resultWithUsage(), errors.New(bareErrorMessage)
 	}
+	// We have a response, but no terminal event. Silence is not a rejection.
+	canReplay := !strictSession && !fixedSource && turn == 1 && !clientDisconnected && !wroteDownstream
 	if err := scanner.Err(); err != nil {
 		streamErr := fmt.Errorf("read upstream http bridge stream: %w", err)
 		if upstreamCtx.Err() != nil {
@@ -1306,7 +1301,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				return resultWithUsage(), resetErr
 			}
 		}
-		if !strictSession && turn == 1 && !clientDisconnected && !wroteDownstream {
+		if canReplay {
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, streamErr, true)
 		}
 		return resultWithUsage(), streamErr
@@ -1316,7 +1311,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if sawDone {
 		terminalErr = errors.New("upstream http bridge stream sent [DONE] before terminal event")
 	}
-	if !strictSession && turn == 1 && !clientDisconnected && !wroteDownstream {
+	if canReplay {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, terminalErr, true)
 	}
 	return resultWithUsage(), terminalErr

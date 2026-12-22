@@ -361,33 +361,12 @@ func snapshotManagementHTTP(t *testing.T, db *sql.DB, product int64) string {
 }
 
 func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
-	db, client, command, channels, sends, _ := repository.ProcurementQualificationTestFixture(t)
-	ctx, product, accountID := t.Context(), *command.ProductGroupID, command.Requests[0].AccountID
-	repo, err := channels.ProcurementManagementRepository()
+	f, originalProduct, secondProduct := newSharedSupplyProducts(t)
+	ctx, product, accountID := t.Context(), f.group, f.account
+	db, client, channels, repo := f.db, f.client, f.channels, f.repo
+	state := f.state(t)
+	secondState, err := repo.ReadProcurementManagement(ctx, secondProduct.ID)
 	require.NoError(t, err)
-	selection := service.ProcurementMembershipScopeSelection{SourceMapping: *command.SourceMapping, Request: command.Requests[0]}
-	activate := func(product int64) *service.ProcurementManagementState {
-		t.Helper()
-		_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, accountID, product)
-		require.NoError(t, err)
-		approval, err := repo.PreviewProcurementManagement(ctx, product, []int64{accountID}, service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{selection}, Pricing: channels.ProcurementComponentPrice})
-		require.NoError(t, err)
-		_, err = repo.SaveProcurementManagement(ctx, product, &service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: approval.State.Revision, AccountIDs: []int64{accountID}, ObservedAt: approval.ObservedAt, Fingerprint: approval.Fingerprint, Scopes: approval.Scopes}, channels.ProcurementComponentPrice)
-		require.NoError(t, err)
-		approval, err = repo.PreviewProcurementManagement(ctx, product, nil, service.ProcurementManagementEvidence{PrepareAuto: true, Pricing: channels.ProcurementComponentPrice})
-		require.NoError(t, err)
-		state, err := repo.SaveProcurementManagement(ctx, product, &service.ProcurementManagementCommand{Version: 4, Mode: "auto", ExpectedRevision: approval.State.Revision, ObservedAt: approval.ObservedAt, Fingerprint: approval.Fingerprint}, channels.ProcurementComponentPrice)
-		require.NoError(t, err)
-		return state
-	}
-	state := activate(product)
-	groups := repository.NewGroupRepository(client, db)
-	originalProduct, err := groups.GetByID(ctx, product)
-	require.NoError(t, err)
-	secondProduct := &service.Group{Name: "Shared supply product", Platform: originalProduct.Platform, Status: service.StatusActive, RateMultiplier: originalProduct.RateMultiplier,
-		ProfitControlEnabled: true, ProcurementPolicy: originalProduct.ProcurementPolicy}
-	require.NoError(t, groups.Create(ctx, secondProduct))
-	secondState := activate(secondProduct.ID)
 	integrationRedis := repository.Issue594TestRedis()
 	const upstreamKeyPolicyKey, upstreamKeySlotKeyPrefix = "concurrency:upstream_key:policy", "concurrency:upstream_key:slots:"
 	const memberSnapshot = `SELECT jsonb_agg(jsonb_build_array(account_id,ctid::text,xmin::text,ownership,allowed_models,priority) ORDER BY account_id)::text FROM account_groups WHERE group_id=$1`
@@ -461,7 +440,7 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 		t.Helper()
 		require.Contains(t, row, "models")
 		models := row["models"].(map[string]any)
-		require.Equal(t, []any{selection.Request.PublicModel}, models["last"])
+		require.Equal(t, []any{f.command.Requests[0].PublicModel}, models["last"])
 		require.Equal(t, []any{}, models["reduced"])
 		require.NotEmpty(t, models["expires_at"])
 	}
@@ -537,7 +516,7 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	view, err := repo.PreviewProcurementManagement(ctx, product, nil, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: channels.ProcurementComponentPrice})
 	require.NoError(t, err)
 	require.Nil(t, view.CurrentSupply, "automatic-maintenance reads do not join volatile capacity")
-	require.EqualValues(t, 3, sends.Load(), "supply observations send no probes or business requests")
+	require.EqualValues(t, 3, f.sends.Load(), "supply observations send no probes or business requests")
 	if path := os.Getenv("SUB2API_TEST_CURRENT_SUPPLY_PREVIEW"); path != "" {
 		raw, err := json.Marshal(read())
 		require.NoError(t, err)

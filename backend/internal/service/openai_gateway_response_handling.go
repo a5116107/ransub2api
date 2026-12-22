@@ -1684,8 +1684,15 @@ func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *
 }
 
 func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
+	usage, fields := extractOpenAIUsageWithFields(body)
+	return usage, fields.Exists()
+}
+
+// Keep the matched object for callers that must distinguish explicit zeros
+// from an empty placeholder. HTTP compatibility parsing still accepts either.
+func extractOpenAIUsageWithFields(body []byte) (OpenAIUsage, gjson.Result) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return OpenAIUsage{}, false
+		return OpenAIUsage{}, gjson.Result{}
 	}
 	// 部分 OpenAI 兼容上游（例如 Cline API）会将标准响应包在 data 字段中：
 	// {"data":{"choices": [...], "usage": {...}}, "success":true}。
@@ -1701,7 +1708,8 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 		{usagePath: "data.response.usage", imageUsagePath: "data.response.tool_usage.image_gen"},
 	}
 	for _, candidate := range candidates {
-		if usage, ok := openAIUsageFromGJSON(gjson.GetBytes(body, candidate.usagePath)); ok {
+		fields := gjson.GetBytes(body, candidate.usagePath)
+		if usage, ok := openAIUsageFromGJSON(fields); ok {
 			mergeHostedImageGenToolUsage(gjson.GetBytes(body, candidate.imageUsagePath), &usage)
 			if eventType := effectiveOpenAISSEEventType(body, ""); eventType != "" && eventType != "response.completed" && eventType != "response.done" {
 				usage.CacheReadKnown = false
@@ -1711,10 +1719,10 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 					usage.CacheReadKnown = false
 				}
 			}
-			return usage, true
+			return usage, fields
 		}
 	}
-	return OpenAIUsage{}, false
+	return OpenAIUsage{}, gjson.Result{}
 }
 
 // openAIResponsesCompletedEventIsEmpty reports whether a response.completed /

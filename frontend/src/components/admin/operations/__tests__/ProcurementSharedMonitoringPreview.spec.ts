@@ -236,6 +236,17 @@ describe('shared monitoring persistence', () => {
     await preview(w)
     expect(previewProcurementSharedMonitoring).toHaveBeenCalledWith([], expect.any(AbortSignal), true)
   })
+  it('rechecks the shared plan deadline at click time when the browser timer is throttled', async () => {
+    vi.mocked(previewProcurementSharedMonitoring).mockResolvedValue(writable())
+    const w = view(); await choose(w); await preview(w)
+    await w.get('[data-testid="shared-consent"]').setValue(true)
+    const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 30001)
+    try { await w.get('[data-testid="shared-save"]').trigger('click'); await flushPromises() }
+    finally { now.mockRestore() }
+    expect(applyProcurementSharedMonitoring).not.toHaveBeenCalled()
+    expect(w.get<HTMLInputElement>('[data-testid="shared-consent"]').element.checked).toBe(false)
+    expect(w.get('[data-testid="shared-save"]').attributes('disabled')).toBeDefined()
+  })
   it('clears consent on edit and expiry, and never enables saving a legacy preview', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
     vi.mocked(previewProcurementSharedMonitoring).mockResolvedValue(writable())
@@ -252,6 +263,22 @@ function maintained(enabled = true, state: 'waiting' | 'current' | 'updated' | '
   return { ...saved(), revision: 2, maintenance: { enabled, state, reason, changed_at: '2026-11-21T09:00:02Z', created: 0, updated: 0, paused: 0 } }
 }
 describe('shared continuous maintenance', () => {
+  it('separates shared plan confirmation from enabling continuous maintenance', async () => {
+    const next = writable(); next.application_review!.revision = 1
+    vi.mocked(readProcurementSharedMonitoring).mockResolvedValue({ ...saved(), plans: [] })
+    vi.mocked(previewProcurementSharedMonitoring).mockResolvedValue(next)
+    const w = view(), panel = w.get<HTMLDetailsElement>('details')
+    panel.element.open = true; await panel.trigger('toggle'); await flushPromises(); await preview(w)
+    const consent = w.get<HTMLInputElement>('[data-testid="shared-consent"]')
+    const maintenance = w.get<HTMLInputElement>('[data-testid="shared-maintenance-consent"]')
+    await consent.setValue(true); await maintenance.setValue(true)
+    expect(consent.element.checked).toBe(false)
+    expect(w.get('[data-testid="shared-save"]').attributes('disabled')).toBeDefined()
+    await consent.setValue(true); expect(maintenance.element.checked).toBe(false)
+    expect(w.get('[data-testid="shared-maintenance-toggle"]').attributes('disabled')).toBeDefined()
+    expect(applyProcurementSharedMonitoring).not.toHaveBeenCalled()
+    expect(configureProcurementSharedMonitoringMaintenance).not.toHaveBeenCalled()
+  })
   it('requires consent and independently reads back the saved mode', async () => {
     vi.mocked(readProcurementSharedMonitoring).mockResolvedValueOnce(saved()).mockResolvedValue(maintained())
     vi.mocked(configureProcurementSharedMonitoringMaintenance).mockResolvedValue(maintained())

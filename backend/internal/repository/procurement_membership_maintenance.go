@@ -250,6 +250,17 @@ func (r *channelRepository) ReconcileProcurementMemberships(ctx context.Context,
 func (r *channelRepository) reconcileProcurementProduct(parent context.Context, id int64, pricing service.ProcurementComponentPriceEvaluator, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+	err := r.reconcileProcurementProductTx(ctx, id, pricing)
+	// Different products may share an account. Only a confirmed serialization
+	// rollback permits one fresh review, within the original product deadline.
+	var pg *pq.Error
+	if ctx.Err() == nil && errors.As(err, &pg) && pg.Code == "40001" {
+		return r.reconcileProcurementProductTx(ctx, id, pricing)
+	}
+	return err
+}
+
+func (r *channelRepository) reconcileProcurementProductTx(ctx context.Context, id int64, pricing service.ProcurementComponentPriceEvaluator) error {
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return err

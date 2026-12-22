@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -623,6 +624,36 @@ func TestBillingCandidateResponsesToChatScope(t *testing.T) {
 			if vetoed {
 				require.Equal(t, "profit_upstream_scope_excluded", reason)
 			}
+		})
+	}
+}
+
+func TestBillingCandidateResponsesHTTPUsesActualClientTransport(t *testing.T) {
+	const body = `{"model":"gpt-fixture","input":"synthetic","stream":true}`
+	svc := &OpenAIGatewayService{cfg: passthroughLifecycleConfig()}
+	group := profitControlTestGroup(7, .5, 0)
+	for _, protocol := range []string{"responses_http", "responses_ws_v2"} {
+		t.Run(protocol, func(t *testing.T) {
+			account := billingManualAccount()
+			account.Concurrency = 2
+			account.Extra["openai_apikey_responses_websockets_v2_mode"] = OpenAIWSIngressModeCtxPool
+			at := time.Now().UTC().Add(-time.Second)
+			entry := billingApplicabilityEntry(protocol, "unspecified", true)
+			_, err := prepareUpstreamBillingManualApplicability(t.Context(), account, billingManualCommand(t, account, at, entry), at)
+			require.NoError(t, err)
+			require.Equal(t, OpenAIUpstreamTransportResponsesWebsocketV2, svc.getOpenAIWSProtocolResolver().Resolve(account).Transport)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(profitControlTestCtx(group), http.MethodPost, "/v1/responses", strings.NewReader(body))
+			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+			ctx, _ := svc.WithOpenAIRequestPricingContext(c.Request.Context(), &group.ID)
+			ctx = svc.WithUpstreamBillingCandidateRequest(ctx, c.Request, []byte(body))
+			wire := upstreamCandidateScopeVetoReason(ctx, account, func(scope *AvailabilityRequestScope) string {
+				require.NotNil(t, scope)
+				return scope.Protocol
+			})
+			require.Equal(t, "responses_http", wire)
+			veto, reason := OpenAIProfitControlVeto(ctx, account)
+			require.Equal(t, protocol != "responses_http", veto, reason)
 		})
 	}
 }

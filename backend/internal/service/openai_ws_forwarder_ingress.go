@@ -2125,8 +2125,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		latencyGenerationStartedTurn = turn
+		fixedSource := openAIFixedSourceGate(ctx) != nil
 		timing = newOpenAIWSTurnTiming(ctx, account, time.Now(), lease.conn.upstreamKeyFingerprints, payload)
 		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(payload), s.openAIWSWriteTimeout()); err != nil {
+			// An already closed lease rejects before WriteJSON. A transport write
+			// error, on the other hand, may follow delivery of the whole frame.
+			if fixedSource && !errors.Is(err, errOpenAIWSConnClosed) {
+				return nil, NewOpenAIWSClientCloseError(coderws.StatusInternalError, errOpenAISubmissionUncertain.Error(), err)
+			}
 			return nil, wrapOpenAIWSIngressTurnError(
 				"write_upstream",
 				fmt.Errorf("write upstream websocket request: %w", err),
@@ -2199,6 +2205,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if errors.Is(readErr, context.Canceled) && errors.Is(context.Cause(ctx), errOpenAIWSUsageDrainExpired) {
 					return nil, errOpenAIWSUsageDrainExpired
 				}
+				if fixedSource {
+					return nil, NewOpenAIWSClientCloseError(coderws.StatusInternalError, errOpenAISubmissionUncertain.Error(), readErr)
+				}
 				return nil, wrapOpenAIWSIngressTurnError(
 					"read_upstream",
 					fmt.Errorf("read upstream websocket event: %w", readErr),
@@ -2235,11 +2244,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			if openAIWSMessageShouldParseUsage(eventType, upstreamMessage) {
 				regionalMeterObserveUsage(ctx, upstreamMessage, eventType)
-				parseOpenAIWSResponseUsageFromCompletedEvent(upstreamMessage, &usage)
-				if smartStrict {
-					if _, observed := extractOpenAIUsageFromJSONBytes(upstreamMessage); observed {
-						usageObserved = true
-					}
+				if observeOpenAIWSUsage(upstreamMessage, &usage, fixedSource) {
+					usageObserved = true
 				}
 			}
 			if eventType == "error" || eventType == "response.failed" {
@@ -2471,7 +2477,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				result := &OpenAIForwardResult{
 					RequestID:                     responseID,
 					Usage:                         usage,
-					UsageUnavailable:              smartStrict && !usageObserved,
+					UsageUnavailable:              openAIWSTurnUsageUnavailable(terminalEvent, usageObserved, smartStrict, fixedSource),
 					ObservedUsageOnError:          smartStrict && usageObserved,
 					Model:                         originalModel,
 					UpstreamModel:                 mappedModel,

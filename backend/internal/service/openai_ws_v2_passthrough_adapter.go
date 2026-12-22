@@ -1058,6 +1058,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	_, authenticatedResponseOwner := c.Get(openAIResponseOwnerContextKey)
 	var admittedPricingTurn atomic.Int32
 	admittedPricingTurn.Store(1)
+	var fixedSource atomic.Bool
 	checkAdmission := func(turn int, payload []byte, model string) (*Account, error) {
 		frameCtx, pricingErr := hooks.pricingContext(turn, ctx)
 		if pricingErr != nil {
@@ -1075,6 +1076,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			s.invalidateOpenAIWSTurnStateAfterAdmissionFailureForRequest(ctx, c, payload, account.ID, err)
 			return nil, err
 		}
+		// Only retain this turn's decision across the relay's two directions.
+		fixedSource.Store(openAIFixedSourceGate(frameCtx) != nil)
 		return latest, s.guardOpenAIResponseContinuation(frameCtx, account)
 	}
 
@@ -1665,7 +1668,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					FirstActualContentMs:          turn.FirstActualContentMs,
 					FirstActualContentKind:        turn.FirstActualContentKind,
 					UpstreamProtocol:              "ws",
-					UsageUnavailable:              smartProtocolStrict(ctx) && !turn.UsageObserved,
+					UsageUnavailable:              openAIWSTurnUsageUnavailable(turn.TerminalEventType, turn.UsageObserved, smartProtocolStrict(ctx), fixedSource.Load()),
 				}
 				if capture := activeTiming.Swap(nil); capture != nil {
 					// The terminal is observed, but its client write still follows.
@@ -1975,7 +1978,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			"websocket_first_semantic_output",
 			handshakeHeaders,
 		)
-		if turnCount == 0 && !relayExit.WroteDownstream {
+		if fixedSource.Load() {
+			// Do not invite a replay with a "try again later" close code.
+			relayErr = NewOpenAIWSClientCloseError(coderws.StatusInternalError, errOpenAISubmissionUncertain.Error(), firstOutputTimeoutErr)
+		} else if turnCount == 0 && !relayExit.WroteDownstream {
 			relayErr = failoverErr
 		} else {
 			// The handler only retains the initial response.create across

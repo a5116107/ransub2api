@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -17,6 +18,13 @@ const (
 
 const openAIClientTransportContextKey = "openai_client_transport"
 
+type openAIClientTransportKey struct{}
+
+func openAIClientTransportFromContext(ctx context.Context) OpenAIClientTransport {
+	transport, _ := ctx.Value(openAIClientTransportKey{}).(OpenAIClientTransport)
+	return transport
+}
+
 // SetOpenAIClientTransport 标记当前请求的客户端入站协议。
 func SetOpenAIClientTransport(c *gin.Context, transport OpenAIClientTransport) {
 	if c == nil {
@@ -27,6 +35,11 @@ func SetOpenAIClientTransport(c *gin.Context, transport OpenAIClientTransport) {
 		return
 	}
 	c.Set(openAIClientTransportContextKey, string(normalized))
+	// Admission runs without Gin. Carry just the same ingress decision, never
+	// the Gin context or a transport guessed from the account's default mode.
+	if c.Request != nil {
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), openAIClientTransportKey{}, normalized))
+	}
 }
 
 // GetOpenAIClientTransport 读取当前请求的客户端入站协议。

@@ -106,6 +106,20 @@ const (
 
 type openAIProfitControlGateCtxKey struct{}
 
+// Use the admitted request/turn, not account membership or a previous WS turn.
+// A fixed source group requires proof of rejection before replaying a send.
+func openAIFixedSourceGate(ctx context.Context) *openAIProfitControlGate {
+	if ctx == nil {
+		return nil
+	}
+	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+	if gate == nil || gate.configUnavailable || gate.platform != PlatformOpenAI ||
+		gate.procurementPolicy == nil || len(gate.procurementPolicy.SourceGroupIDs) == 0 {
+		return nil
+	}
+	return gate
+}
+
 // A confirmed disabled policy is also a request decision. Keep its scheduled
 // group separate from the billing group without installing an active gate.
 type openAIProfitControlDisabledGroupCtxKey struct{}
@@ -548,10 +562,9 @@ func (s *OpenAIGatewayService) bindOpenAIStickySessionDuringSelection(ctx contex
 
 // BindStickySessionAfterProfitAdmission records the terminally admitted
 // account. Without a profit gate it preserves the pre-existing eager binding
-// behavior at the handler bind points, except provisional HTTP history or
-// cache-product requests. Those bind only at complete success. Other gated
-// requests never overwrite a
-// different binding that already exists, so a temporarily ineligible account
+// behavior at the handler bind points, except provisional history, fixed-source
+// or cache-product requests. Those bind only at complete success. Other gated
+// requests never overwrite a different binding, so a temporarily ineligible account
 // remains sticky and becomes eligible again automatically after its rate
 // recovers.
 func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {

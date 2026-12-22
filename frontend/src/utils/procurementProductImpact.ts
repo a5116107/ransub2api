@@ -10,9 +10,32 @@ const impactPriceClasses = [
   'rejected_invalid_account_rate', 'rejected_upstream_rate_unavailable', 'rejected_account_sale_rate_mismatch'
 ] as const
 
+function managementScopeKey({ source_mapping: source, request }: ProcurementMembershipScopeSelection) {
+  return JSON.stringify([source.id, source.revision, source.group_revision, source.site_revision,
+    request.account_id, request.public_model, Object.entries(request.scope).sort()])
+}
+
+// The server sorts the selections. A different order is fine; a different source or request is not.
+function sameManagementScopes(actual?: ProcurementMembershipScopeSelection[], expected?: ProcurementMembershipScopeSelection[]) {
+  if (!actual || !expected) return actual === expected
+  if (actual.length !== expected.length) return false
+  const pending = new Set(expected.map(managementScopeKey))
+  return actual.every(item => pending.delete(managementScopeKey(item)))
+}
+
+type ManagementAuthority = Pick<ProcurementManagementState, 'group_id' | 'version' | 'revision' | 'mode' | 'scope_state' | 'scopes' | 'approved_source_group_ids'>
+
+// Counts and last_run can move independently of the permissions the operator approved.
+export function sameProcurementManagementAuthority(actual: ProcurementManagementState, expected: ManagementAuthority): boolean {
+  return actual.group_id === expected.group_id && actual.version === expected.version &&
+    actual.revision === expected.revision && actual.mode === expected.mode && actual.scope_state === expected.scope_state &&
+    JSON.stringify(actual.approved_source_group_ids) === JSON.stringify(expected.approved_source_group_ids) &&
+    sameManagementScopes(actual.scopes, expected.scopes)
+}
+
 function validManagementScopes(scopes: ProcurementMembershipScopeSelection[] | undefined, ids?: number[], limit = 100): boolean {
   if (!Array.isArray(scopes) || !scopes.length || scopes.length > limit) return false
-  const seen = new Set<string>(), covered = new Set<number>()
+  const seen = new Set<string>(), covered = new Map<number, number>()
   for (const entry of scopes) {
     const mapping = entry?.source_mapping, request = entry?.request, scope = request?.scope
     if (!entry || Object.keys(entry).sort().join(',') !== 'request,source_mapping' || !mapping ||
@@ -22,15 +45,17 @@ function validManagementScopes(scopes: ProcurementMembershipScopeSelection[] | u
       !scope) return false
     const native = validMessagesEvidenceScope(scope) || validGeminiEvidenceScope(scope)
     if (scope.model !== request.public_model || !native && (![2, 3, 4, 5].includes(scope.version) || !['responses_http', 'responses_ws_v2', 'chat_http'].includes(scope.protocol) ||
-      typeof scope.stream !== 'boolean' || scope.model !== request.public_model || !['text', 'client_function'].includes(scope.capability) ||
+      typeof scope.stream !== 'boolean' || !['text', 'client_function'].includes(scope.capability) ||
       !openAIServiceTiers.includes(scope.service_tier) || !openAIReasoningEfforts.includes(scope.reasoning_effort) ||
       scope.version !== (scope.capability === 'client_function' ? 5 : scope.text_verbosity ? 4 : scope.reasoning_summary || scope.include_encrypted_content ? 3 : 2) || Object.keys(scope).some(k => !['version', 'protocol', 'stream', 'model', 'service_tier', 'reasoning_effort', 'capability', 'reasoning_summary', 'include_encrypted_content', 'text_verbosity'].includes(k)) ||
       scope.reasoning_summary !== undefined && !['auto', 'concise', 'detailed'].includes(scope.reasoning_summary) ||
       scope.text_verbosity !== undefined && !['low', 'medium', 'high'].includes(scope.text_verbosity) ||
       scope.include_encrypted_content !== undefined && typeof scope.include_encrypted_content !== 'boolean')) return false
-    const key = JSON.stringify([mapping.id, mapping.revision, mapping.group_revision, mapping.site_revision, request.account_id, Object.entries(scope).sort()])
-    if (seen.has(key)) return false
-    seen.add(key); covered.add(request.account_id)
+    const key = managementScopeKey(entry)
+    // A platform account can serve many requests, but only one fixed group.
+    // Keep legacy state readable for manual recovery; only block new confirmations.
+    if (seen.has(key) || ids && covered.has(request.account_id) && covered.get(request.account_id) !== mapping.id) return false
+    seen.add(key); covered.set(request.account_id, mapping.id)
   }
   return !ids || ids.every(id => covered.has(id))
 }
@@ -55,7 +80,8 @@ function validDiscoveryGroups(ids: number[] | undefined, product: number): boole
   return Array.isArray(ids) && ids.length > 0 && ids.length <= 100 && ids.every((id, i) => count(id) && id > 0 && id !== product && (i === 0 || id > ids[i - 1]!))
 }
 
-export function validProcurementManagementPreview(value: ProcurementManagementPreview, groupID: number, ids: number[]): boolean {
+export function validProcurementManagementPreview(value: ProcurementManagementPreview, groupID: number, ids: number[],
+  expected?: { state: ProcurementManagementState; scopes?: ProcurementMembershipScopeSelection[] }): boolean {
   if (!value || ![1, 2].includes(value.version) || !validProcurementManagementState(value.state, groupID) ||
     !/^[a-f0-9]{64}$/.test(value.fingerprint) || !Number.isFinite(Date.parse(value.observed_at)) ||
     (value.version === 1 ? Date.parse(value.expires_at) - Date.parse(value.observed_at) !== 120000 :
@@ -86,8 +112,25 @@ export function validProcurementManagementPreview(value: ProcurementManagementPr
         value.memberships.find(m => m.account_id === row?.account_id)?.claimable && (!product?.candidate?.in_product || product.evaluated_gates?.state !== 'pass' || !product.evaluated_gates.valid_until || Date.parse(product.evaluated_gates.valid_until) < Date.parse(value.expires_at))) return false
     }
   }
+  if (expected) {
+    const { state } = expected
+    if (state.mode === 'auto' || state.scope_state === 'invalid' || !sameProcurementManagementAuthority(value.state, state)) return false
+    // Without an explicit selection, the account form inherits only that account's saved scopes.
+    const requested = expected.scopes ?? state.scopes?.filter(s => ids.includes(s.request.account_id))
+    if (!sameManagementScopes(value.scopes, requested)) return false
+  }
   return value.can_confirm === value.memberships.every(m => m.claimable)
 }
+
+export function matchesProcurementReviewSave(draft: ProcurementManagementPreview, written: ProcurementManagementState | undefined, read: ProcurementManagementState): boolean {
+  if (draft.version !== 1 && draft.version !== 2) return false
+  const expected: ManagementAuthority = {
+    group_id: draft.state.group_id, version: draft.version, mode: 'review', revision: draft.state.revision + 1,
+    scope_state: draft.version === 2 ? 'saved' : undefined, scopes: draft.scopes
+  }
+  return [written, read].every(state => !!state && validProcurementManagementState(state, expected.group_id) && sameProcurementManagementAuthority(state, expected))
+}
+
 function validManagementScopeReview(row: ProcurementClassification | undefined, entry: ProcurementMembershipScopeSelection, groupID: number, observedAt: string): boolean {
   const product = row?.product_procurement, at = product?.evaluated_gates?.evaluated_at
   return !!row && row.account_id === entry.request.account_id && row.public_model === entry.request.public_model && !!at && validProcurementQualification(row, at) &&

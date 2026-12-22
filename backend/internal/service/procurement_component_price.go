@@ -51,9 +51,15 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		defer cancel()
 		public, known := RequestedPublicModelFromContext(ctx)
 		appliedKeyModel := APIKeyMappedModelFromContext(ctx)
+		appliedMapping, captured := ctx.Value(gatewayChannelMappingKey{}).(ChannelMappingResult)
 		nativeMessages := account != nil && account.Platform == PlatformAnthropic && scope != nil && scope.Protocol == "messages_http"
 		nativeGemini := account != nil && account.Platform == PlatformGemini && scope != nil && scope.Protocol == "gemini_http"
-		if (nativeMessages || nativeGemini) && !known && appliedKeyModel == "" {
+		// Unmapped native Responses has no alias in the key/composite middleware.
+		// Only use the authenticated product selection with its captured mapping;
+		// the wire model alone (including a WS bridge) is not a selling price.
+		nativeResponses := group.Platform == PlatformOpenAI && account != nil && account.Platform == PlatformOpenAI &&
+			scope != nil && scope.Protocol == "responses_http" && captured && openAIClientTransportFromContext(ctx) == OpenAIClientTransportHTTP
+		if (nativeMessages || nativeGemini || nativeResponses) && !known && appliedKeyModel == "" {
 			if selection, valid := requestGatewaySelection(ctx, &group.ID, account.Platform); valid && selection.model == selection.publicModel {
 				public, known = selection.publicModel, true
 			}
@@ -82,7 +88,6 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		if channel != nil && channel.BillingModelSource == BillingModelSourceResponse {
 			return nil
 		}
-		appliedMapping, captured := ctx.Value(gatewayChannelMappingKey{}).(ChannelMappingResult)
 		if captured && appliedMapping != mapping || appliedKeyModel != "" && appliedKeyModel != public && !captured {
 			return nil // Never replace an admitted request's billing source with a newer cache value.
 		}

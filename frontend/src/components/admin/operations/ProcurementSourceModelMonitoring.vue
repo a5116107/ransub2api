@@ -31,6 +31,7 @@
           <p v-if="scopeError" role="alert" class="text-sm text-amber-800 dark:text-amber-300">{{ t(p + '.' + scopeError) }}</p>
           <p v-if="scopeSaved" role="status" class="text-sm text-primary-700 dark:text-primary-300" data-testid="source-scope-saved">{{ t(p + '.scopeSaved') }}</p>
           <template v-if="scopeReview">
+            <p class="break-words text-sm font-medium" data-testid="source-scope-selection">{{ t(p + '.scopeSelection', { group: item.external_group_name || item.external_group_id || `#${item.id}`, model: entry.model, account: item.account_id }) }}</p>
             <p class="text-sm">{{ t(p + '.scopeCount', { count: scopeReview.scopes?.length ?? 0 }) }}</p>
             <p v-if="!scopeReview.can_confirm" class="text-sm">{{ t(p + '.scopeBlocked') }}</p>
             <label class="flex items-start gap-2 text-sm"><input v-model="scopeConsent" type="checkbox" :disabled="scopeBusy || !canPrepareScope || !scopeReview.can_confirm || scopeExpired" data-testid="source-scope-consent" /><span>{{ t(p + '.scopeConsent') }}</span></label>
@@ -103,6 +104,7 @@
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useObservationClock } from '@/composables/useObservationClock'
+import { useProcurementConsentGroup } from '@/composables/useProcurementConsentGroup'
 import { readProcurementSourceMonitoring, sourceMonitoringCommand, type ProcurementSourceMapping, type ProcurementSourceMonitoring } from '@/api/admin/procurementSources'
 import type { AdminGroup, UpstreamBillingApplicabilityEntry } from '@/types'
 import { formatDateTimeToMinute } from '@/utils/format'
@@ -120,22 +122,26 @@ import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
 import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
 import { readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementPreview, type ProcurementManagementState } from '@/api/admin/procurementCatalog'
-import { validProcurementManagementState, validProcurementManagementPreview } from '@/utils/procurementProductImpact'
+import { validProcurementManagementState, validProcurementManagementPreview, matchesProcurementReviewSave } from '@/utils/procurementProductImpact'
 
 const props = defineProps<{
   item: ProcurementSourceMapping
   entry: UpstreamBillingApplicabilityEntry
   product?: Pick<AdminGroup, 'id' | 'name' | 'platform'>
   scopeLocked?: boolean
+  writingProductId?: number | null
 }>()
 const emit = defineEmits<{ refresh: []; scopeChanged: [productID: number, state: ProcurementManagementState | 'saving' | null] }>()
 const { t, locale } = useI18n(), p = 'upstreamOps.sources.monitoring'
-const { observedNow, observe, clear: clearClock } = useObservationClock()
+const { observedNow, observe, tick, clear: clearClock } = useObservationClock()
 const scopeClock = useObservationClock()
-const scopeReview = ref<ProcurementManagementPreview | null>(null), scopeBusy = ref(false), scopeConsent = ref(false), scopeError = ref(''), scopeSaved = ref(false)
+const { consentFor } = useProcurementConsentGroup()
+const scopeConsent = consentFor('fixed-source')
+const scopeReview = ref<ProcurementManagementPreview | null>(null), scopeBusy = ref(false), scopeError = ref(''), scopeSaved = ref(false)
 let scopeController: AbortController | undefined
 let scopeWriteProductID: number | null = null
 const scopeExpired = computed(() => !!scopeReview.value && Date.parse(scopeReview.value.expires_at) <= scopeClock.observedNow.value)
+watch(scopeExpired, expired => { if (expired) scopeConsent.value = false })
 function finishScopeWrite(state: ProcurementManagementState | null) {
   const id = scopeWriteProductID
   scopeWriteProductID = null
@@ -153,6 +159,7 @@ function clearScope() {
   finishScopeWrite(null)
 }
 async function prepareScope() {
+  tick()
   const id = productID.value
   if (!id || !canPrepareScope.value || scopeBusy.value) return
   clearScope()
@@ -160,19 +167,27 @@ async function prepareScope() {
   try {
     const state = await readProcurementManagement(id, request.signal)
     if (scopeController !== request || request.signal.aborted) return
-    if (!validProcurementManagementState(state, id) || state.mode === 'auto' || state.scope_state === 'invalid') throw new Error('scope authority not editable')
+    tick()
+    if (!canPrepareScope.value || !validProcurementManagementState(state, id) || state.mode === 'auto' || state.scope_state === 'invalid') throw new Error('scope authority not editable')
     const selected = sourceMonitoringCommand(props.item, props.entry, mode.value === 'stream', id)
     const selection = { source_mapping: selected.source_mapping!, request: selected.requests[0]! }
+    if (state.scopes?.some(s => s.request.account_id === selection.request.account_id && s.source_mapping.id !== selection.source_mapping.id)) {
+      scopeError.value = 'scopeSourceChanged'
+      return
+    }
     const key = JSON.stringify(Object.entries(selection.request.scope).sort())
-    const scopes = [...(state.scopes ?? []).filter(s => s.request.account_id !== selection.request.account_id || JSON.stringify(Object.entries(s.request.scope).sort()) !== key), selection]
+    const scopes = (state.scopes ?? []).filter(s => s.source_mapping.id !== selection.source_mapping.id ||
+      s.request.account_id !== selection.request.account_id || JSON.stringify(Object.entries(s.request.scope).sort()) !== key)
+    scopes.push(selection)
     const ids = [...new Set(scopes.map(s => s.request.account_id))].sort((a,b) => a-b), started = performance.now()
     const next = await previewProcurementManagement(id, ids, request.signal, scopes)
-    if (!validProcurementManagementPreview(next, id, ids) || next.version !== 2) throw new Error('scope preview invalid')
+    if (!validProcurementManagementPreview(next, id, ids, { state, scopes }) || next.version !== 2) throw new Error('scope preview invalid')
     if (scopeController === request && !request.signal.aborted) { scopeClock.observe(next.observed_at, started); scopeReview.value = next }
   } catch { if (scopeController === request && !request.signal.aborted) scopeError.value = 'scopeFailed' }
   finally { if (scopeController === request) { scopeBusy.value = false; scopeController = undefined } }
 }
 async function saveScope() {
+  tick(); scopeClock.tick()
   const id = productID.value, preview = scopeReview.value
   if (!id || !canPrepareScope.value || !preview?.can_confirm || !scopeConsent.value || scopeExpired.value || scopeBusy.value) return
   const request = new AbortController(); scopeController = request; scopeBusy.value = true; scopeError.value = ''
@@ -183,9 +198,7 @@ async function saveScope() {
     const written = await saveProcurementManagement(id, { version: 2, mode: 'review', expected_revision: preview.state.revision, account_ids: preview.memberships.map(m => m.account_id), observed_at: preview.observed_at, fingerprint: preview.fingerprint, scopes: preview.scopes! }, request.signal)
     if (scopeController !== request || request.signal.aborted) return
     const read = await readProcurementManagement(id, request.signal)
-    const matches = (state: ProcurementManagementState) => validProcurementManagementState(state, id) && state.mode === 'review' && state.version === 2 &&
-      state.revision === preview.state.revision + 1 && JSON.stringify(state.scopes) === JSON.stringify(preview.scopes)
-    if (!matches(written) || !matches(read)) throw new Error('unverified scope save')
+    if (!matchesProcurementReviewSave(preview, written, read)) throw new Error('unverified scope save')
     if (scopeController === request && !request.signal.aborted) {
       scopeSaved.value = true
       finishScopeWrite(read)
@@ -234,7 +247,12 @@ const state = computed(() => {
   return source?.state === 'matching' && source.valid_until && Date.parse(source.valid_until) <= observedNow.value ? 'expired' : source?.state
 })
 const reason = computed(() => state.value === 'expired' ? undefined : snapshot.value?.result.source_observation?.reason)
-const canPrepareScope = computed(() => !props.scopeLocked && state.value === 'matching' && snapshot.value?.result.product_procurement?.candidate?.in_product === true &&
+// Every model preview contains the entire product's previously saved scopes.
+// Retire siblings at write start, without interrupting the writer's read-back.
+watch(() => props.writingProductId, id => {
+  if (id && id === productID.value && scopeWriteProductID === null) clearScope()
+})
+const canPrepareScope = computed(() => !props.scopeLocked && !props.writingProductId && state.value === 'matching' && snapshot.value?.result.product_procurement?.candidate?.in_product === true &&
   snapshot.value.result.product_procurement.source_approval?.state === 'pass')
 const tool = computed(() => snapshot.value?.result.tool_call_observation)
 const cache = computed(() => snapshot.value?.result.cache_probe_observation)

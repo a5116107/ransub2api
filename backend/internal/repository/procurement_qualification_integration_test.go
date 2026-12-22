@@ -32,6 +32,12 @@ func ProcurementQualificationTestFixture(t *testing.T, sourceGroups ...int64) (*
 	ctx := t.Context()
 	var sends atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/responses" {
+			t.Errorf("expected POST /v1/responses, got %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get(service.APIKeyGroupHeader) != "42" {
+			t.Error("expected request for fixed group 42")
+		}
 		sends.Add(1)
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")

@@ -121,6 +121,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
+import { useProcurementConsentGroup } from '@/composables/useProcurementConsentGroup'
 import Select from '@/components/common/Select.vue'
 import type { QualityRulePreset } from '@/api/admin/accountQuality'
 import { configureProcurementSharedMonitoringMaintenance, applyProcurementSharedMonitoring, readProcurementSharedMonitoring, previewProcurementSharedMonitoring, type ProcurementMonitoringSelection, type ProcurementSharedMonitoringPreview, type ProcurementSharedMonitoringState } from '@/api/admin/procurementCatalog'
@@ -128,7 +129,7 @@ import { validProcurementSharedMonitoringPreview, validProcurementSharedMonitori
 import { formatDateTime } from '@/utils/format'
 
 const props = defineProps<{ products: Array<{ id: number; name: string }>; presets: QualityRulePreset[]; loading: boolean; loadError: boolean; disabled: boolean; initialProductId?: number | null; initialPresetId?: number | null }>()
-const emit = defineEmits<{ load: []; search: [search: string] }>()
+const emit = defineEmits<{ load: []; search: [search: string]; writing: [active: boolean] }>()
 const toolVisible = useSmartToolVisibility()
 const { t } = useI18n(), p = 'upstreamOps.sharedMonitoring'
 let key = 0, generation = 0, controller: AbortController | undefined, alive = true
@@ -145,9 +146,12 @@ const productOptions = computed(() => props.products.map(p => ({ value: p.id, la
 const duplicate = computed(() => { const ids = rows.value.flatMap(r => r.product_id ? [r.product_id] : []); return new Set(ids).size !== ids.length })
 const selections = computed<ProcurementMonitoringSelection[] | null>(() => duplicate.value || rows.value.some(r => !r.product_id || !r.preset_id) ? null : rows.value.map(r => ({ product_id: r.product_id!, preset_id: r.preset_id! })))
 const previewBusy = ref(false), reading = ref(false), saving = ref(false), loaded = ref(false), success = ref(false)
-const maintenanceSaving = ref(false), maintenanceConsent = ref(false), maintenanceVerified = ref(false)
+const { consentFor } = useProcurementConsentGroup()
+const consent = consentFor('shared-plans'), maintenanceConsent = consentFor('shared-maintenance')
+const maintenanceSaving = ref(false), maintenanceVerified = ref(false)
+watch(() => saving.value || maintenanceSaving.value, active => emit('writing', active), { flush: 'sync' })
 const busy = computed(() => previewBusy.value || reading.value || saving.value || maintenanceSaving.value)
-const savedState = ref<ProcurementSharedMonitoringState | null>(null), releaseOwnership = ref(false), consent = ref(false)
+const savedState = ref<ProcurementSharedMonitoringState | null>(null), releaseOwnership = ref(false)
 const issuePage = ref(1)
 const planIssues = computed(() => loaded.value ? savedState.value?.plans.filter(plan => !['managed', 'paused'].includes(plan.state)) ?? [] : [])
 const issuePages = computed(() => Math.max(1, Math.ceil(planIssues.value.length / 20)))
@@ -225,6 +229,7 @@ async function preview() {
   finally { if (alive && generation === version) previewBusy.value = false }
 }
 async function save() {
+  clock.value = performance.now()
   const review = result.value?.application_review, selected = selections.value?.map(p => ({ ...p }))
   if (!canSave.value || !consent.value || !review || !selected || busy.value || props.disabled) return
   saving.value = true; consent.value = false; error.value = ''; success.value = false

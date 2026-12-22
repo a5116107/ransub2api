@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -1427,6 +1428,47 @@ func TestProcurementTextCostRequiresCompleteTerminalEvidence(t *testing.T) {
 			if mode == "disabled" || mode == "candidate-unknown" || mode == "websocket" || mode == "ws-http-bridge" || mode == "websocket-no-model" || mode == "websocket-no-time" || mode == "unsupported-admitted" || mode == "missing-wire-proof" || mode == "wire-changed" || mode == "missing-scope" {
 				require.Zero(t, calls)
 			}
+		})
+	}
+}
+
+func TestProcurementTextCostNativeResponsesSelection(t *testing.T) {
+	for _, mode := range []string{"native", "missing-selection", "wrong-group", "changed-selection", "missing-key-source", "wrong-channel", "ws-bridge", "composite"} {
+		t.Run(mode, func(t *testing.T) {
+			channels, in := procurementTerminalTextFixture(t)
+			group := *in.Product
+			model := in.Request.PublicModel
+			mapping := ChannelMappingResult{MappedModel: model}
+			transport := OpenAIClientTransportHTTP
+			switch mode {
+			case "wrong-group":
+				group.ID++
+			case "changed-selection":
+				model = "other"
+			case "wrong-channel":
+				mapping.ChannelID = 99
+			case "ws-bridge":
+				transport = OpenAIClientTransportWS
+			case "composite":
+				group.Platform, in.Product.Platform = PlatformComposite, PlatformComposite
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(profitControlTestCtx(&group), http.MethodPost, "/v1/responses", nil)
+			SetOpenAIClientTransport(c, transport)
+			ctx := WithGatewayChannelMapping(c.Request.Context(), mapping)
+			if mode != "missing-selection" {
+				ctx = WithGatewayOpenAISelection(ctx, in.Request.PublicModel, model)
+			}
+			if mode == "missing-key-source" {
+				ctx = WithAPIKeyMappedModel(ctx, model)
+			}
+			price := procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+			if mode != "native" {
+				require.Nil(t, price)
+				return
+			}
+			require.NotNil(t, price)
+			require.Equal(t, "pass", price.State)
 		})
 	}
 }

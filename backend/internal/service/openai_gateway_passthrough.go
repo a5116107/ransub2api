@@ -2231,6 +2231,11 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 		failoverErr.preserveOpenAIOAuthBinding()
 	}
 	failoverErr = failoverErr.WithGrokForbiddenPolicy(account)
+	// No provider frame: this is a local read/staging failure, not a rejection.
+	if len(payload) == 0 && c != nil && c.Request != nil && openAIFixedSourceGate(c.Request.Context()) != nil {
+		failoverErr.NextAccountAction = NextAccountStop
+		failoverErr.RetryableOnSameAccount = false
+	}
 	if len(payload) > 0 && account != nil {
 		failoverErr.StreamFailedFrame = &OpenAIStreamFailedFrame{Platform: account.Platform, Payload: payload, Message: message}
 	}

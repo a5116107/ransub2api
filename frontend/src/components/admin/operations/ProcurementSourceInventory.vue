@@ -23,7 +23,7 @@
       <form v-if="showForm" class="space-y-4 rounded-lg border border-gray-200 p-4 dark:border-dark-600" data-testid="source-form" @submit.prevent="save">
         <div class="flex flex-wrap justify-between gap-2">
           <h3 class="font-medium">{{ t(p + '.register') }}</h3>
-          <a href="/admin/accounts" class="text-sm text-primary-700 underline dark:text-primary-300">{{ t(p + '.claims.fromAccounts') }}</a>
+          <a v-if="showAccounts" href="/admin/accounts" class="text-sm text-primary-700 underline dark:text-primary-300">{{ t(p + '.claims.fromAccounts') }}</a>
         </div>
         <fieldset class="grid min-w-0 gap-3 sm:grid-cols-2" data-testid="source-step-account">
           <legend class="mb-2 text-sm font-medium">{{ t(p + '.wizard.step1') }}</legend>
@@ -58,7 +58,7 @@
           <p v-else-if="review && !submitted" role="status" :class="!review.version_key && 'text-amber-800 dark:text-amber-300'">
             {{ t(p + '.registration.' + review.action) }}
             <strong v-if="existing" class="block break-words">{{ existing.site_name }} / {{ existing.external_group_name || existing.external_group_id }}</strong>
-            <a v-if="review.action === 'quality' || review.action === 'registered'" class="text-primary-700 underline dark:text-primary-300" :href="accountLocation(draft.account_id)" target="_blank" rel="noopener">{{ t(p + '.openAccount') }}</a>
+            <a v-if="showAccounts && (review.action === 'quality' || review.action === 'registered')" class="text-primary-700 underline dark:text-primary-300" :href="accountLocation(draft.account_id)" target="_blank" rel="noopener">{{ t(p + '.openAccount') }}</a>
           </p>
           <p v-else-if="!submitted" role="alert" class="text-amber-800 dark:text-amber-300">{{ t(p + '.registration.failed') }}</p>
           <button v-if="!reviewing && !saving && (!review || submitted)" type="button" class="btn btn-secondary btn-sm" data-testid="source-recheck" @click="reviewSelection">{{ t('upstreamOps.accountLink.recheck') }}</button>
@@ -101,7 +101,7 @@
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="min-w-0 break-words text-sm font-medium">{{ item.account_name || t(p + '.noAccount') }}</span>
                   <span :class="statusClass(item)" class="rounded-full px-2 py-1 text-xs font-medium" data-testid="source-conclusion">{{ t(p + '.states.' + item.conclusion) }}</span>
-                  <a v-if="!scope && item.id && !item.account_deleted" :id="`source-account-${item.id}-${item.account_id}`" :href="accountLocation(item.account_id, item.in_local_group ? item.local_group_id : null)"
+                  <a v-if="showAccounts && !scope && item.id && !item.account_deleted" :id="`source-account-${item.id}-${item.account_id}`" :href="accountLocation(item.account_id, item.in_local_group ? item.local_group_id : null)"
                     @click="journey.visit($event, item.account_id, item.in_local_group ? item.local_group_id : null, { source: item.id, page: snapshot.page, site: inventory?.site_id, sitePage: inventory?.site_page, ...applied, problems: matrixFilter === 'problem' })" class="text-sm text-primary-700 underline dark:text-primary-300">{{ t(p + '.openAccount') }}</a>
                 </div>
                 <p class="break-words text-sm">{{ reason(item.reasons[0]) }}</p>
@@ -155,7 +155,7 @@
                           </div>
                         </details>
                         <ProcurementSourceModelMonitoring :item="item" :entry="entry" :product="scope?.product" :scope-locked="scopeLocked"
-                          @refresh="refreshRegistration" @scope-changed="(id, state) => emit('scopeChanged', id, state)" />
+                          :writing-product-id="writingProductID" @refresh="refreshRegistration" @scope-changed="scopeChanged" />
                       </article>
                       <p v-if="!filteredModels(item).length" class="text-xs text-gray-500">{{ t(p + '.evidence.noMatch') }}</p>
                       <nav v-if="filteredModels(item).length > 10" class="flex flex-wrap items-center gap-2" :aria-label="t(p + '.evidence.pagination')"><button type="button" class="btn btn-secondary" :disabled="(modelPages[item.id] ?? 1) <= 1" @click="modelPages[item.id] = (modelPages[item.id] ?? 1) - 1">{{ t('upstreamOps.previous') }}</button><span>{{ modelPages[item.id] ?? 1 }} / {{ Math.ceil(filteredModels(item).length / 10) }}</span><button type="button" class="btn btn-secondary" :disabled="(modelPages[item.id] ?? 1) * 10 >= filteredModels(item).length" @click="modelPages[item.id] = (modelPages[item.id] ?? 1) + 1">{{ t('upstreamOps.next') }}</button></nav>
@@ -221,7 +221,9 @@ import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { formatDateTimeToMinute } from '@/utils/format'
 import { useProcurementQuotes } from '@/composables/useProcurementQuotes'
 import { prepareRegistration, inspectRegistration, confirmedRegistration, saveRegistration, type RegistrationAttempt } from '@/utils/procurementRegistration'
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import { useObservationClock } from '@/composables/useObservationClock'
+import { useProcurementConsentGroup } from '@/composables/useProcurementConsentGroup'
 import { list as listGroups } from '@/api/admin/groups'
 import { list as listAccounts } from '@/api/admin/accounts'
 import {
@@ -233,8 +235,15 @@ import ProcurementSourceModelMonitoring from './ProcurementSourceModelMonitoring
 import type { ProcurementManagementState } from '@/api/admin/procurementCatalog'
 
 const { t, locale } = useI18n(), p = 'upstreamOps.sources'
+const toolVisible = useSmartToolVisibility()
+const showAccounts = computed(() => toolVisible('/admin/accounts'))
 const { scope, scopeLocked, expanded } = defineProps<{ expanded?: boolean; scope?: { product: Pick<AdminGroup, 'id' | 'name' | 'platform'>; groupID: number }; scopeLocked?: boolean }>()
 const emit = defineEmits<{ scopeChanged: [productID: number, state: ProcurementManagementState | 'saving' | null] }>()
+const writingProductID = ref<number | null>(null)
+function scopeChanged(id: number, state: ProcurementManagementState | 'saving' | null) {
+  writingProductID.value = state === 'saving' ? id : null
+  emit('scopeChanged', id, state)
+}
 const { observedNow, observe, clear: clearClock } = useObservationClock()
 const currentUntil = (until: string | null | undefined) => typeof until === 'string' && Date.parse(until) > observedNow.value
 function selectionState(item: ProcurementSourceMapping) {
@@ -260,7 +269,9 @@ const detailPages = computed(() => {
 })
 // The filter counts registration issues, not qualification or margin.
 const matrixFilter = ref<'all' | 'problem'>('all')
-const reading = ref(false), saving = ref(false), showForm = ref(false), consent = ref(false), uncertain = ref(false), error = ref(''), optionsError = ref(false)
+const { consentFor } = useProcurementConsentGroup()
+const consent = consentFor('registration')
+const reading = ref(false), saving = ref(false), showForm = ref(false), uncertain = ref(false), error = ref(''), optionsError = ref(false)
 const saved = ref<ProcurementSourceMapping | null>(null), found = ref(false), mixedRiskConfirmed = ref(false)
 const review = ref<ProcurementRegistration | null>(null), reviewing = ref(false)
 const existing = ref<ProcurementSourceMapping | null>(null)

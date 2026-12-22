@@ -307,7 +307,10 @@ func upstreamCandidateScopeVetoReason(ctx context.Context, account *Account, vet
 			}
 		default:
 			protocol := resolveUpstreamProtocol(account, APIProtocolResponses, "", nil)
-			transport := candidate.gateway.getOpenAIWSProtocolResolver().Resolve(account).Transport
+			// API-key HTTP ingress stays HTTP even when the account also serves WS.
+			// Use Forward's decision; OAuth-only acceleration is not a candidate here.
+			decision := candidate.gateway.getOpenAIWSProtocolResolver().Resolve(account)
+			transport := resolveOpenAIWSDecisionByClientTransport(decision, openAIClientTransportFromContext(ctx)).Transport
 			nativeHTTP := protocol == APIProtocolResponses && transport == OpenAIUpstreamTransportHTTPSSE
 			nativeWS := protocol == APIProtocolResponses && transport == OpenAIUpstreamTransportResponsesWebsocketV2 &&
 				!account.IsOpenAIPassthroughEnabled() && !account.UsesOpenAICodexProtocol() && !candidate.httpWSTurnMetadata

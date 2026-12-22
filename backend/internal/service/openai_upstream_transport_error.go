@@ -178,9 +178,9 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 		scheduleOpenCodeGoUsageActivity(s.deferredService, account)
 	}
 
-	// 插件已把请求交给上游时，自动切换账号可能造成重复扣费或重复执行。
+	// Do not turn a submitted request with an unknown outcome into a new send.
 	var pluginErr *PluginTransportError
-	if errors.As(err, &pluginErr) && pluginErr.RequestSent {
+	if errors.Is(err, errOpenAISubmissionUncertain) || (errors.As(err, &pluginErr) && pluginErr.RequestSent) {
 		return err
 	}
 
