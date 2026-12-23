@@ -624,6 +624,46 @@ describe('UpstreamBillingRateCell', () => {
     return tooltip as HTMLElement
   }
 
+  it.each([
+    ['group_selection_unconfirmed', 'groupUnconfirmed'],
+    ['applicability_declaration_replayed', 'quoteConflict']
+  ])('keeps the last rate historical for %s without hiding an independent balance', async (last_error, label) => {
+    const account = accountWithBalance(balanceSnapshot(), { status: 'failed', last_error })
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account, now: Date.now(), readOnly: true } })
+    const rate = () => wrapper.get('[data-testid="upstream-billing-rate"]').text()
+    expect(rate()).toBe(`admin.accounts.upstreamBilling.${label}`)
+    expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toContain('12.34')
+    expect(wrapper.find('[data-testid="upstream-billing-probe"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="upstream-quote-help"]').text()).toContain('lastDetectedRate:0.9')
+    expect(wrapper.text()).not.toContain(last_error)
+    await wrapper.setProps({ now: Date.parse('2026-07-15T00:00:00Z') })
+    expect(rate()).toBe(`admin.accounts.upstreamBilling.${label}`)
+    await wrapper.setProps({ account: accountWithBalance(balanceSnapshot()), now: Date.now() })
+    expect(rate()).toBe('0.60x')
+    expect(wrapper.find('[data-testid="upstream-quote-help"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('never offers an invalidated multi-group quote as a range or as one historical price after a retry', async () => {
+    const account = accountWithBalance(balanceSnapshot(), {
+      status: 'failed', last_error: 'http_error', quote_block: 'group_selection_unconfirmed',
+      data: { ...billingData, schema_version: 2, billing_mode: 'multi_group', groups: [{ ...billingData, group_id: 42, group_name: 'Old Group' }] }
+    })
+    const wrapper = mount(UpstreamBillingRateCell, { attachTo: document.body, props: { account, now: Date.now() } })
+    expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).toContain('groupUnconfirmed')
+    expect(wrapper.find('[data-testid="upstream-billing-groups"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="upstream-billing-applicability"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Old Group')
+    expect(wrapper.get('[data-testid="upstream-quote-help"]').text()).not.toContain('lastDetectedRate')
+    await wrapper.setProps({ now: Date.parse('2026-07-15T00:00:00Z') })
+    await wrapper.get('[data-testid="upstream-billing-details"]').trigger('mouseenter')
+    await flushPromises()
+    const tooltip = Array.from(document.querySelectorAll<HTMLElement>('[role="tooltip"]')).find(el => el.style.display !== 'none' && el.textContent?.includes('groupUnconfirmed'))
+    expect(tooltip).toBeDefined()
+    expect(tooltip!.querySelector('[data-testid="upstream-billing-last-rate"]')).toBeNull()
+    wrapper.unmount()
+  })
+
   it('shows the upstream balance on a second line below the rate', async () => {
     const wrapper = mount(UpstreamBillingRateCell, {
       attachTo: document.body,

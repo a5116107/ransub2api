@@ -365,6 +365,63 @@ func TestUpstreamBillingPinnedGroupHTTPProbe(t *testing.T) {
 	require.EqualValues(t, 2, probes.Load())
 }
 
+func TestUpstreamBillingQuoteRequiresPositiveRecovery(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, block := range []string{"group_selection_unconfirmed", "applicability_declaration_replayed"} {
+		t.Run(block, func(t *testing.T) {
+			a := upstreamCostTestAccount(7, "failed", 0.05, now.Add(-time.Minute), 30*time.Minute)
+			local := 0.4
+			a.RateMultiplier = &local
+			// Already stored by an earlier release: only last_error carries the reason.
+			a.Extra[UpstreamBillingProbeExtraKey].(map[string]any)["last_error"] = block
+			for i, code := range []int{429, 404, 503} {
+				at := now.Add(time.Duration(i) * time.Minute)
+				_, ok := openAIFreshUpstreamBillingRate(a, at)
+				require.False(t, ok, "retained quote used before attempt %d", i)
+				rate, ok := openAISchedulingRate(a, at, nil)
+				require.True(t, ok)
+				require.Equal(t, local, rate)
+				snap, syncRate := upstreamBillingRateSnapshotFromResult(a, 30, at, upstreamBillingProbeHTTPResult{statusCode: code}, local)
+				require.Nil(t, syncRate)
+				require.Equal(t, code, snap.HTTPStatus)
+				require.Equal(t, 0.05, snap.Data["effective_rate_multiplier"])
+				require.Equal(t, now.Add(-time.Minute), *snap.ReceivedAt)
+				a.Extra[UpstreamBillingProbeExtraKey] = snap
+			}
+			at := now.Add(3 * time.Minute)
+			items := BuildUpstreamBillingRateSnapshotItems([]Account{*a})
+			require.Equal(t, "http_error", items[0].Snapshot.LastError)
+			require.Equal(t, block, items[0].Snapshot.QuoteBlock)
+			_, ok := openAIFreshUpstreamBillingRate(a, at)
+			require.False(t, ok)
+			body := fmt.Sprintf(`{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":0.2,"resolved_rate_multiplier":0.2,"effective_rate_multiplier":0.2,"peak_rate_enabled":false,"observed_at":%q}`, at.Format(time.RFC3339Nano))
+			snap, _ := upstreamBillingRateSnapshotFromResult(a, 30, at, upstreamBillingProbeHTTPResult{statusCode: 200, body: []byte(body)}, local)
+			require.Equal(t, "ok", snap.Status)
+			a.Extra[UpstreamBillingProbeExtraKey] = snap
+			require.Empty(t, snap.quoteBlock())
+			rate, ok := openAIFreshUpstreamBillingRate(a, at)
+			require.True(t, ok)
+			require.Equal(t, 0.2, rate)
+			a.Extra[UpstreamBillingProbeExtraKey] = upstreamBillingProbeFailureSnapshot(a, 30, at, 503, "http_error", 0)
+			rate, ok = openAIFreshUpstreamBillingRate(a, at)
+			require.True(t, ok)
+			require.Equal(t, 0.2, rate)
+		})
+	}
+}
+
+func TestUpstreamBillingSchedulingQuoteMustMatchPinnedGroup(t *testing.T) {
+	now := time.Now().UTC()
+	a := upstreamCostTestAccount(7, "ok", 0.05, now.Add(-time.Minute), 30*time.Minute)
+	a.Credentials = map[string]any{credKeyHeaderOverrideEnabled: true, credKeyHeaderOverrides: map[string]any{"x-sub2api-group-id": "42"}}
+	data := a.Extra[UpstreamBillingProbeExtraKey].(map[string]any)["data"].(map[string]any)
+	for _, id := range []string{"43", "42"} {
+		data["selected_group_id"] = id
+		_, ok := openAIFreshUpstreamBillingRate(a, now)
+		require.Equal(t, id == "42", ok)
+	}
+}
+
 func TestProfitControlPinnedGroupRequiresMatchingEvidence(t *testing.T) {
 	for _, confirmation := range []string{"", "2", "3"} {
 		t.Run("confirmation_"+confirmation, func(t *testing.T) {

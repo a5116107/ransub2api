@@ -268,11 +268,12 @@
           :can-register="authStore.isAdmin"
           @register="openClaims(false)"
           :switching="selIds.some(id => togglingSchedulableIds.has(id))"
+          :probing="selIds.some(id => probingUpstreamBilling.has(id))"
           @preview-impact="switchPreview = [...selIds]"
           @delete="handleBulkDelete"
           @reset-status="handleBulkResetStatus"
           @refresh-token="handleBulkRefreshToken"
-          @probe-upstream-billing="handleBulkProbeUpstreamBilling"
+          @probe-upstream-billing="handleProbeUpstreamBilling()"
           @edit-selected="openBulkEditSelected"
           @edit-filtered="openBulkEditFiltered"
           @export-2fa="export2faIds = [...selIds]"
@@ -478,7 +479,7 @@
             <span class="inline-flex items-center gap-1 text-sm font-mono text-gray-700 dark:text-gray-300">
               <span>{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
               <span
-                v-if="row.extra?.upstream_billing_rate_sync_enabled === true && row.extra?.upstream_billing_probe?.data?.billing_mode !== 'multi_group'"
+                v-if="row.extra?.upstream_billing_rate_sync_enabled === true && row.extra?.upstream_billing_probe?.data?.billing_mode !== 'multi_group' && !blockedUpstreamQuote(row.extra.upstream_billing_probe)"
                 class="inline-flex cursor-help text-emerald-600 dark:text-emerald-400"
                 :aria-label="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
                 :title="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
@@ -595,7 +596,7 @@
     </BaseDialog>
     <NewAPIUpstreamConfigDialog v-if="authStore.isAdmin" :show="newAPIConfigAccount !== null" :account="newAPIConfigAccount" @close="newAPIConfigAccount = null" @saved="reload" />
     <CreateAccountModal v-if="!locating" :show="showCreate" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesLoadError" :groups="groups" @retry-proxies="loadProxyCatalog" @close="showCreate = false" @created="reload" />
-    <EditAccountModal v-if="!locating || showEdit" :show="showEdit" :account="edAcc" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesLoadError" :groups="groups" @retry-proxies="loadProxyCatalog" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <EditAccountModal v-if="!locating || showEdit" :show="showEdit" :account="edAcc" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesLoadError" :groups="groups" @retry-proxies="loadProxyCatalog" @close="showEdit = false; edAcc = null" @updated="handleAccountUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
@@ -700,11 +701,12 @@ import { buildGrokUsageRefreshKey, buildAccountUsageRefreshKey } from '@/utils/a
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { blockedUpstreamQuote, readBillingProbe } from '@/utils/upstreamBillingProbe'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
 import { createAccountUpstreamModelAutoSync, type UpstreamModelSyncSummary } from '@/utils/accountUpstreamModelAutoSync'
 import { formatMultiplier } from '@/utils/formatters'
-import type { Account, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
+import type { Account, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, WindowStats, ClaudeModel } from '@/types'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -834,6 +836,7 @@ const showStats = ref(false)
 const showIQTest = ref(false)
 const showErrorPassthrough = ref(false)
 const showTLSFingerprintProfiles = ref(false)
+// The editor owns a full account and its unsaved draft, never a live list row.
 const edAcc = ref<Account | null>(null)
 const tempUnschedAcc = ref<Account | null>(null)
 const deletingAcc = ref<Account | null>(null)
@@ -852,8 +855,6 @@ const probingUpstreamBilling = reactive(new Set<number>())
 const syncingUpstreamGroup = reactive(new Set<number>())
 const upstreamBillingProbeGloballyEnabled = ref<boolean | undefined>(undefined)
 const upstreamBillingNow = ref(Date.now())
-const upstreamBillingRateETag = ref<string | null>(null)
-const upstreamBillingRateRefreshing = ref(false)
 let upstreamBillingRateAbortController: AbortController | null = null
 useIntervalFn(() => { upstreamBillingNow.value = Date.now() }, 60_000)
 
@@ -1480,7 +1481,6 @@ const resetAutoRefreshCache = () => {
   switchPreview.value = null
   accountListContextVersion += 1
   cancelAutoRefreshRequest()
-  upstreamBillingRateETag.value = null
   upstreamBillingRateAbortController?.abort()
 }
 
@@ -1584,12 +1584,14 @@ const applyUpstreamBillingRateSnapshots = async (
   signal: AbortSignal
 ) => {
   const nextIDs = result.items.map(item => item.account_id)
+  const itemsByID = new Map(result.items.map(item => [item.account_id, item]))
   const currentIDs = accounts.value.map(account => account.id)
   const currentByID = new Map(accounts.value.map(account => [account.id, account]))
 
   // Live concurrency order and its displayed numerators must come from one list
   // response; billing snapshots alone do not carry those counts.
-  if (sortState.sort_by === 'current_concurrency' || result.total !== pagination.total || nextIDs.length !== currentIDs.length || nextIDs.some(id => !currentByID.has(id))) {
+  if (sortState.sort_by === 'current_concurrency' || result.total !== pagination.total ||
+      nextIDs.length !== currentIDs.length || itemsByID.size !== nextIDs.length || nextIDs.some(id => !currentByID.has(id))) {
     const page = await adminAPI.accounts.list(
       pagination.page,
       pagination.page_size,
@@ -1605,7 +1607,6 @@ const applyUpstreamBillingRateSnapshots = async (
     return
   }
 
-  const itemsByID = new Map(result.items.map(item => [item.account_id, item]))
   let changed = !sameAccountIDOrder(nextIDs, currentIDs)
   const nextAccounts = nextIDs.map(id => {
     const account = currentByID.get(id)!
@@ -1632,7 +1633,7 @@ const applyUpstreamBillingRateSnapshots = async (
     else delete nextExtra.upstream_billing_probe
     const nextAccount = {
       ...account,
-      ...(typeof nextSnapshot?.synced_rate_multiplier === 'number'
+      ...(nextSnapshot?.status === 'ok' && typeof nextSnapshot.synced_rate_multiplier === 'number'
         ? { rate_multiplier: nextSnapshot.synced_rate_multiplier }
         : {}),
       extra: nextExtra
@@ -1648,22 +1649,15 @@ const applyUpstreamBillingRateSnapshots = async (
   }
 }
 
-const refreshUpstreamBillingRates = async (force = false) => {
-  if (locating.value || accountViewDisposed || upstreamBillingRateRefreshing.value || loading.value || accounts.value.length === 0) return
-  if (!force && (
-    probingUpstreamBilling.size > 0 ||
-    isAnyModalOpen.value ||
-    menu.show ||
-    showAccountToolsDropdown.value ||
-    showAutoRefreshDropdown.value ||
-    (typeof document !== 'undefined' && document.hidden)
-  )) return
-
+// Only manual probes need a compact read. Automatic refresh already returns
+// the current snapshot, balance and budget state together with the list.
+const refreshUpstreamBillingRates = async () => {
+  if (locating.value || accountViewDisposed || loading.value || accounts.value.length === 0) return
   const controller = new AbortController()
   // A newer compact read must not be overwritten by an older list response.
   cancelAutoRefreshRequest()
+  upstreamBillingRateAbortController?.abort()
   upstreamBillingRateAbortController = controller
-  upstreamBillingRateRefreshing.value = true
   try {
     syncAccountListDerivedParams()
     const requestContextKey = upstreamBillingRateContextKey()
@@ -1671,26 +1665,22 @@ const refreshUpstreamBillingRates = async (force = false) => {
       pagination.page,
       pagination.page_size,
       buildUpstreamBillingRateFilters(),
-      { etag: force ? null : upstreamBillingRateETag.value, signal: controller.signal }
+      { etag: null, signal: controller.signal }
     )
     if (controller.signal.aborted || loading.value || requestContextKey !== upstreamBillingRateContextKey()) return
-    if (result.etag) upstreamBillingRateETag.value = result.etag
     if (!result.notModified && result.data) {
       await applyUpstreamBillingRateSnapshots(result.data, requestContextKey, controller.signal)
     }
   } catch (error) {
-    upstreamBillingRateETag.value = null
+    if (controller.signal.aborted) return
     const refreshError = error as { name?: string; code?: string }
     if (refreshError.name !== 'AbortError' && refreshError.name !== 'CanceledError' && refreshError.code !== 'ERR_CANCELED') {
       console.error('Failed to refresh upstream billing rates:', error)
     }
   } finally {
     if (upstreamBillingRateAbortController === controller) upstreamBillingRateAbortController = null
-    upstreamBillingRateRefreshing.value = false
   }
 }
-
-useIntervalFn(() => { void refreshUpstreamBillingRates() }, 5 * 60_000, { immediate: false })
 
 const saveAccountFilterValues = () => {
   try {
@@ -1805,6 +1795,7 @@ watch(isAnyModalOpen, open => {
 
 const enterAutoRefreshSilentWindow = () => {
   cancelAutoRefreshRequest()
+  upstreamBillingRateAbortController?.abort()
   autoRefreshSilentUntil.value = Date.now() + AUTO_REFRESH_SILENT_WINDOW_MS
   autoRefreshCountdown.value = autoRefreshIntervalSeconds.value
 }
@@ -1821,6 +1812,7 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
     JSON.stringify(current.upstream_channel_binding ?? null) !== JSON.stringify(next.upstream_channel_binding ?? null) ||
     current.credentials?.base_url !== next.credentials?.base_url ||
     JSON.stringify(current.extra?.upstream_billing_probe ?? null) !== JSON.stringify(next.extra?.upstream_billing_probe ?? null) ||
+    JSON.stringify(current.extra?.upstream_billing_probe_deferral ?? null) !== JSON.stringify(next.extra?.upstream_billing_probe_deferral ?? null) ||
     current.extra?.upstream_billing_probe_enabled !== next.extra?.upstream_billing_probe_enabled ||
     current.extra?.upstream_billing_rate_sync_enabled !== next.extra?.upstream_billing_rate_sync_enabled ||
     current.extra?.upstream_billing_provider !== next.extra?.upstream_billing_provider ||
@@ -1842,7 +1834,6 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
 }
 
 const syncAccountRefs = (nextAccount: Account) => {
-  if (edAcc.value?.id === nextAccount.id) edAcc.value = nextAccount
   if (reAuthAcc.value?.id === nextAccount.id) reAuthAcc.value = nextAccount
   if (tempUnschedAcc.value?.id === nextAccount.id) tempUnschedAcc.value = nextAccount
   if (deletingAcc.value?.id === nextAccount.id) deletingAcc.value = nextAccount
@@ -2428,40 +2419,6 @@ const handleBulkRefreshToken = async () => {
     appStore.showError(String(error))
   }
 }
-const handleBulkProbeUpstreamBilling = async () => {
-  const accountIDs = [...selIds.value]
-  if (accountIDs.length === 0) {
-    appStore.showError(t('admin.accounts.upstreamBilling.noEligibleAccounts'))
-    return
-  }
-  if (accountIDs.length > 20) {
-    appStore.showError(t('admin.accounts.upstreamBilling.batchLimit'))
-    return
-  }
-  accountIDs.forEach(id => probingUpstreamBilling.add(id))
-  try {
-    const results = await adminAPI.accounts.probeUpstreamBillingBatch(accountIDs)
-    let patched = false
-    results.forEach(result => {
-      if (result.snapshot) {
-        patchUpstreamBillingSnapshot(result.account_id, result.snapshot)
-        patched = true
-      }
-    })
-    if (patched) await refreshAccountsAfterUpstreamBillingProbe()
-    const failed = results.filter(result => result.error).length
-    if (failed > 0) {
-      appStore.showError(t('admin.accounts.upstreamBilling.batchPartial', { success: results.length - failed, failed }))
-    } else {
-      appStore.showSuccess(t('admin.accounts.upstreamBilling.batchCompleted', { count: results.length }))
-    }
-  } catch (error) {
-    console.error('Failed to probe upstream billing in batch:', error)
-    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.upstreamBilling.probeFailed')))
-  } finally {
-    accountIDs.forEach(id => probingUpstreamBilling.delete(id))
-  }
-}
 // One result per requested ID. Do not update a different account or erase the
 // user's selection if counts, IDs and per-account receipts disagree.
 function switchReceipt(result: Awaited<ReturnType<typeof adminAPI.accounts.bulkUpdate>>, ids: number[]) {
@@ -2799,42 +2756,76 @@ const patchAccountInList = (updatedAccount: Account) => {
   accounts.value = nextAccounts
   syncAccountRefs(mergedAccount)
 }
-const patchUpstreamBillingSnapshot = (accountID: number, snapshot: UpstreamBillingProbeSnapshot) => {
-  const account = accounts.value.find(item => item.id === accountID)
-  if (!account) return
-  upstreamBillingNow.value = Date.now()
-  patchAccountInList({
-    ...account,
-    ...(typeof snapshot.synced_rate_multiplier === 'number'
-      ? { rate_multiplier: snapshot.synced_rate_multiplier }
-      : {}),
-    extra: { ...account.extra, upstream_billing_probe: snapshot, upstream_billing_probe_deferral: null }
-  })
-}
-const refreshAccountsAfterUpstreamBillingProbe = async () => {
-  enterAutoRefreshSilentWindow()
-  // Cost may change even when the active sort does not depend on upstream rates.
-  await refreshUpstreamBillingRates(true)
-}
-const handleProbeUpstreamBilling = async (account: Account) => {
-  if (probingUpstreamBilling.has(account.id)) return
-  probingUpstreamBilling.add(account.id)
+const handleProbeUpstreamBilling = async (account?: Account) => {
+  const ids = account ? [account.id] : [...new Set(selIds.value)]
+  if (!ids.length) return appStore.showError(t('admin.accounts.upstreamBilling.noEligibleAccounts'))
+  if (ids.length > 20) return appStore.showError(t('admin.accounts.upstreamBilling.batchLimit'))
+  if ((!account && selectingAllResults.value) || ids.some(id => probingUpstreamBilling.has(id))) return
+  ids.forEach(id => probingUpstreamBilling.add(id))
+  const version = accountListContextVersion
+  const requested = new Map(accounts.value.filter(row => ids.includes(row.id)).map(row => [row.id, row]))
   try {
-    const result = await adminAPI.accounts.probeUpstreamBilling(account.id)
-    if (result.deferred) {
-      const current = accounts.value.find(item => item.id === account.id)
-      if (current) patchAccountInList({ ...current, extra: { ...current.extra, upstream_billing_probe_deferral: result.deferred } })
-      appStore.showInfo(t('admin.settings.upstreamBillingProbe.budget.deferred'))
+    const results = account
+      ? [await adminAPI.accounts.probeUpstreamBilling(account.id)]
+      : await adminAPI.accounts.probeUpstreamBillingBatch(ids)
+    if (accountViewDisposed || version !== accountListContextVersion) return
+    // Count requested accounts, not rows in a possibly partial or duplicate reply.
+    const outcomes = ids.map(id => {
+      const matches = results.filter(row => row?.account_id === id)
+      return { id, ...readBillingProbe(id, matches.length === 1 ? matches[0] : undefined) }
+    })
+    const deferred = outcomes.filter(row => row.deferred && !row.snapshot).length
+    const balancesDeferred = outcomes.filter(row => row.deferred && row.snapshot).length
+    const success = outcomes.filter(row => row.snapshot?.status === 'ok').length
+    const failed = ids.length - success - deferred
+    const balancesFailed = outcomes.filter(row => row.balance?.status === 'failed').length
+    if (account) {
+      const { notice } = outcomes[0]
+      if (notice) appStore.showInfo(t(notice))
+    } else if (failed || deferred) {
+      appStore.showInfo(t('admin.accounts.upstreamBilling.batchPartial', { success, failed, deferred }))
+    } else {
+      appStore.showSuccess(t('admin.accounts.upstreamBilling.batchCompleted', { count: success }))
     }
-    if (result.snapshot) {
-      patchUpstreamBillingSnapshot(account.id, result.snapshot)
-      await refreshAccountsAfterUpstreamBillingProbe()
+    if (balancesFailed) appStore.showInfo(t('admin.accounts.upstreamBilling.balancesFailed', { count: balancesFailed }))
+    if (balancesDeferred) appStore.showInfo(t('admin.accounts.upstreamBilling.balancesDeferred', { count: balancesDeferred }))
+    if (!outcomes.some(row => row.snapshot || row.deferred)) return
+    let needsRead = !!upstreamBillingRateAbortController
+    let patched = false
+    for (const { id, snapshot, deferred } of outcomes) {
+      if (!snapshot && !deferred) continue
+      const current = accounts.value.find(item => item.id === id)
+      const original = requested.get(id)
+      // A new quote can change cost and ordering. A replaced row needs an
+      // authoritative read even when its old request only reports a delay.
+      if (snapshot || current !== original) needsRead = true
+      if (!current || !original) continue
+      if (current !== original) {
+        // Never restore an old quote after an edit. Only merge a pure delay
+        // into an otherwise unchanged source and observation (e.g. a rename).
+        if (snapshot || current.updated_at !== original.updated_at ||
+          upstreamGroupSource(current) !== upstreamGroupSource(original) ||
+          current.extra?.upstream_billing_provider !== original.extra?.upstream_billing_provider ||
+          JSON.stringify(current.extra?.upstream_billing_probe) !== JSON.stringify(original.extra?.upstream_billing_probe) ||
+          JSON.stringify(current.extra?.upstream_billing_probe_deferral) !== JSON.stringify(original.extra?.upstream_billing_probe_deferral)) continue
+      }
+      patched = true
+      const extra = { ...current.extra, upstream_billing_probe_deferral: deferred ?? null }
+      if (snapshot) extra.upstream_billing_probe = snapshot
+      const rate = snapshot?.status === 'ok' ? snapshot.synced_rate_multiplier : undefined
+      patchAccountInList({ ...current, extra, ...(typeof rate === 'number' ? { rate_multiplier: rate } : {}) })
     }
+    if (patched) {
+      enterAutoRefreshSilentWindow()
+      upstreamBillingNow.value = Date.now()
+    }
+    if (needsRead) await refreshUpstreamBillingRates()
   } catch (error) {
-    console.error('Failed to probe upstream billing:', error)
-    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.upstreamBilling.probeFailed')))
+    if (!accountViewDisposed && version === accountListContextVersion) {
+      appStore.showError(extractApiErrorMessage(error, t('admin.accounts.upstreamBilling.probeFailed')))
+    }
   } finally {
-    probingUpstreamBilling.delete(account.id)
+    ids.forEach(id => probingUpstreamBilling.delete(id))
   }
 }
 const handleAccountUpdated = (updatedAccount: Account) => {

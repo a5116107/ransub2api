@@ -71,6 +71,92 @@ func (s *AccountRepoSuite) TestListWithFilters_SortByUpstreamBillingRateWithMiss
 	}
 }
 
+func (s *AccountRepoSuite) TestListWithFilters_UnconfirmedUpstreamBillingRateAlwaysLast() {
+	for _, item := range []struct {
+		name, status, reason, block string
+		rate                        float64
+	}{
+		{"wrong-group", "failed", "group_selection_unconfirmed", "", 0.01},
+		{"conflict", "failed", "applicability_declaration_replayed", "", 10},
+		{"current", "ok", "", "", 0.2},
+		{"retained", "failed", "http_error", "", 0.1},
+		{"retry", "failed", "http_error", "group_selection_unconfirmed", 0.001},
+		{"legacy", "failed", "", "", 0.3},
+	} {
+		probe := map[string]any{"status": item.status, "data": map[string]any{
+			"billing_scope": "token", "resolved_rate_multiplier": item.rate, "peak_rate_enabled": false,
+		}}
+		if item.reason != "" {
+			probe["last_error"] = item.reason
+		}
+		if item.block != "" {
+			probe["quote_block"] = item.block
+		}
+		mustCreateAccount(s.T(), s.client, &service.Account{Name: item.name, Extra: map[string]any{
+			service.UpstreamBillingProbeExtraKey: probe,
+		}})
+	}
+	for _, tc := range []struct {
+		order string
+		want  []string
+	}{
+		{"asc", []string{"retained", "current", "legacy", "wrong-group", "conflict", "retry"}},
+		{"desc", []string{"legacy", "current", "retained", "retry", "conflict", "wrong-group"}},
+	} {
+		var names []string
+		for page := 1; page <= 3; page++ {
+			accounts, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{
+				Page: page, PageSize: 2, SortBy: "upstream_billing_rate", SortOrder: tc.order,
+			}, "", "", "", "", 0, "")
+			s.Require().NoError(err)
+			for _, account := range accounts {
+				names = append(names, account.Name)
+			}
+		}
+		s.Equal(tc.want, names, tc.order)
+	}
+}
+
+func (s *AccountRepoSuite) TestListWithFilters_OnlyCurrentUpstreamBillingWindowsSortAsPrices() {
+	now := time.Now().UTC()
+	past, future := now.Add(-time.Minute).Format(time.RFC3339Nano), now.Add(time.Minute).Format(time.RFC3339Nano)
+	for _, tc := range []struct {
+		name, status, received, until, next string
+		rate                                float64
+	}{
+		{"expired", "failed", past, now.Add(-time.Second).Format(time.RFC3339Nano), future, 0.01},
+		{"invalid", "ok", past, "2026-02-30T00:00:00Z", future, 9},
+		{"missing", "failed", "", "", future, 0.02},
+		{"future", "ok", now.Add(time.Hour).Format(time.RFC3339Nano), now.Add(2 * time.Hour).Format(time.RFC3339Nano), "", 8},
+		{"current", "failed", past, future, "", 0.2},
+		{"derived", "ok", past, "", future, 0.1},
+	} {
+		probe := map[string]any{"status": tc.status, "data": map[string]any{
+			"billing_scope": "token", "resolved_rate_multiplier": tc.rate, "peak_rate_enabled": false,
+		}}
+		for key, value := range map[string]string{"received_at": tc.received, "fresh_until": tc.until, "next_probe_at": tc.next} {
+			if value != "" {
+				probe[key] = value
+			}
+		}
+		mustCreateAccount(s.T(), s.client, &service.Account{Name: tc.name, Extra: map[string]any{service.UpstreamBillingProbeExtraKey: probe}})
+	}
+	for order, want := range map[string][]string{
+		"asc":  {"derived", "current", "expired", "invalid", "missing", "future"},
+		"desc": {"current", "derived", "future", "missing", "invalid", "expired"},
+	} {
+		accounts, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{
+			Page: 1, PageSize: 10, SortBy: "upstream_billing_rate", SortOrder: order,
+		}, "", "", "", "", 0, "")
+		s.Require().NoError(err)
+		var names []string
+		for _, account := range accounts {
+			names = append(names, account.Name)
+		}
+		s.Equal(want, names, order)
+	}
+}
+
 func (s *AccountRepoSuite) TestListWithFilters_SortByCurrentUpstreamBillingRateDuringPeak() {
 	now := time.Now()
 	locations := []string{"UTC", "Asia/Shanghai", "America/New_York", "Europe/London"}

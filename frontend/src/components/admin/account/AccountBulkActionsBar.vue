@@ -48,7 +48,7 @@
         <button @click="$emit('delete')" class="btn btn-danger btn-sm">{{ t('admin.accounts.bulkActions.delete') }}</button>
         <button @click="$emit('reset-status')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkActions.resetStatus') }}</button>
         <button @click="$emit('refresh-token')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkActions.refreshToken') }}</button>
-        <button @click="$emit('probe-upstream-billing')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkActions.probeUpstreamBilling') }}</button>
+        <button :disabled="selectingAll || probing" @click="$emit('probe-upstream-billing')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkActions.probeUpstreamBilling') }}</button>
         <span v-if="canPreviewImpact" class="basis-full text-right text-xs text-amber-800 dark:text-amber-300">{{ t('upstreamOps.accountLink.switchConsequence') }}</span>
         <button v-if="canPreviewImpact" type="button" class="btn btn-secondary btn-sm" data-testid="bulk-supply-impact" :disabled="selectingAll || switching" @click="$emit('preview-impact')">{{ t('upstreamOps.accountLink.preview') }}</button>
         <button :disabled="selectingAll || switching" @click="$emit('toggle-schedulable', true)" class="btn btn-success btn-sm">{{ t('admin.accounts.bulkActions.enableScheduling') }}</button>
@@ -72,6 +72,7 @@ defineProps<{
   selectingAll: boolean
   allResultsSelected: boolean
   switching?: boolean
+  probing?: boolean
   canRegister?: boolean
   canPreviewImpact?: boolean
   canExport2fa?: boolean

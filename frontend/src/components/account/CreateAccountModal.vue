@@ -4407,6 +4407,7 @@ import OpenAIRequestTimezoneField from '@/components/account/OpenAIRequestTimezo
 import ExtraImageModelsField from '@/components/account/ExtraImageModelsField.vue'
 import { parseExtraImageModels } from '@/utils/extraImageModels'
 import { DEFAULT_ACCOUNT_COST_MULTIPLIER, isValidAccountCostMultiplier } from '@/utils/accountCost'
+import { readBillingProbe } from '@/utils/upstreamBillingProbe'
 
 import OpenAITwoFAImport from './OpenAITwoFAImport.vue'
 import { createTokenGuardV2Account } from '@/api/admin/accountTokenGuardV2'
@@ -6157,7 +6158,10 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       payload.upstream_billing_probe_enabled === true
     ) {
       try {
-        await adminAPI.accounts.probeUpstreamBilling(account.id)
+        const { notice, snapshot, deferred, balance } = readBillingProbe(account.id, await adminAPI.accounts.probeUpstreamBilling(account.id))
+        if (notice) appStore.showWarning(t(notice))
+        if (deferred && snapshot) appStore.showWarning(t('admin.accounts.upstreamBilling.balancesDeferred', { count: 1 }))
+        if (balance?.status === 'failed') appStore.showWarning(t('accountOps.balanceRefreshFailed'))
       } catch {
         appStore.showWarning(t('admin.accounts.upstreamBilling.probeFailed'))
       }

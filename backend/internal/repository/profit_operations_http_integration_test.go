@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,6 +227,7 @@ func newProfitGatewayFixture(t *testing.T, db *sql.DB, client *dbent.Client, cha
 	accountHandler := &admin.AccountHandler{}
 	accountHandler.SetUpstreamBillingProbeService(probe)
 	router.POST("/accounts/:id/upstream-billing-probe", accountHandler.ProbeUpstreamBilling)
+	router.POST("/accounts/upstream-billing-probe/batch", accountHandler.ProbeUpstreamBillingBatch)
 	operations := admin.NewChannelHandler(channels, nil, nil)
 	router.POST("/upstream-procurement/preview", operations.ProcurementClassificationPreview)
 	router.GET("/profit-operations/snapshot", operations.ProfitOperations)
@@ -325,6 +327,152 @@ func (s *fixedPriceSite) serve(t *testing.T, w http.ResponseWriter, path string,
 		"group_rate_multiplier": rate, "resolved_rate_multiplier": rate, "effective_rate_multiplier": rate, "peak_rate_enabled": false, "observed_at": at,
 		"rate_applicability": map[string]any{"schema_version": 4, "source_version": "price-fixture", "observed_at": at, "expires_at": at.Add(time.Hour), "entries": entries}}
 	assert.NoError(t, json.NewEncoder(w).Encode(reply))
+}
+
+func TestUpstreamBillingQuoteRecoveryHTTPPostgres(t *testing.T) {
+	t.Run("balance_received", func(t *testing.T) { checkQuoteRecovery(t, 6, false) })
+	t.Run("balance_deferred", func(t *testing.T) { checkQuoteRecovery(t, 5, false) })
+	t.Run("batch_balance_deferred", func(t *testing.T) { checkQuoteRecovery(t, 5, true) })
+}
+
+func checkQuoteRecovery(t *testing.T, limit int64, batchRejection bool) {
+	t.Helper()
+	db, client := repository.UpstreamChannelsTestDatabase(t)
+	ctx := t.Context()
+	g := newProfitGatewayFixture(t, db, client, nil, "")
+	management := service.NewAdminService(&config.Config{}, repository.NewUserRepository(client, db), repository.NewAdminGroupRepository(client, db),
+		repository.NewAdminAccountRepository(client, db, nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := admin.NewAccountHandler(management, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	g.router.GET("/accounts/upstream-billing-rates", h.GetUpstreamBillingRates)
+	g.router.GET("/accounts", h.List)
+	budget := repository.NewMonitoringProbeBudgetRepository(db)
+	policy := service.DefaultMonitoringProbeBudgetSettings()
+	policy.Enabled, policy.RecoveryReservePercent, policy.RequestsPerDay = true, 0, limit
+	policy, err := budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	var calls atomic.Int32
+	var phase atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		group := r.Header.Get(service.APIKeyGroupHeader)
+		if (group != "42" && group != "43") || (r.URL.Path != "/v1/usage" && r.URL.Path != "/v1/sub2api/billing") {
+			http.NotFound(w, r)
+			return
+		}
+		rate := .2
+		if group == "42" {
+			rate = .05
+			switch phase.Load() {
+			case 1:
+				group = "43"
+			case 2:
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			case 3:
+				rate = .08
+			}
+		}
+		site := fixedPriceSite{confirmedGroup: [3]string{group}}
+		site.serve(t, w, r.URL.Path, 0, "responses_http", rate)
+	}))
+	t.Cleanup(upstream.Close)
+	var ids []int64
+	for _, group := range []string{"42", "43"} {
+		a := &service.Account{Name: "quote-" + group, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true, Concurrency: 2,
+			Credentials: map[string]any{"base_url": upstream.URL, "api_key": "quote-fixture-" + group,
+				"header_override_enabled": true, "header_overrides": map[string]any{service.APIKeyGroupHeader: group}},
+			Extra: map[string]any{service.UpstreamBillingProbeEnabledExtraKey: true, service.UpstreamBillingRateSyncEnabledExtraKey: true}}
+		require.NoError(t, g.accounts.Create(ctx, a))
+		ids = append(ids, a.ID)
+	}
+	request := func(method, path, body string) gjson.Result {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		g.router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		return gjson.GetBytes(w.Body.Bytes(), "data")
+	}
+	read := func(first int64) gjson.Result {
+		t.Helper()
+		const query = "?sort_by=upstream_billing_rate&sort_order=asc&search=quote-"
+		list := request("GET", "/accounts"+query+"&lite=1", "")
+		rates := request("GET", "/accounts/upstream-billing-rates"+query, "")
+		require.NotContains(t, rates.Raw, "quote-fixture-")
+		require.Equal(t, first, list.Get("items.0.id").Int())
+		require.Equal(t, first, rates.Get("items.0.account_id").Int())
+		i := 0
+		if first != ids[0] {
+			i = 1
+		}
+		row := rates.Get(fmt.Sprintf("items.%d", i))
+		require.Equal(t, ids[0], row.Get("account_id").Int())
+		require.Equal(t, list.Get(fmt.Sprintf("items.%d.extra.upstream_billing_probe.quote_block", i)).String(), row.Get("snapshot.quote_block").String())
+		return row
+	}
+	batch := fmt.Sprintf(`{"account_ids":[%d,%d,%d]}`, ids[0], ids[1], ids[0])
+	results := request("POST", "/accounts/upstream-billing-probe/batch", batch).Get("results")
+	require.Len(t, results.Array(), 2)
+	before := read(ids[0]).Get("snapshot")
+	require.Equal(t, .05, before.Get("synced_rate_multiplier").Float())
+	require.NotEmpty(t, before.Get("balance.received_at").String())
+	require.EqualValues(t, 4, calls.Load())
+	path := fmt.Sprintf("/accounts/%d/upstream-billing-probe", ids[0])
+	phase.Store(1)
+	var result gjson.Result
+	if batchRejection {
+		result = request("POST", "/accounts/upstream-billing-probe/batch", fmt.Sprintf(`{"account_ids":[%d]}`, ids[0])).Get("results.0")
+	} else {
+		result = request("POST", path, "")
+	}
+	require.Equal(t, ids[0], result.Get("account_id").Int())
+	rejected := result.Get("snapshot")
+	require.Equal(t, "group_selection_unconfirmed", rejected.Get("last_error").String())
+	require.Equal(t, "ok", rejected.Get("balance.status").String())
+	require.Equal(t, before.Get("received_at").String(), rejected.Get("received_at").String())
+	if limit == 5 {
+		require.Equal(t, "request_limit", result.Get("deferred.reason").String())
+		require.JSONEq(t, before.Get("balance").Raw, rejected.Get("balance").Raw)
+		partial := read(ids[1])
+		require.Equal(t, "group_selection_unconfirmed", partial.Get("snapshot.last_error").String())
+		require.Equal(t, "global_day", partial.Get("deferred.scope").String())
+		require.JSONEq(t, before.Get("balance").Raw, partial.Get("snapshot.balance").Raw)
+	} else {
+		require.False(t, result.Get("deferred").Exists())
+	}
+	require.Equal(t, "request_limit", request("POST", path, "").Get("deferred.reason").String())
+	delayed := read(ids[1])
+	require.Equal(t, "global_day", delayed.Get("deferred.scope").String())
+	require.Equal(t, rejected.Get("last_attempt_at").String(), delayed.Get("snapshot.last_attempt_at").String())
+	require.EqualValues(t, limit, calls.Load())
+	// The saved limit predates the two accounts. A change must cover their
+	// full daily schedule, not just the remaining manual requests in this test.
+	policy.RequestsPerDay = 20
+	_, err = budget.SaveSettings(ctx, policy)
+	require.ErrorContains(t, err, "day_capacity")
+	policy.RequestsPerDay = service.DefaultMonitoringProbeBudgetSettings().RequestsPerDay
+	_, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	phase.Store(2)
+	require.Equal(t, "http_error", request("POST", path, "").Get("snapshot.last_error").String())
+	retry := read(ids[1])
+	require.Equal(t, "group_selection_unconfirmed", retry.Get("snapshot.quote_block").String())
+	require.False(t, retry.Get("snapshot.synced_rate_multiplier").Exists())
+	require.Equal(t, rejected.Get("balance.received_at").String(), retry.Get("snapshot.balance.received_at").String())
+	require.EqualValues(t, limit+1, calls.Load())
+	phase.Store(3)
+	require.Equal(t, "ok", request("POST", path, "").Get("snapshot.status").String())
+	recovered := read(ids[0])
+	require.Equal(t, .08, recovered.Get("snapshot.synced_rate_multiplier").Float())
+	require.False(t, recovered.Get("snapshot.quote_block").Exists())
+	require.False(t, recovered.Get("deferred.scope").Exists())
+	require.EqualValues(t, limit+3, calls.Load())
+	summary, err := budget.Summary(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, calls.Load(), summary.DayUsed)
+	require.Zero(t, summary.ActiveRequests)
 }
 
 // The refusal callback can run on a server goroutine. Use non-fatal assertions

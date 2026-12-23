@@ -8089,3 +8089,11 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 旧编号在六路中均止于 `[0,1,1]`。查原分类器确认历史不可见时不放行；透传拒绝还会出现正常关闭帧。接收端只把未收到任何业务帧的相应关闭记作握手，不混入生成。换为客户明确带齐问题、函数调用和本人回执结果后独立核价；缺价、涨价和错组均不发送、不新增账单，归属不变。恢复后 `[0,1,1,1]`，三笔共 0.00114000，缓存读 60/200。没有自动改写历史或重复查询。
 - A/42 收到请求，在返回明确 429 前通过账号管理把 A/43 函数输出成本上调，倍率不变。已批准 B/42 时走 `[0,2]`，函数仍在，客户只扣 0.00040000，预计成本 0.00020000（HTTP）或 0.00016000（WS 入口）。未批准时止于 `[0]`，零扣款、不改绑。仅本地原网关鉴权、管理处理器、PG/Redis 和合成报价；不证明公网登录、供应商实际分组、收费工具或逐次支出。
 - `go test -race -mod=readonly -p 2 -tags=integration ./internal/repository` 定向账号预算、分项核价、在途结算、来源登记、账单与接替，6 主测含子项 202 通过（199.467s），固定 161（含严格 31）、旧 24；严格专项 31（60.174s），其中动态涨价另跑 3 轮 30 场（53.066s），各批 0 跳过。`go vet -mod=readonly -p 2 -tags=integration ./internal/repository` 退出 0。仅测试和说明，可独立撤回；未改线上开关、价格和重试策略。
+
+## 2026-12-23 — U06 / U18 账号报价刷新、异常保护与余额独立展示子验收（本地）
+
+- 基线 `146b41aa0`，只在唯一 `production` 工作树修改，未推送、未部署、未访问生产或付费供应商。账号手动/批量探测统一核对账号回执，缺失、重复和错号不计成功；有效报价按严格 `received_at` / `fresh_until` 窗口使用，过期或不完整快照不覆盖现价。`group_selection_unconfirmed` 与 `applicability_declaration_replayed` 只投影为“分组未确认/报价待核”，历史倍率仅供复核；线路、账号详情、产品定位复用同一结果。余额失败和预算延期独立展示，明确错组后余额延期按原事务同时保留拒绝快照与延期时钟。
+- 前端清除从未启动的五分钟报价读回定时器和无效 ETag 状态；手动重查仍显式传 `{ etag: null, signal }`，避免旧紧凑读回契约回归。编辑期间保留完整草稿，晚到回执只在连接、来源和原观测未变化时合并纯延期，不覆盖新账号配置。测试夹具补齐当前后端成功响应的有效观察窗口，未放宽生产过期价保护。
+- 后端真实隔离回归：`go test -json -race -mod=readonly -p 2 -tags=integration ./internal/repository -run '^Test(UpstreamBillingQuoteRecoveryHTTPPostgres|AccountRepoSuite|UpstreamOperations.*|NewAPIIntegrationGroupRateSortReadsOnlyValidatedGroupSnapshot|ListDueUpstreamBillingProbe.*|AccountRepositoryListDueUpstreamBillingProbe.*|MonitoringProbeBudgetPhysicalBillingDeferralAndRecovery|UpstreamBillingProbeReviewPriorityHTTPPostgresBudgetRecovery|UpstreamBillingProbeLifecycleHTTPPostgresHistoryAndRecovery)$' -count=1 -timeout=8m` 通过，含 `TestUpstreamBillingQuoteRecoveryHTTPPostgres` 10.17s；service/handler/admin 定向 race 通过（1308 个子项，0 skipped）；unit/integration `go vet` 均退出 0。
+- 前端回归：`AccountsView.bulkEdit.spec.ts` 38/38；扩展矩阵 38 文件、1245/1245；`pnpm run typecheck` 退出 0；15 个受影响文件 ESLint 退出 0。当前源码 Edge/Playwright 中英 × 320/390/1440 六场通过：`journeys 6 overflow [] errors [] warnings [] unhandled []`，批量、单账号重查、线路投影和余额延期均实走。
+- 本地回退为还原本次提交即可，无迁移、无新配置键。U06/U18 仍是 `partial`：供应商真实分组/模型/成本证实、产品实际消费、公网全旅程和运营试用仍由对应外部负责人完成；本地证据不替代这些验收。

@@ -395,7 +395,7 @@ func (s *UpstreamBillingProbeService) probeNewAPIAccount(ctx context.Context, a 
 		snap = newAPISnapshot(a, *matched, data, interval, s.currentTime().UTC())
 		if previous := decodeUpstreamBillingProbeSnapshot(a.Extra); previous != nil &&
 			upstreamBillingApplicabilityReplay(previous.Data, snap.Data) {
-			failed := upstreamBillingProbeFailureSnapshot(a, interval, now, 0, "applicability_declaration_replayed", 0)
+			failed := upstreamBillingProbeFailureSnapshot(a, interval, now, 0, UpstreamBillingDeclarationReplayed, 0)
 			failed.ReceivedAt, failed.FreshUntil = nil, nil
 			failed.Balance = snap.Balance // The independently verified wallet remains usable.
 			snap = failed
