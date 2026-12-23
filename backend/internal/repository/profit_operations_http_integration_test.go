@@ -3,6 +3,7 @@
 package repository_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -183,7 +184,8 @@ func newProfitGatewayFixture(t *testing.T, db *sql.DB, client *dbent.Client, cha
 	keys := repository.NewAPIKeyRepository(client, db)
 	logs := repository.NewUsageLogRepository(client, db)
 	if channels == nil {
-		channels = service.NewChannelService(repository.NewChannelRepository(db), groups, nil, nil, nil)
+		// Only explicit group/channel cards can supply the strict price check.
+		channels = service.NewChannelService(repository.NewChannelRepository(db), groups, nil, service.NewPricingService(cfg, nil), nil)
 	}
 	snapshot := service.NewSchedulerSnapshotService(nil, nil, accounts, groups, cfg)
 	t.Cleanup(snapshot.Stop)
@@ -193,11 +195,13 @@ func newProfitGatewayFixture(t *testing.T, db *sql.DB, client *dbent.Client, cha
 	billing := service.NewBillingCacheService(repository.NewBillingCache(rdb), users, nil, keys, nil, nil, cfg, nil)
 	t.Cleanup(billing.Stop)
 	cache := repository.NewGatewayCache(rdb)
+	settings := service.NewSettingService(repository.NewSettingRepository(client), cfg)
+	upstream := repository.ProvideHTTPUpstream(cfg, nil, rdb, slots)
 	gateway := service.ProvideOpenAIGatewayService(service.OpenAIGatewayDependencies{
 		Accounts: accounts, Config: cfg, Users: users, Scheduler: snapshot, Cache: cache, Concurrency: concurrency,
-		Settings:       service.NewSettingService(repository.NewSettingRepository(client), cfg),
+		Settings:       settings,
 		ScheduledTests: repository.NewScheduledTestPlanRepository(db),
-		Upstream:       repository.ProvideHTTPUpstream(cfg, nil, rdb, slots), Deferred: &service.DeferredService{}, Channels: channels,
+		Upstream:       upstream, Deferred: &service.DeferredService{}, Channels: channels,
 		Billing: prices, BillingCache: billing, Pricing: service.NewModelPricingResolver(channels, prices),
 		UsageLogs: logs, UsageBilling: repository.NewUsageBillingRepository(client, db),
 	})
@@ -215,7 +219,15 @@ func newProfitGatewayFixture(t *testing.T, db *sql.DB, client *dbent.Client, cha
 	timing := middleware.RequestTiming(usage)
 	auth := gin.HandlerFunc(middleware.NewAPIKeyAuthMiddleware(keyService, nil, cfg))
 	router.POST("/v1/responses", timing, auth, ingress.Responses)
+	tester := service.NewAccountTestService(accounts, nil, nil, nil, nil, upstream, cfg, nil)
+	probe := service.NewUpstreamBillingProbeService(accounts, tester, settings)
+	probe.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(repository.NewMonitoringProbeBudgetRepository(db)))
+	t.Cleanup(probe.Stop)
+	accountHandler := &admin.AccountHandler{}
+	accountHandler.SetUpstreamBillingProbeService(probe)
+	router.POST("/accounts/:id/upstream-billing-probe", accountHandler.ProbeUpstreamBilling)
 	operations := admin.NewChannelHandler(channels, nil, nil)
+	router.POST("/upstream-procurement/preview", operations.ProcurementClassificationPreview)
 	router.GET("/profit-operations/snapshot", operations.ProfitOperations)
 	router.GET("/upstream-operations/snapshot", operations.UpstreamOperations)
 	return profitGatewayFixture{router: router, timing: timing, auth: auth, ingress: ingress, customer: customer, slots: slots, concurrency: concurrency,
@@ -275,6 +287,124 @@ func (g profitGatewayFixture) checkProfitReport(t *testing.T, ctx context.Contex
 		require.InDelta(t, want, v.Float(), 1e-10, field)
 	}
 	t.Logf("sends=%d estimated=%.8f reconciled=%.8f", sends, usage.Get("summary.upstream_cost").Float(), usage.Get("summary.covered_reconciled_cost").Float())
+}
+
+// Serve the original billing and balance endpoints on the same local site
+// as generation. Only a deliberate account refresh may query either one.
+type fixedPriceSite struct {
+	mu                             sync.Mutex
+	functionOutput, confirmedGroup [3]string
+	refreshes, billing, balances   [3]int
+}
+
+func (s *fixedPriceSite) serve(t *testing.T, w http.ResponseWriter, path string, index int, protocol string, rate float64) {
+	w.Header().Set("Content-Type", "application/json")
+	s.mu.Lock()
+	if path == "/v1/usage" {
+		s.balances[index]++
+		s.mu.Unlock()
+		_, _ = io.WriteString(w, `{"isValid":true,"remaining":1,"balance":1,"unit":"USD"}`)
+		return
+	}
+	s.billing[index]++
+	group, functionOutput := s.confirmedGroup[index], s.functionOutput[index]
+	s.mu.Unlock()
+	at := time.Now().UTC()
+	entry := func(capability, output string) map[string]any {
+		return map[string]any{"model": "gpt-5.1", "protocol": protocol, "service_tier": "unspecified", "reasoning_effort": "unspecified",
+			"context": "all", "group_rate_applies": true, "capability": capability,
+			"price_reference": map[string]any{"version": 2, "currency": "USD", "unit": "per_1m_tokens_upper_bound_before_group_rate",
+				"components": map[string]string{"input": "2", "output": output, "cache_read": "0.5", "cache_write": "2"},
+				"coverage":   map[string]string{"context": "all", "cache_retention": "all", "extra_fees": "none"}}}
+	}
+	entries := []any{entry("text", "4")}
+	if functionOutput != "" {
+		entries = append(entries, entry("client_function", functionOutput))
+	}
+	reply := map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": json.Number(group),
+		"group_rate_multiplier": rate, "resolved_rate_multiplier": rate, "effective_rate_multiplier": rate, "peak_rate_enabled": false, "observed_at": at,
+		"rate_applicability": map[string]any{"schema_version": 4, "source_version": "price-fixture", "observed_at": at, "expires_at": at.Add(time.Hour), "entries": entries}}
+	assert.NoError(t, json.NewEncoder(w).Encode(reply))
+}
+
+// The refusal callback can run on a server goroutine. Use non-fatal assertions
+// and wait for the real account write to finish before returning the refusal.
+func (s *fixedPriceSite) refresh(t *testing.T, ctx context.Context, router http.Handler, index int, accountID int64, groupID, output string, rate float64, mismatch bool) {
+	t.Helper()
+	s.mu.Lock()
+	s.confirmedGroup[index], s.functionOutput[index] = groupID, output
+	s.refreshes[index]++
+	s.mu.Unlock()
+	path := fmt.Sprintf("/accounts/%d/upstream-billing-probe", accountID)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil))
+	if !assert.Equal(t, http.StatusOK, rec.Code) {
+		return
+	}
+	data := gjson.GetBytes(rec.Body.Bytes(), "data")
+	assert.Equal(t, accountID, data.Get("account_id").Int())
+	assert.Equal(t, "ok", data.Get("snapshot.balance.status").String(), data.Get("snapshot.last_error").String())
+	if mismatch {
+		assert.Equal(t, "failed", data.Get("snapshot.status").String())
+		assert.Equal(t, "group_selection_unconfirmed", data.Get("snapshot.last_error").String())
+		assert.False(t, data.Get("snapshot.synced_rate_multiplier").Exists())
+		return
+	}
+	assert.Equal(t, "ok", data.Get("snapshot.status").String(), data.Get("snapshot.last_error").String())
+	assert.Equal(t, groupID, data.Get("snapshot.data.selected_group_id").String())
+	assert.Equal(t, rate, data.Get("snapshot.synced_rate_multiplier").Float())
+}
+
+func (g profitGatewayFixture) checkFixedQuote(t *testing.T, ctx context.Context, groupID int64, source *service.ProcurementSourceMapping, scope service.AvailabilityRequestScope, want, sourceReason string) {
+	t.Helper()
+	command := service.ProcurementPreviewCommand{ProductGroupID: &groupID, EvaluateCandidate: true,
+		Requests:      []service.ProfitPreviewRequestScope{{AccountID: source.AccountID, PublicModel: scope.Model, Scope: scope}},
+		SourceMapping: &service.ProcurementSourceObservationSelection{ID: source.ID, Revision: source.Revision, GroupRevision: source.SourceGroupRevision, SiteRevision: source.SiteRevision}}
+	body, err := json.Marshal(command)
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	g.router.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/upstream-procurement/preview", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	var envelope struct {
+		Data service.ProcurementClassificationPreview `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
+	require.Len(t, envelope.Data.Results, 1)
+	result := envelope.Data.Results[0]
+	require.NotNil(t, result.Product)
+	require.NotNil(t, result.Product.EvaluatedGates)
+	require.NotNil(t, result.SourceObservation)
+	require.False(t, result.SourceObservation.Dispatchable)
+	require.Equal(t, sourceReason, result.SourceObservation.Reason)
+	price, gates := result.Product.ComponentPrice, result.Product.EvaluatedGates
+	require.NotNil(t, price)
+	require.Equal(t, want, price.State, "%s price=%+v", scope.Capability, price)
+	require.Equal(t, want, gates.State, "%s gates=%+v", scope.Capability, gates)
+	if want == "unknown" {
+		require.Equal(t, "scope_unconfirmed", price.Reason)
+		require.Empty(t, price.Components, "do not show stale costs as current")
+		return
+	}
+	purchases := map[string]string{"input": "0.2", "output": "0.4", "cache_read": "0.05", "cache_write": "0.2"}
+	if want == "fail" {
+		require.Equal(t, "component_exceeds_limit", price.Reason)
+		purchases["output"] = "10"
+	} else {
+		require.Equal(t, "text_charge_envelope_covered", price.Reason)
+	}
+	for _, c := range price.Components {
+		require.Contains(t, purchases, c.Code)
+		state := "pass"
+		if c.Code == "output" {
+			state = want
+		}
+		require.Equal(t, state, c.State, c.Code)
+		require.NotNil(t, c.Purchase)
+		require.Equal(t, purchases[c.Code], *c.Purchase, c.Code)
+		delete(purchases, c.Code)
+	}
+	require.Empty(t, purchases)
 }
 
 // Compare the actual continuation debit with the user's cache reports and
@@ -393,6 +523,7 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 	}
 	sameGroup := &fixedPool{secondGroup: "42", secondRate: .1, want: []int{0, 1}}
 	sameSite := &fixedPool{secondGroup: "43", secondRate: .1, want: []int{0, 1}}
+	noDispatch := &fixedPool{secondGroup: "43", secondRate: .1}
 	for _, tc := range []struct {
 		name                 string
 		timeouts             int
@@ -419,6 +550,12 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 		{"fixed_same_site", 0, true, "gpt-5.1", false, 2, 1, .002, sameSite},
 		{"fixed_cache_tool", 0, true, "gpt-5.1", false, 2, 1, .002, sameGroup},
 		{"fixed_cache_text", 0, true, "gpt-5.1", false, 2, 1, .002, sameSite},
+		{"fixed_strict_tool", 0, true, "gpt-5.1", false, 2, 1, .002, sameSite},
+		{"fixed_strict_reprice", 0, true, "gpt-5.1", false, 2, 1, .002, &fixedPool{secondGroup: "43", secondRate: .1, approveB: true, onRefusal: "function_price", want: []int{0, 2}}},
+		{"fixed_strict_stop", 0, true, "gpt-5.1", false, 1, 0, 0, &fixedPool{secondGroup: "43", secondRate: .1, onRefusal: "function_price", want: []int{0}}},
+		{"fixed_strict_response", 0, false, "fixture-half", true, 0, 0, 0, noDispatch},
+		{"fixed_strict_search", 0, false, "gpt-5.1", false, 0, 0, 0, noDispatch},
+		{"fixed_strict_image", 0, false, "gpt-5.1", false, 0, 0, 0, noDispatch},
 		{"fixed_response_off", 0, true, "fixture-half", false, 2, 1, .002, sameSite},
 		{"fixed_response_half", 0, true, "fixture-half", true, 2, 1, .001, sameSite},
 		{"fixed_response_expensive", 0, true, "fixture-double", true, 2, 1, .002, sameSite},
@@ -476,7 +613,9 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 			}
 		}
 		conflictingModels := tc.name == "fixed_response_conflict"
-		cacheRound := tc.name == "fixed_cache_text" || tc.name == "fixed_cache_tool"
+		strict := strings.HasPrefix(tc.name, "fixed_strict_")
+		repriceFunction := tc.fixed != nil && tc.fixed.onRefusal == "function_price"
+		cacheRound := tc.name == "fixed_cache_text" || tc.name == "fixed_cache_tool" || tc.name == "fixed_strict_tool"
 		if conflictingModels || cacheRound {
 			routes = append(routes, route{bufferedSSE: true})
 		}
@@ -523,7 +662,7 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 				group := &service.Group{Name: fmt.Sprintf("retry-%d", user.ID), Platform: service.PlatformOpenAI, Status: service.StatusActive,
 					SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: .2,
 					ModelPricing: []service.ChannelModelPricing{card("gpt-5.1", .00001, .00002)}}
-				if cacheRound {
+				if cacheRound || strict {
 					readPrice := .000005
 					group.ModelPricing[0].CacheReadPrice = &readPrice
 				}
@@ -543,6 +682,13 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 					group.ProfitControlEnabled, group.ProfitMinMargin = true, .1
 					group.ProcurementPolicy = &service.ProcurementPolicy{Version: 6, Revision: 1, SourceGroupIDs: approved,
 						Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "not_required", Availability: "not_required"}
+					if strict {
+						writePrice := .00001
+						group.ModelPricing[0].CacheWritePrice = &writePrice
+						group.ProcurementPolicy.Version = 8
+						group.ProcurementPolicy.EvidenceTemplate = &domain.ProcurementEvidenceTemplate{Version: 1, Code: "custom"}
+						group.ProcurementPolicy.TextCost = "required"
+					}
 				}
 				require.NoError(t, g.groups.Create(ctx, group))
 				if tc.reported != "gpt-5.1" {
@@ -559,9 +705,10 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 				session := uuid.NewString()
 				sessionKey := "openai:" + service.DeriveSessionHashFromSeed(session)
 				previousID := "resp_" + uuid.NewString()
-				toolRound := tc.name == "fixed_same_group" || tc.name == "fixed_cache_tool"
+				toolRound := tc.name == "fixed_same_group" || tc.name == "fixed_cache_tool" || tc.name == "fixed_strict_tool"
 				reconnect := tc.name == "fixed_same_site" || toolRound || cacheRound
 				const lookup = `,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}}]`
+				const completedCall = `{"type":"function_call","id":"fc_lookup","call_id":"call_lookup","name":"lookup","arguments":"{}","status":"completed"}`
 
 				var disconnect chan struct{}
 				if interrupt == "cancel" {
@@ -571,6 +718,10 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 				var received []int
 				var handshakeOnly [2]int
 				native := wsMode == service.OpenAIWSIngressModeCtxPool || wsMode == service.OpenAIWSIngressModePassthrough
+				protocol := "responses_http"
+				if native {
+					protocol = "responses_ws_v2"
+				}
 				held := pool != nil && pool.sharedKey == "held"
 				var accountIDs [3]int64
 				sites, external := [3]int{0, 1, 2}, [3]string{}
@@ -591,6 +742,14 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 					}
 				}
 				var urls [3]string
+				var pricing fixedPriceSite
+				refresh := func(index int, groupID, output string) {
+					t.Helper()
+					mu.Lock()
+					accountID := accountIDs[index]
+					mu.Unlock()
+					pricing.refresh(t, ctx, g.router, index, accountID, groupID, output, rates[index], groupID != external[index])
+				}
 				for site := range urls {
 					if sites[site] != site {
 						continue
@@ -600,6 +759,10 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 						if !ok || sites[index] != site {
 							t.Errorf("unexpected account/site/group: known=%t index=%d site=%d group=%q", ok, index, site, r.Header.Get(service.APIKeyGroupHeader))
 							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						if strict && r.Method == http.MethodGet && (r.URL.Path == "/v1/sub2api/billing" || r.URL.Path == "/v1/usage") {
+							pricing.serve(t, w, r.URL.Path, index, protocol, rates[index])
 							return
 						}
 						if r.URL.Path != "/v1/responses" || native != strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || (!native && r.Method != http.MethodPost) {
@@ -619,8 +782,9 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 							defer peer.CloseNow()
 							_, raw, err = peer.Read(ctx)
 							// A native turn takes its slot using the actual handshake credential.
-							// With A full both groups must disconnect before response.create.
-							if held && index < 2 && len(raw) == 0 && errors.Is(err, io.EOF) && ctx.Err() == nil {
+							// Capacity or an unconfirmed turn can stop it before response.create.
+							closed := errors.Is(err, io.EOF) || strict && coderws.CloseStatus(err) == coderws.StatusNormalClosure
+							if (held || strict) && index < 2 && len(raw) == 0 && closed && ctx.Err() == nil {
 								mu.Lock()
 								handshakeOnly[index]++
 								mu.Unlock()
@@ -638,13 +802,25 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 						n := len(received)
 						backup := accountIDs[1]
 						mu.Unlock()
-						if (interrupt == "tool" || toolRound && n == 3) && gjson.GetBytes(raw, "tools.0.name").String() != "lookup" {
+						if (interrupt == "tool" || repriceFunction || toolRound && n == 3) && gjson.GetBytes(raw, "tools.0.name").String() != "lookup" {
 							t.Error("client function missing at receiver")
 						}
 						input := gjson.GetBytes(raw, "input")
+						if repriceFunction {
+							tools := gjson.GetBytes(raw, "tools")
+							if len(tools.Array()) != 1 || tools.Get("0.type").String() != "function" || tools.Get("0.name").String() != "lookup" {
+								t.Error("an eligible retry must retain the requested function")
+							}
+						}
 						if reconnect && n == 4 {
 							previous := gjson.GetBytes(raw, "previous_response_id")
 							switch {
+							case strict:
+								if previous.Exists() || !input.IsArray() || len(input.Array()) != 3 || input.Get("0.role").String() != "user" || input.Get("0.content").String() != "synthetic" ||
+									input.Get("1.type").String() != "function_call" || input.Get("1.call_id").String() != "call_lookup" || input.Get("1.name").String() != "lookup" ||
+									input.Get("2.type").String() != "function_call_output" || input.Get("2.call_id").String() != "call_lookup" || input.Get("2.output").String() != "0.00040000" {
+									t.Error("only the explicitly supplied complete history may reach the priced account")
+								}
 							case toolRound:
 								if previous.String() != previousID || !input.IsArray() || len(input.Array()) != 1 || input.Get("0.type").String() != "function_call_output" ||
 									input.Get("0.call_id").String() != "call_lookup" || input.Get("0.output").String() != "0.00040000" {
@@ -702,6 +878,8 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 							// Change eligibility after the first send, before its rejection reaches the gateway.
 							if pool != nil {
 								switch pool.onRefusal {
+								case "function_price":
+									refresh(1, external[1], "100")
 								case "reprice":
 									_, err = db.ExecContext(ctx, `UPDATE accounts SET rate_multiplier=0.6 WHERE id=$1`, backup)
 								case "revoke":
@@ -725,7 +903,7 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 						if reconnect && n == 3 {
 							responseID = previousID
 							if toolRound {
-								output = `{"type":"function_call","id":"fc_lookup","call_id":"call_lookup","name":"lookup","arguments":"{}","status":"completed"}`
+								output = completedCall
 							}
 						}
 						// The replacement has no cache report on its first success.
@@ -757,7 +935,7 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 						if tc.refusal && n == 2 && interrupt != "" {
 							events = []string{`{"type":"response.output_text.delta","delta":"partial fixture"}`}
 							if interrupt == "tool" {
-								events[0] = `{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_lookup","call_id":"call_lookup","name":"lookup","arguments":"{}","status":"completed"}}`
+								events[0] = `{"type":"response.output_item.done","output_index":0,"item":` + completedCall + `}`
 							}
 							switch interrupt {
 							case "truncated", "cancel": // End at the partial output.
@@ -802,6 +980,7 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 					t.Cleanup(upstream.Close)
 					urls[site] = upstream.URL
 				}
+				var replacement *service.ProcurementSourceMapping
 				for index, site := range sites {
 					rate := rates[index]
 					credentials := map[string]any{"base_url": urls[site], "api_key": secrets[index]}
@@ -814,6 +993,10 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 					account := &service.Account{Name: fmt.Sprintf("%s-%d", group.Name, index), Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive,
 						Schedulable: true, Concurrency: 2, Priority: index + 1, RateMultiplier: &rate,
 						Credentials: credentials, Extra: map[string]any{service.AccountCostMultiplierExtraKey: .05}}
+					if strict {
+						account.Extra[service.UpstreamBillingProbeEnabledExtraKey] = true
+						account.Extra[service.UpstreamBillingRateSyncEnabledExtraKey] = true
+					}
 					if wsMode != "" {
 						account.Extra["openai_responses_supported"] = true
 						account.Extra["openai_apikey_responses_websockets_v2_enabled"] = true
@@ -823,17 +1006,55 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 					require.NoError(t, g.accounts.BindGroups(ctx, account.ID, memberships))
 					if pool != nil {
 						code := fmt.Sprintf("site-%d-%d", user.ID, site)
-						_, err = mappings.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{
+						mapping, err := mappings.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{
 							Version: 1, SiteCode: code, SiteName: code, Platform: group.Platform, ExternalGroupID: external[index],
 							LocalGroupID: sourceIDs[index], AccountID: account.ID, Confirm: true})
 						require.NoError(t, err)
+						if index == 1 {
+							replacement = mapping
+						}
 					}
 					mu.Lock()
 					accountIDs[index] = account.ID
 					mu.Unlock()
 				}
+				checkQuote := func(capability, want, sourceReason string) {
+					t.Helper()
+					scope := service.AvailabilityRequestScope{Version: 2, Capability: capability, Model: "gpt-5.1", Protocol: protocol, Stream: stream, ServiceTier: "unspecified", ReasoningEffort: "unspecified"}
+					if capability == "client_function" {
+						scope.Version = 5
+					}
+					g.checkFixedQuote(t, ctx, group.ID, replacement, scope, want, sourceReason)
+				}
+				if strict {
+					defer func() {
+						pricing.mu.Lock()
+						defer pricing.mu.Unlock()
+						assert.Equal(t, pricing.refreshes, pricing.billing, "previews and customer traffic cannot refresh prices")
+						assert.Equal(t, pricing.refreshes, pricing.balances)
+					}()
+					otherOutput := ""
+					if repriceFunction {
+						otherOutput = "4"
+					}
+					refresh(0, external[0], otherOutput)
+					refresh(1, external[1], "4")
+					refresh(2, external[2], otherOutput)
+					want := "pass"
+					if tc.byResponse {
+						want = "unknown"
+					}
+					checkQuote("text", want, "source_scope_matching")
+					checkQuote("client_function", want, "source_scope_matching")
+				}
 				fields := `"model":"gpt-5.1","input":"synthetic"`
-				if interrupt == "tool" {
+				switch tc.name {
+				case "fixed_strict_search":
+					fields += `,"tools":[{"type":"web_search"}]`
+				case "fixed_strict_image":
+					fields = `"model":"gpt-5.1","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}]`
+				}
+				if interrupt == "tool" || repriceFunction {
 					fields += lookup
 				} else if interrupt == "silent" {
 					fields += `,"reasoning":{"effort":"high"}`
@@ -856,6 +1077,10 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 				}
 				reply, status, wsStatus := send()
 				require.NoError(t, ctx.Err())
+				if repriceFunction {
+					checkQuote("text", "pass", "source_scope_matching")
+					checkQuote("client_function", "fail", "source_scope_matching")
+				}
 				if held && native {
 					require.Eventually(t, func() bool {
 						mu.Lock()
@@ -929,6 +1154,8 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 						}
 					} else if wsMode != "" {
 						require.Equal(t, coderws.StatusTryAgainLater, wsStatus, reply)
+					} else if strict && !tc.refusal {
+						require.Equal(t, http.StatusServiceUnavailable, status, reply)
 					} else if held {
 						require.Equal(t, http.StatusServiceUnavailable, status, reply)
 						require.Contains(t, reply, string(service.UpstreamKeyAdmissionReason))
@@ -1034,12 +1261,14 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 					require.True(t, found)
 					require.Equal(t, user.ID, owner.UserID)
 					require.Equal(t, accountIDs[1], owner.Scope.AccountID)
+					var functionResult string
 					if toolRound {
 						// Execute the local client function once. Retry only its result.
 						require.Equal(t, 1, strings.Count(next, `"call_lookup"`))
 						receipts := g.receipts(t, ctx, user.ID, usageID)
 						require.Len(t, receipts, 1)
-						fields = `"model":"gpt-5.1","store":true,"input":[{"type":"function_call_output","call_id":"call_lookup","output":"` + receipts[0].Amount + `"}]`
+						functionResult = `{"type":"function_call_output","call_id":"call_lookup","output":"` + receipts[0].Amount + `"}`
+						fields = `"model":"gpt-5.1","store":true,"input":[` + functionResult + `]`
 					}
 					fields += `,"previous_response_id":"` + previousID + `"`
 					require.NoError(t, g.accounts.SetSchedulable(ctx, accountIDs[1], false))
@@ -1070,6 +1299,39 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 						defer func() {
 							require.NoError(t, settings.Delete(ctx, service.SettingKeyOpenAI409OmitEncryptedHistoryEnabled))
 						}()
+					}
+					if strict {
+						// A pointer hides unpriced input, even with a valid owner. The
+						// next request supplies the history explicitly, not via a retry.
+						checkDenied := func() {
+							t.Helper()
+							denied, status, closeCode := send()
+							require.Equal(t, []int{0, 1, 1}, sent(), "HTTP=%d WS=%d", status, closeCode)
+							require.NotContains(t, denied, `"completed"`)
+							require.True(t, status == http.StatusServiceUnavailable || closeCode == coderws.StatusTryAgainLater || gjson.Get(denied, "type").String() == "error", "HTTP=%d WS=%d", status, closeCode)
+							checkProfitSettlement(t, ctx, db, key.ID, 2, 2*income)
+							retained, found, err := owners.GetResponseOwner(ctx, group.ID, previousID)
+							require.NoError(t, err)
+							require.True(t, found)
+							require.Equal(t, owner, retained)
+						}
+						checkDenied()
+						fields = `"model":"gpt-5.1","input":[{"role":"user","content":"synthetic"},` + completedCall + `,` + functionResult + `]`
+						refresh(1, external[1], "")
+						checkQuote("text", "pass", "source_scope_matching")
+						checkQuote("client_function", "unknown", "model_scope_not_declared")
+						checkDenied()
+						refresh(1, external[1], "100")
+						checkQuote("text", "pass", "source_scope_matching")
+						checkQuote("client_function", "fail", "source_scope_matching")
+						checkDenied()
+						refresh(1, external[0], "4") // A/43 now answers as A/42.
+						checkQuote("text", "unknown", "quote_failed")
+						checkQuote("client_function", "unknown", "quote_failed")
+						checkDenied()
+						refresh(1, external[1], "4")
+						checkQuote("text", "pass", "source_scope_matching")
+						checkQuote("client_function", "pass", "source_scope_matching")
 					}
 					resumed, _, resumedCode := send()
 					require.Contains(t, resumed, `"completed"`, "close=%d sends=%v", resumedCode, sent())
