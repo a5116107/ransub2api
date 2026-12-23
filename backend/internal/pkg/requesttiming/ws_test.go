@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,43 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestWSHTTPBridgeCacheRequiresUpstreamAndDelivery(t *testing.T) {
+	c := New(time.Now(), 0)
+	ctx := With(t.Context(), c)
+	Mode(ctx, WSHTTPBridgeMode)
+	req, _ := StartAttempt(httptest.NewRequestWithContext(ctx, "POST", "/v1/responses", nil), 7, 0)
+	req, tr := StartTransport(req)
+	tr.Response(&http.Response{StatusCode: 200}, nil)
+	Content(req.Context(), []byte(`{"type":"response.completed","response":{"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":60}}}}`))
+	Output(req.Context(), false, false, "completed")
+	Outcome(ctx, "success", false)
+	c.Finish(0, false)
+	c.WhenFinished(func(s Snapshot) {
+		require.Equal(t, "observed", DeriveContentObservation(s).Cache.Status)
+		require.Equal(t, "unsupported_transport", deriveCacheMigration(s, "measured").Status)
+	})
+	for name, mutate := range map[string]func(*Snapshot){
+		"handshake":        func(s *Snapshot) { s.Status = 101 },
+		"fake_http":        func(s *Snapshot) { s.Status = 200 },
+		"no_terminal":      func(s *Snapshot) { s.Terminal = "" },
+		"no_delivery":      func(s *Snapshot) { s.Outcome = "" },
+		"upstream_failure": func(s *Snapshot) { s.Attempts[1].Status = 503 },
+		"read_error":       func(s *Snapshot) { s.Attempts[1].Error = "timeout" },
+		"disconnect":       func(s *Snapshot) { s.ClientDisconnect = true },
+		"canceled":         func(s *Snapshot) { s.Canceled = true },
+		"write_error":      func(s *Snapshot) { s.DownstreamError = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c.WhenFinished(func(s Snapshot) {
+				mutate(&s)
+				cache := DeriveContentObservation(s).Cache
+				require.Equal(t, "partial", cache.Status)
+				require.Nil(t, cache.Hit)
+			})
+		})
+	}
+}
 
 func TestWSTurnWaitsUseGenerationStartWithoutHTTPBoundaries(t *testing.T) {
 	for turn := range 3 {

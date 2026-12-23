@@ -499,7 +499,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	grokCacheIdentity string,
 	turn int,
 	writeClientMessage func([]byte) error,
-) (*OpenAIForwardResult, error) {
+) (turnResult *OpenAIForwardResult, turnErr error) {
 	if s == nil {
 		return nil, errors.New("service is nil")
 	}
@@ -707,6 +707,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 
 	turnStart := requesttiming.Now(ctx)
 	var forwardStart time.Time
+	var timing *requesttiming.Collector
+	var clientDisconnected, disconnectedBeforeWrite bool
+	readerDone, _ := ctx.Value(openAIWSDisconnectKey{}).(<-chan struct{})
 	rejectedFieldRetryState := newOpenAIResponsesRejectedFieldRetryState(body)
 	var resp *http.Response
 	for {
@@ -756,7 +759,30 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		// for unsent recovery, including any later rejected-field attempt.
 		if forwardStart.IsZero() {
 			forwardStart = requesttiming.Now(ctx)
+			// GET upgrades have no POST collector. Own just this bridge turn,
+			// including any rejected-field retries, never the enclosing socket.
+			timing = requesttiming.New(time.Now(), 0)
+			turnCtx := requesttiming.With(ctx, timing)
+			requesttiming.Mode(turnCtx, requesttiming.WSHTTPBridgeMode)
+			requesttiming.ObserveIndependentTurn(ctx, timing)
+			defer func() {
+				canceled := turnCtx.Err() != nil
+				disconnected := clientDisconnected || disconnectedBeforeWrite
+				outcome := "failed"
+				if turnResult != nil {
+					turnResult.requestTiming = timing
+					if !canceled && turnErr == nil && timingTerminal(turnResult.UpstreamTerminalEvent) == "completed" {
+						outcome = "success"
+					}
+				}
+				if disconnected {
+					outcome = "client_disconnected"
+				}
+				requesttiming.Outcome(turnCtx, outcome, disconnected)
+				timing.Finish(0, canceled)
+			}()
 		}
+		upstreamReq = upstreamReq.WithContext(requesttiming.With(upstreamReq.Context(), timing))
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		if err != nil {
 			var phaseTimeout *openAIHTTPPhaseTimeout
@@ -884,7 +910,6 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	pendingClientMessages := make([][]byte, 0, 4)
 	pendingClientMessageBytes := int64(0)
 	capacityFailoverSuppressedLogged := false
-	clientDisconnected := false
 	officialOpenAIResponses := account != nil && account.Platform == PlatformOpenAI
 	bareErrorPending := false
 	var bareErrorPayload []byte
@@ -968,9 +993,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.cfg.Gateway.MaxLineSize
 	}
+	timingCtx := requesttiming.ResponseContext(requesttiming.With(ctx, timing), resp)
 	if hasResponsesClientToolMapping(clientToolMapping) {
-		resp.Body = newResponsesClientToolStreamBody(resp.Body, clientToolMapping, maxLineSize)
+		resp.Body = newResponsesClientToolStreamBody(resp.Body, clientToolMapping, maxLineSize, timingCtx)
 	}
+	contentAlreadyObserved := responsesClientToolContentObserved(timingCtx, resp.Body)
 	scanner := bufio.NewScanner(resp.Body)
 	scanBuf := getSSEScannerBuf64K()
 	scanner.Buffer(scanBuf[:0], maxLineSize)
@@ -1031,11 +1058,17 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			continue
 		}
 
+		if !contentAlreadyObserved {
+			requesttiming.Content(timingCtx, []byte(trimmedData), pendingSSEEventType)
+		}
 		upstreamMessage := []byte(openAICompatPayloadWithEventType(trimmedData, pendingSSEEventType))
 		if normalized, changed := normalizeCompletedImageGenerationStatus(upstreamMessage); changed {
 			upstreamMessage = normalized
 		}
 		eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
+		if terminal := timingTerminal(eventType); terminal != "" {
+			requesttiming.Output(timingCtx, false, false, terminal)
+		}
 		responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
 		if responseID == "" && eventResponseID != "" {
 			responseID = eventResponseID
@@ -1211,6 +1244,13 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				}
 				messages = append(messages, clientMessage)
 				for _, message := range messages {
+					// A buffered write can succeed after ingress closed. Observe it
+					// before the write, without changing replay or usage draining.
+					select {
+					case <-readerDone:
+						disconnectedBeforeWrite = true
+					default:
+					}
 					if err := writeClientMessage(message); err != nil {
 						if isOpenAIWSClientDisconnectError(err) {
 							clientDisconnected = true

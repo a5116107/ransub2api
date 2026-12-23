@@ -26,7 +26,7 @@ func deriveCacheMigration(s Snapshot, latencyStatus string) CacheMigrationObserv
 	if s.Version != 1 || len(s.Attempts) == 0 {
 		return out
 	}
-	if s.TTFTMode == "ws_turn" {
+	if s.TTFTMode == "ws_turn" || s.TTFTMode == WSHTTPBridgeMode {
 		out.Status = "unsupported_transport"
 		return out
 	}

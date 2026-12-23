@@ -121,6 +121,34 @@ func TestFailedSSEConnectionRecordedWithNoUsage(t *testing.T) {
 	require.Equal(t, "client-one", got.ClientRequestID)
 }
 
+func TestRequestTimingBridgeSeparatesTurnsFromHandshake(t *testing.T) {
+	recorder := &connectionRecorderTest{}
+	r := gin.New()
+	r.GET("/v1/responses", RequestTiming(recorder), func(c *gin.Context) {
+		c.Set("ops_model", "first-frame-only")
+		for i := range 2 {
+			c.Set(string(ContextKeyAPIKey), &service.APIKey{ID: 7, UserID: 9})
+			turn := requesttiming.New(time.Now(), 0)
+			ctx := requesttiming.With(c.Request.Context(), turn)
+			requesttiming.Mode(ctx, requesttiming.WSHTTPBridgeMode)
+			requesttiming.ObserveIndependentTurn(ctx, turn)
+			c.Set(string(ContextKeyAPIKey), &service.APIKey{ID: 8, UserID: 10})
+			turn.Finish(0, i == 1)
+		}
+	})
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/responses", nil))
+	require.Len(t, recorder.records, 2)
+	require.NotEqual(t, recorder.records[0].TraceID, recorder.records[1].TraceID)
+	for i, record := range recorder.records {
+		require.EqualValues(t, 7, record.APIKeyID)
+		require.EqualValues(t, 9, record.UserID)
+		require.Empty(t, record.Model)
+		require.True(t, record.Stream)
+		require.Zero(t, record.Detail.Status)
+		require.Equal(t, i == 1, record.Detail.Canceled)
+	}
+}
+
 func TestIndependentWSTurnsRecordedWithoutUsageAndFreezeIdentity(t *testing.T) {
 	for _, method := range []string{"GET", "POST"} {
 		t.Run(method, func(t *testing.T) {

@@ -1602,6 +1602,7 @@ func TestUpstreamCacheProbePhysicalBounds(t *testing.T) {
 	require.Equal(t, base.Add(50789*time.Microsecond).UTC(), got.FinishedAt)
 	require.Nil(t, got.IdleMS)
 	for name, mutate := range map[string]func(*requesttiming.Snapshot){
+		"bridge":             func(s *requesttiming.Snapshot) { s.TTFTMode = requesttiming.WSHTTPBridgeMode },
 		"zero-clock":         func(s *requesttiming.Snapshot) { s.StartedAt = time.Time{} },
 		"truncated":          func(s *requesttiming.Snapshot) { s.Truncated = true },
 		"canceled":           func(s *requesttiming.Snapshot) { s.Canceled = true },

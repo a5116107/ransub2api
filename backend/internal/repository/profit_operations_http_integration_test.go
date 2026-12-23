@@ -28,6 +28,7 @@ import (
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -90,7 +91,7 @@ func (g profitGatewayFixture) sendWS(t *testing.T, ctx context.Context, key, ses
 	r.GET("/v1/responses", func(c *gin.Context) {
 		defer close(done)
 		c.Next()
-	}, g.auth, g.ingress.ResponsesWebSocket)
+	}, g.timing, g.auth, g.ingress.ResponsesWebSocket)
 	server := httptest.NewServer(r)
 	defer server.Close()
 	conn, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/responses", &coderws.DialOptions{
@@ -134,6 +135,7 @@ func (g profitGatewayFixture) sendWS(t *testing.T, ctx context.Context, key, ses
 
 type profitGatewayFixture struct {
 	router      *gin.Engine
+	timing      gin.HandlerFunc
 	auth        gin.HandlerFunc
 	ingress     *handler.OpenAIGatewayHandler
 	customer    *handler.UsageHandler
@@ -206,13 +208,17 @@ func newProfitGatewayFixture(t *testing.T, db *sql.DB, client *dbent.Client, cha
 	t.Cleanup(gateway.CloseOpenAIWSPool)
 	t.Cleanup(func() { require.NoError(t, gateway.CloseExcelBPSImages()) })
 	keyService := service.NewAPIKeyService(keys, users, groups, nil, nil, nil, cfg)
-	customer := handler.NewUsageHandler(service.NewUsageService(logs, users, client, nil), keyService, nil, nil)
+	usage := service.NewUsageService(logs, users, client, nil)
+	customer := handler.NewUsageHandler(usage, keyService, nil, nil)
 	ingress := handler.NewOpenAIGatewayHandler(gateway, concurrency, billing, keyService, nil, nil, nil, nil, cfg)
 	router := gin.New()
+	timing := middleware.RequestTiming(usage)
 	auth := gin.HandlerFunc(middleware.NewAPIKeyAuthMiddleware(keyService, nil, cfg))
-	router.POST("/v1/responses", auth, ingress.Responses)
-	router.GET("/profit-operations/snapshot", admin.NewChannelHandler(channels, nil, nil).ProfitOperations)
-	return profitGatewayFixture{router: router, auth: auth, ingress: ingress, customer: customer, slots: slots, concurrency: concurrency,
+	router.POST("/v1/responses", timing, auth, ingress.Responses)
+	operations := admin.NewChannelHandler(channels, nil, nil)
+	router.GET("/profit-operations/snapshot", operations.ProfitOperations)
+	router.GET("/upstream-operations/snapshot", operations.UpstreamOperations)
+	return profitGatewayFixture{router: router, timing: timing, auth: auth, ingress: ingress, customer: customer, slots: slots, concurrency: concurrency,
 		groups: groups, accounts: accounts, keys: keys, channels: channels, otherNode: otherNode, cache: cache}
 }
 
@@ -250,6 +256,119 @@ func checkProfitSettlement(t *testing.T, ctx context.Context, db *sql.DB, keyID 
 	return debit
 }
 
+func (g profitGatewayFixture) checkProfitReport(t *testing.T, ctx context.Context, groupID int64, sends, rows int, standard, income, estimate float64) {
+	t.Helper()
+	now := time.Now().UTC()
+	path := fmt.Sprintf("/profit-operations/snapshot?basis=account_usage&refresh_report=1&group_id=%d&from=%s&until=%s", groupID, now.Add(-time.Minute).Format(time.RFC3339), now.Add(time.Second).Format(time.RFC3339))
+	report := httptest.NewRecorder()
+	g.router.ServeHTTP(report, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+	require.Equal(t, http.StatusOK, report.Code)
+	usage := gjson.GetBytes(report.Body.Bytes(), "data.usage")
+	require.Equal(t, "account_usage", usage.Get("basis").String())
+	for field, want := range map[string]float64{
+		"requests": float64(rows), "standard_charge": standard, "request_income": income,
+		"upstream_cost": estimate, "gross_profit": income - estimate,
+		"covered_estimated_cost": estimate, "covered_reconciled_cost": 0,
+	} {
+		v := usage.Get("summary." + field)
+		require.Equal(t, gjson.Number, v.Type, field)
+		require.InDelta(t, want, v.Float(), 1e-10, field)
+	}
+	t.Logf("sends=%d estimated=%.8f reconciled=%.8f", sends, usage.Get("summary.upstream_cost").Float(), usage.Get("summary.covered_reconciled_cost").Float())
+}
+
+// Compare the actual continuation debit with the user's cache reports and
+// the operators' two different denominators. No diagnostic rows are seeded.
+func (g profitGatewayFixture) checkContinuationCache(t *testing.T, ctx context.Context, db *sql.DB, key *service.APIKey, refused, serving int64) {
+	t.Helper()
+	// 2 original turns + (40 ordinary inputs + 60 half-price reads + 50 outputs) at .2x.
+	checkProfitSettlement(t, ctx, db, key.ID, 3, .00114)
+	var id int64
+	var inputs, reads int
+	var inputCost, readCost, actual float64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT id,input_tokens,cache_read_tokens,input_cost,cache_read_cost,actual_cost
+        FROM usage_logs WHERE api_key_id=$1 AND account_id=$2 AND cache_read_tokens>0`, key.ID, serving).
+		Scan(&id, &inputs, &reads, &inputCost, &readCost, &actual))
+	require.Equal(t, []int{40, 60}, []int{inputs, reads})
+	require.InDeltaSlice(t, []float64{.0004, .0003, .00034}, []float64{inputCost, readCost, actual}, 1e-10)
+	receipts := g.receipts(t, ctx, key.UserID, id)
+	require.Len(t, receipts, 1)
+	require.Equal(t, "0.00034000", receipts[0].Amount)
+
+	// Timing and connection writers finish independently of synchronous billing.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var billed, physical int
+		require.NoError(c, db.QueryRowContext(ctx, `SELECT
+            (SELECT count(*) FROM request_timing_details d JOIN usage_logs l ON l.id=d.usage_log_id WHERE l.api_key_id=$1),
+            (SELECT COALESCE(sum(jsonb_array_length(detail#>'{physical_upstream,attempts}')),0) FROM request_connection_traces WHERE api_key_id=$1)`, key.ID).Scan(&billed, &physical))
+		require.Equal(c, []int{3, 4}, []int{billed, physical})
+	}, 3*time.Second, 20*time.Millisecond)
+	var reports string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(detail#>>'{raw_cache,status}' ORDER BY l.id)::text
+        FROM request_timing_details d JOIN usage_logs l ON l.id=d.usage_log_id WHERE l.api_key_id=$1 AND l.account_id=$2`, key.ID, serving).Scan(&reports))
+	require.JSONEq(t, `["not_reported","observed","observed"]`, reports)
+
+	stats := func(subject int64, status int) gjson.Result {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		path := fmt.Sprintf("/usage/stats?api_key_id=%d&group_id=%d&model=gpt-5.1&include_raw_cache=true", key.ID, *key.GroupID)
+		c.Request = httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: subject})
+		g.customer.Stats(c)
+		require.Equal(t, status, w.Code)
+		for _, field := range []string{`"account_id"`, `"total_account_cost"`, `"credential_fingerprint"`, `"upstream_endpoints"`} {
+			require.NotContains(t, w.Body.String(), field)
+		}
+		return gjson.GetBytes(w.Body.Bytes(), "data")
+	}
+	require.False(t, stats(key.UserID+1, http.StatusForbidden).Get("raw_cache").Exists())
+	mine := stats(key.UserID, http.StatusOK)
+	now := time.Now().UTC()
+	path := fmt.Sprintf("/upstream-operations/snapshot?dimension=account&group_id=%d&from=%s&until=%s", *key.GroupID, now.Add(-time.Minute).Format(time.RFC3339), now.Add(time.Second).Format(time.RFC3339))
+	report := httptest.NewRecorder()
+	g.router.ServeHTTP(report, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+	require.Equal(t, http.StatusOK, report.Code)
+	ops := gjson.GetBytes(report.Body.Bytes(), "data")
+	require.Equal(t, "ready", ops.Get("raw_cache.status").String())
+	require.Equal(t, "ready", ops.Get("attempts.status").String())
+	check := func(data gjson.Result, want map[string]float64) {
+		t.Helper()
+		for field, value := range want {
+			got := data.Get(field)
+			require.Equal(t, gjson.Number, got.Type, field)
+			require.InDelta(t, value, got.Float(), 1e-10, field)
+		}
+	}
+	check(mine, map[string]float64{"total_requests": 3, "total_input_tokens": 240, "total_cache_read_tokens": 60, "total_actual_cost": .00114, "raw_cache.total_requests": 3})
+	final := ops.Get("raw_cache.data")
+	check(final, map[string]float64{"summary.requests": 3, "summary.unattributed_requests": 0})
+	require.NotEmpty(t, final.Get("rows").Array())
+	for _, row := range final.Get("rows").Array() {
+		require.Equal(t, serving, row.Get("account_id").Int())
+		require.Equal(t, "not_observed", row.Get("upstream_group_status").String())
+	}
+	for _, data := range []gjson.Result{mine.Get("raw_cache"), final.Get("summary")} {
+		check(data, map[string]float64{"observed_requests": 2, "hit_requests": 1, "unknown_requests": 1, "coverage": 2.0 / 3,
+			"input_tokens": 200, "read_tokens": 60, "request_hit_rate": .5, "token_read_rate": .3})
+	}
+	check(ops.Get("attempts.data.raw_cache"), map[string]float64{"attempts": 4, "observed_attempts": 2, "unknown_attempts": 2, "hit_attempts": 1,
+		"input_tokens": 200, "read_tokens": 60, "coverage": .5, "attempt_hit_rate": .5, "token_read_rate": .3})
+	// Function, text and history turns can occupy separate report rows.
+	byAccount := make(map[int64][3]int64)
+	for _, row := range ops.Get("attempts.data.rows").Array() {
+		require.Equal(t, "not_observed", row.Get("upstream_group_status").String())
+		id := row.Get("account_id").Int()
+		counts := byAccount[id]
+		counts[0] += row.Get("attempts").Int()
+		counts[1] += row.Get("raw_cache.observed_attempts").Int()
+		counts[2] += row.Get("raw_cache.read_tokens").Int()
+		byAccount[id] = counts
+	}
+	require.Equal(t, map[int64][3]int64{refused: {1, 0, 0}, serving: {3, 2, 60}}, byAccount)
+	g.checkProfitReport(t, ctx, *key.GroupID, int(ops.Get("attempts.data.raw_cache.attempts").Int()), 3, .0057, .00114, .00057)
+}
+
 // Count complete POSTs or response.create frames independently of the gateway
 // and compare the customer's debit with the final account's cost estimate.
 // A timeout is not proof of a supplier charge.
@@ -272,6 +391,8 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 	interrupted := func(stage string, attempts ...int) *fixedPool {
 		return &fixedPool{secondGroup: "43", secondRate: .1, approveB: true, interrupt: stage, want: attempts}
 	}
+	sameGroup := &fixedPool{secondGroup: "42", secondRate: .1, want: []int{0, 1}}
+	sameSite := &fixedPool{secondGroup: "43", secondRate: .1, want: []int{0, 1}}
 	for _, tc := range []struct {
 		name                 string
 		timeouts             int
@@ -294,8 +415,16 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 		{"response_expensive", 0, false, "fixture-double", true, 1, 1, .002, nil},
 		{"response_zero", 0, false, "fixture-zero", true, 1, 1, .002, nil},
 		{"response_missing", 0, false, "fixture-unlisted", true, 1, 1, .002, nil},
-		{"fixed_same_group", 0, true, "gpt-5.1", false, 2, 1, .002, &fixedPool{secondGroup: "42", secondRate: .1, want: []int{0, 1}}},
-		{"fixed_same_site", 0, true, "gpt-5.1", false, 2, 1, .002, &fixedPool{secondGroup: "43", secondRate: .1, want: []int{0, 1}}},
+		{"fixed_same_group", 0, true, "gpt-5.1", false, 2, 1, .002, sameGroup},
+		{"fixed_same_site", 0, true, "gpt-5.1", false, 2, 1, .002, sameSite},
+		{"fixed_cache_tool", 0, true, "gpt-5.1", false, 2, 1, .002, sameGroup},
+		{"fixed_cache_text", 0, true, "gpt-5.1", false, 2, 1, .002, sameSite},
+		{"fixed_response_off", 0, true, "fixture-half", false, 2, 1, .002, sameSite},
+		{"fixed_response_half", 0, true, "fixture-half", true, 2, 1, .001, sameSite},
+		{"fixed_response_expensive", 0, true, "fixture-double", true, 2, 1, .002, sameSite},
+		{"fixed_response_zero", 0, true, "fixture-zero", true, 2, 1, .002, sameSite},
+		{"fixed_response_missing", 0, true, "fixture-unlisted", true, 2, 1, .002, sameSite},
+		{"fixed_response_conflict", 0, true, "fixture-half", true, 2, 1, .002, sameSite},
 		{"fixed_cross_site", 0, true, "gpt-5.1", false, 2, 1, .002, &fixedPool{secondGroup: "43", secondRate: .6, approveB: true, want: []int{0, 2}}},
 		{"fixed_no_backup", 0, true, "gpt-5.1", false, 1, 0, 0, &fixedPool{secondGroup: "43", secondRate: .6, want: []int{0}}},
 		{"fixed_reprice", 0, true, "gpt-5.1", false, 2, 1, .002, &fixedPool{secondGroup: "43", secondRate: .1, approveB: true, onRefusal: "reprice", want: []int{0, 2}}},
@@ -318,8 +447,9 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 		{"fixed_cancel", 0, true, "gpt-5.1", false, 2, 0, 0, interrupted("cancel", 0, 1)},
 	} {
 		type route struct {
-			stream bool
-			wsMode string
+			stream      bool
+			wsMode      string
+			bufferedSSE bool
 		}
 		var interrupt string
 		if tc.fixed != nil {
@@ -327,9 +457,9 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 		}
 		routes := []route{{}, {stream: true}}
 		if tc.fixed != nil {
-			native := route{true, service.OpenAIWSIngressModeCtxPool}
-			pass := route{true, service.OpenAIWSIngressModePassthrough}
-			bridge := route{true, service.OpenAIWSIngressModeHTTPBridge}
+			native := route{stream: true, wsMode: service.OpenAIWSIngressModeCtxPool}
+			pass := route{stream: true, wsMode: service.OpenAIWSIngressModePassthrough}
+			bridge := route{stream: true, wsMode: service.OpenAIWSIngressModeHTTPBridge}
 			switch interrupt {
 			case "lost":
 				routes = append(routes, bridge)
@@ -345,11 +475,21 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 				routes = append(routes, native, pass, bridge)
 			}
 		}
+		conflictingModels := tc.name == "fixed_response_conflict"
+		cacheRound := tc.name == "fixed_cache_text" || tc.name == "fixed_cache_tool"
+		if conflictingModels || cacheRound {
+			routes = append(routes, route{bufferedSSE: true})
+		}
 		for _, transport := range routes {
 			stream, wsMode := transport.stream, transport.wsMode
+			if conflictingModels && !stream && !transport.bufferedSSE {
+				continue // A single JSON response has no earlier event.
+			}
 			name := fmt.Sprintf("stream=%t", stream)
 			if wsMode != "" {
 				name = wsMode
+			} else if transport.bufferedSSE {
+				name = "sse_to_json"
 			}
 			t.Run(tc.name+"/"+name, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -383,6 +523,10 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 				group := &service.Group{Name: fmt.Sprintf("retry-%d", user.ID), Platform: service.PlatformOpenAI, Status: service.StatusActive,
 					SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: .2,
 					ModelPricing: []service.ChannelModelPricing{card("gpt-5.1", .00001, .00002)}}
+				if cacheRound {
+					readPrice := .000005
+					group.ModelPricing[0].CacheReadPrice = &readPrice
+				}
 				var sourceIDs [3]int64
 				if pool != nil {
 					for _, i := range []int{0, 2} {
@@ -415,8 +559,8 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 				session := uuid.NewString()
 				sessionKey := "openai:" + service.DeriveSessionHashFromSeed(session)
 				previousID := "resp_" + uuid.NewString()
-				toolRound := tc.name == "fixed_same_group"
-				reconnect := tc.name == "fixed_same_site" || toolRound
+				toolRound := tc.name == "fixed_same_group" || tc.name == "fixed_cache_tool"
+				reconnect := tc.name == "fixed_same_site" || toolRound || cacheRound
 				const lookup = `,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}}]`
 
 				var disconnect chan struct{}
@@ -584,16 +728,29 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 								output = `{"type":"function_call","id":"fc_lookup","call_id":"call_lookup","name":"lookup","arguments":"{}","status":"completed"}`
 							}
 						}
-						body := `{"id":"` + responseID + `","object":"response","model":"` + tc.reported + `","status":"completed","output":[` + output + `],"usage":{"input_tokens":100,"output_tokens":50,"total_tokens":150}}`
+						// The replacement has no cache report on its first success.
+						// Report a real zero on reconnect, then a hit on continuation.
+						details := ""
+						if cacheRound && n == 3 {
+							details = `,"input_tokens_details":{"cached_tokens":0}`
+						} else if cacheRound && n == 4 {
+							details = `,"input_tokens_details":{"cached_tokens":60}`
+						}
+						body := `{"id":"` + responseID + `","object":"response","model":"` + tc.reported + `","status":"completed","output":[` + output + `],"usage":{"input_tokens":100,"output_tokens":50,"total_tokens":150` + details + `}}`
 						if !native {
 							w.Header().Set("X-Request-Id", uuid.NewString())
 						}
-						if !stream {
+						if !stream && !transport.bufferedSSE {
 							w.Header().Set("Content-Type", "application/json")
 							_, _ = io.WriteString(w, body)
 							return
 						}
 						events := []string{`{"type":"response.output_text.delta","delta":"OK"}`, `{"type":"response.completed","response":` + body + `}`}
+						if conflictingModels {
+							// Audit the terminal declaration, but don't price this conflicting stream at half cost.
+							created := `{"type":"response.created","response":{"id":"` + responseID + `","model":"gpt-5.1","status":"in_progress"}}`
+							events = append([]string{created}, events...)
+						}
 						if toolRound && n == 3 {
 							events = events[1:]
 						}
@@ -855,19 +1012,7 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 					require.Equal(t, wantSource, source)
 					require.InDelta(t, estimate, cost, 1e-10)
 				}
-				now := time.Now().UTC()
-				path := fmt.Sprintf("/profit-operations/snapshot?basis=account_usage&refresh_report=1&group_id=%d&from=%s&until=%s", group.ID, now.Add(-time.Minute).Format(time.RFC3339), now.Add(time.Second).Format(time.RFC3339))
-				report := httptest.NewRecorder()
-				g.router.ServeHTTP(report, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
-				require.Equal(t, http.StatusOK, report.Code)
-				usage := gjson.GetBytes(report.Body.Bytes(), "data.usage")
-				require.Equal(t, "account_usage", usage.Get("basis").String())
-				for field, want := range map[string]float64{"requests": float64(wantRows), "standard_charge": standard, "request_income": income, "upstream_cost": estimate, "gross_profit": income - estimate, "covered_estimated_cost": estimate, "covered_reconciled_cost": 0} {
-					v := usage.Get("summary." + field)
-					require.Equal(t, gjson.Number, v.Type, field)
-					require.InDelta(t, want, v.Float(), 1e-10, field)
-				}
-				t.Logf("sends=%d estimated=%.8f reconciled=%.8f", len(attempts), usage.Get("summary.upstream_cost").Float(), usage.Get("summary.covered_reconciled_cost").Float())
+				g.checkProfitReport(t, ctx, group.ID, len(attempts), wantRows, standard, income, estimate)
 				if reconnect {
 					// Reconnect with the same session, not the same socket. Both
 					// accounts can now succeed; the healthy replacement should win.
@@ -930,7 +1075,11 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 					require.Contains(t, resumed, `"completed"`, "close=%d sends=%v", resumedCode, sent())
 					require.NotContains(t, resumed, `"function_call"`)
 					require.Equal(t, []int{0, 1, 1, 1}, sent())
-					checkProfitSettlement(t, ctx, db, key.ID, 3, 3*income)
+					if cacheRound {
+						g.checkContinuationCache(t, ctx, db, key, accountIDs[0], accountIDs[1])
+					} else {
+						checkProfitSettlement(t, ctx, db, key.ID, 3, 3*income)
+					}
 				}
 			})
 		}

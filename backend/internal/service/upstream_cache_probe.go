@@ -130,7 +130,8 @@ type UpstreamCacheProbeReuse struct {
 }
 
 func upstreamCacheProbePhysicalObservation(snapshot *requesttiming.Snapshot, started, finished time.Time) *UpstreamCacheProbePhysical {
-	if snapshot == nil || snapshot.StartedAt.IsZero() || snapshot.Truncated || snapshot.Canceled || snapshot.ClientDisconnect || snapshot.Outcome != "success" {
+	if snapshot == nil || snapshot.TTFTMode == requesttiming.WSHTTPBridgeMode || snapshot.StartedAt.IsZero() ||
+		snapshot.Truncated || snapshot.Canceled || snapshot.ClientDisconnect || snapshot.Outcome != "success" {
 		return nil
 	}
 	var physical *requesttiming.Attempt

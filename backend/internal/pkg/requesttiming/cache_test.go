@@ -51,6 +51,88 @@ func TestCacheUsageRequiresExplicitCanonicalCounters(t *testing.T) {
 	}
 }
 
+func TestBufferedResponsesCacheRequiresOnePhysicalCompleteResponse(t *testing.T) {
+	const output = `[{"type":"message","status":"completed","content":[{"type":"output_text","text":"private-answer"}]}]`
+	const body = `{"object":"response","status":"completed","output":` + output + `,"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":60},"output_tokens":123}}`
+	withSettings := func(count int) string {
+		var settings strings.Builder
+		for i := range count {
+			fmt.Fprintf(&settings, `"option%d":null,`, i)
+		}
+		return "{" + settings.String() + body[1:]
+	}
+	for _, tc := range []struct{ name, raw, status string }{
+		{"hit", body, "observed"},
+		{"full_envelope", withSettings(60), "observed"},
+		{"over_envelope_limit", withSettings(61), "not_collected"},
+		{"over_output_limit", strings.Replace(body, "private-answer", strings.Repeat("a", 1024*1024), 1), "not_collected"},
+		{"tool_miss", strings.Replace(strings.Replace(body, output, `[{"type":"function_call","status":"completed"}]`, 1), `:60`, `:0`, 1), "observed"},
+		{"missing", strings.Replace(body, `,"input_tokens_details":{"cached_tokens":60}`, "", 1), "not_reported"},
+		{"overflow", strings.Replace(body, `:60`, `:101`, 1), "invalid_counters"},
+		{"duplicate_usage", strings.Replace(body, `"usage":`, `"usage":{},"usage":`, 1), "not_collected"},
+		{"wrong_object", strings.Replace(body, `"response"`, `"chat.completion"`, 1), "not_collected"},
+		{"mixed", `{"response":{},` + body[1:], "not_collected"},
+		{"incomplete", strings.Replace(body, `"completed"`, `"incomplete"`, 1), "not_collected"},
+		{"errored", `{"error":{"message":"private-answer"},` + body[1:], "not_collected"},
+		{"empty", strings.Replace(body, output, `[]`, 1), "not_collected"},
+		{"invalid_item", strings.Replace(body, output, `[null]`, 1), "not_collected"},
+		{"failed_after_tool", strings.Replace(body, output, `[{"type":"function_call"},{"type":"message","status":"failed"}]`, 1), "not_collected"},
+		{"wrong_collector", body, "not_collected"},
+		{"stale_attempt", body, "not_collected"},
+		{"no_physical_send", body, "not_collected"},
+		{"upstream_error", body, "partial"},
+		{"client_error", body, "partial"},
+		{"canceled", body, "partial"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New(time.Now(), 0)
+			req := httptest.NewRequestWithContext(With(t.Context(), c), "POST", "/v1/responses", nil)
+			req, _ = StartAttempt(req, 7, 0)
+			if tc.name != "no_physical_send" {
+				parent := req
+				var tr *Trace
+				req, tr = StartTransport(parent)
+				if tc.name == "stale_attempt" {
+					_, _ = StartTransport(parent)
+				}
+				status := 200
+				if tc.name == "upstream_error" {
+					status = 502
+				}
+				tr.Response(&http.Response{StatusCode: status}, nil)
+			}
+			ctx := req.Context()
+			if tc.name == "wrong_collector" {
+				ctx = With(ctx, New(time.Now(), 0))
+			}
+			BufferedResponses(ctx, []byte(tc.raw), "")
+			status := 200
+			if tc.name == "client_error" {
+				status = 500
+			}
+			c.Finish(status, tc.name == "canceled")
+			c.WhenFinished(func(s Snapshot) {
+				v := DeriveContentObservation(s)
+				require.Equal(t, tc.status, v.Cache.Status)
+				require.Nil(t, v.OutputRate.TokensPerSecond)
+				require.Nil(t, v.VisibleTextFirstMS)
+				require.Nil(t, s.Attempts[0].CacheUsage)
+				if tc.status == "observed" {
+					require.Equal(t, tc.name != "tool_miss", *v.Cache.Hit)
+				} else {
+					require.Nil(t, v.Cache.Hit)
+				}
+				if tc.status == "not_collected" {
+					require.Empty(t, s.Terminal)
+				}
+				raw, err := json.Marshal(s)
+				require.NoError(t, err)
+				require.NotContains(t, string(raw), "private-answer")
+			})
+		})
+	}
+}
+
 func TestCacheObservationTerminalRouteAndSnapshotIsolation(t *testing.T) {
 	for _, mode := range []string{"hit", "miss", "missing", "empty", "failed", "capture_gap", "canceled", "disconnect", "downstream_error", "transport_error"} {
 		t.Run(mode, func(t *testing.T) {

@@ -37,6 +37,8 @@ type openAIWSClientFrameConn struct {
 	restoreResponseModel func([]byte) []byte
 	restoreToolNames     func([]byte) []byte
 	agentRecovery        *openAIWSAgentRecovery
+	// Owned by the relay's single downstream writer and its AfterClientWrite.
+	disconnectedAtWrite bool
 }
 
 // openAIWSPolicyEnforcingFrameConn wraps a client-side FrameConn and runs
@@ -714,6 +716,9 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		ctx = requestcapture.WithSession(ctx, requestcapture.FromContext(c.controlCtx))
 	}
 	return c.agentRecovery.write(payload, func() error {
+		// A peer may close immediately after receiving this frame, before
+		// Write returns. Keep prior disconnects and the write error separate.
+		c.disconnectedAtWrite = c.reader != nil && c.reader.disconnected()
 		return WriteCapturedWSClient(ctx, c.conn, msgType, payload)
 	})
 }
@@ -1713,10 +1718,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			AfterClientWrite: func(msgType coderws.MessageType, payload []byte, writeErr error) {
 				if deliveryTiming != nil {
 					deliveryTiming.DownstreamWrite(writeErr)
-					// A buffered write may succeed after the single ingress reader
-					// has already observed peer closure. Preserve that independent
-					// delivery evidence even before the relay enters drain mode.
-					deliveryTiming.Finish(writeErr, ctx.Err() != nil, clientFrameConn.reader.disconnected())
+					deliveryTiming.Finish(writeErr, ctx.Err() != nil, clientFrameConn.disconnectedAtWrite)
 					deliveryTiming = nil
 				} else if capture := activeTiming.Load(); capture != nil {
 					capture.DownstreamWrite(writeErr)
