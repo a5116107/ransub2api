@@ -396,10 +396,9 @@ func TestProcurementAutomaticMembershipLifecycle(t *testing.T) {
 // callback. The first delta and the terminal may arrive in the same write.
 type membershipStream struct {
 	http.ResponseWriter
+	http.Flusher
 	onText func()
 }
-
-func (w *membershipStream) Flush() { w.ResponseWriter.(http.Flusher).Flush() }
 
 func (w *membershipStream) Write(p []byte) (int, error) {
 	i := bytes.Index(p, []byte("CACHE_OK"))
@@ -478,7 +477,7 @@ func TestProcurementAutomaticMembershipInFlightSettlement(t *testing.T) {
 		return f.state(t)
 	}
 	first := httptest.NewRecorder()
-	stream := &membershipStream{ResponseWriter: first, onText: func() {
+	stream := &membershipStream{ResponseWriter: first, Flusher: first, onText: func() {
 		require.Contains(t, first.Body.String(), "CACHE_OK")
 		require.NotContains(t, first.Body.String(), "response.completed")
 		require.Equal(t, probes+1, f.sends.Load())

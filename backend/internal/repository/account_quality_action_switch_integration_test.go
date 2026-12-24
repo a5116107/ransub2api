@@ -155,7 +155,7 @@ func TestQualitySchedulingRespectsLaterSwitch(t *testing.T) {
 				require.NoError(t, repo.SetSchedulable(ctx, f.account, true))
 			}
 			require.Equal(t, "scheduling_disabled", f.apply("failed"))
-			store := repo.SchedulableTimers().(*accounttimer.Store)
+			store := RequireFixtureType[*accounttimer.Store](t, repo.SchedulableTimers())
 			switch scenario {
 			case "record predates quality pause":
 				f.exec(`UPDATE accounts SET name='renamed', updated_at=clock_timestamp() WHERE id=$1`)

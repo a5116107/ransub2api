@@ -596,7 +596,7 @@ func TestGatewaySaleCacheBoundBeforeSendHTTP(t *testing.T) {
 	assertIdle()
 	f.exec(`ALTER TABLE personal_transfer_leases DROP CONSTRAINT reject_bound`)
 	// A concurrent ordinary reservation may consume the balance after the SQL claim.
-	wallet := repository.NewBillingCache(f.Redis).(service.InflightBalanceReservationCache)
+	wallet := repository.RequireFixtureType[service.InflightBalanceReservationCache](t, repository.NewBillingCache(f.Redis))
 	ok, _, err := wallet.ReserveInflightBalance(ctx, f.UserID, "other", 96, 100, time.Minute)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -605,7 +605,7 @@ func TestGatewaySaleCacheBoundBeforeSendHTTP(t *testing.T) {
 	require.NoError(t, wallet.ReleaseInflightBalance(ctx, f.UserID, "other"))
 	// A Redis-only key charge is additive; a SQL shadow is not.
 	f.exec("UPDATE api_keys SET quota=5 WHERE id=$1", f.key.ID)
-	scopes := wallet.(service.InflightScopeReservationCache)
+	scopes := repository.RequireFixtureType[service.InflightScopeReservationCache](t, wallet)
 	scope := fmt.Sprintf("apikey:%d", f.key.ID)
 	_, err = scopes.ReserveInflightScope(ctx, scope, "ordinary", .50000001, time.Minute)
 	require.NoError(t, err)
@@ -985,9 +985,10 @@ func TestGatewaySaleAgentHTTP(t *testing.T) {
 	var durableHolds int
 	require.NoError(t, f.DB.QueryRowContext(ctx, "SELECT count(*) FROM personal_transfer_leases WHERE user_id=$1", f.UserID).Scan(&durableHolds))
 	require.Equal(t, 1, durableHolds)
-	_, err = f.keys.(interface {
+	reader := repository.RequireFixtureType[interface {
 		ReadPersonalFundingBalance(context.Context, int64) (float64, error)
-	}).ReadPersonalFundingBalance(ctx, f.UserID)
+	}](t, f.keys)
+	_, err = reader.ReadPersonalFundingBalance(ctx, f.UserID)
 	require.ErrorIs(t, err, service.ErrGatewaySaleUnavailable, "a request authenticated before staging must recheck the fence at reservation")
 	// Redis has released the completed handler's estimates. The durable,
 	// unsettled sale must still fence both this Key and other Keys of the wallet.
@@ -1005,7 +1006,7 @@ func TestGatewaySaleAgentHTTP(t *testing.T) {
 	require.EqualValues(t, 1, f.calls.Load(), "disabling resale must not bypass its unpaid debit")
 	f.setting("agent_reseller_enabled", "true")
 	f.exec("DROP TRIGGER sale_http_fault ON usage_logs")
-	recovery := repository.NewUsageBillingRepository(f.Client, f.DB).(service.DurableUsageBillingRepository)
+	recovery := repository.RequireFixtureType[service.DurableUsageBillingRepository](t, repository.NewUsageBillingRepository(f.Client, f.DB))
 	event := service.UsageBillingEventKey{RequestID: id, APIKeyID: f.key.ID}
 	for i := range 2 {
 		got, err := recovery.ApplyStagedUsageBilling(ctx, event)

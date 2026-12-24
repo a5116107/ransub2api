@@ -265,7 +265,7 @@ func TestTeamWalletBoundedPersonalReceipts(t *testing.T) {
 	exec(`DELETE FROM usage_billing_events WHERE request_id='wrong'`)
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	hold := &service.BatchImageBalanceHoldCommand{UserID: uid, HoldAmount: 98}
 	_, err = reserveUsageBillingBatchImageBalance(ctx, tx, hold)
 	require.ErrorIs(t, err, service.ErrBatchImageInsufficientBalance)
@@ -580,7 +580,7 @@ func ReadTeamLeaseReport(t *testing.T, db *sql.DB) map[string]teamLeaseReportRow
 	require.NoError(t, err)
 	rows, err := db.QueryContext(t.Context(), string(report))
 	require.NoError(t, err)
-	defer rows.Close()
+	defer func() { require.NoError(t, rows.Close()) }()
 	result := make(map[string]teamLeaseReportRow)
 	for rows.Next() {
 		var id string

@@ -58,7 +58,7 @@ func (r *teamRepository) GetTeamUsageSummary(ctx context.Context, uid, teamID in
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	summary := &service.TeamUsageSummary{TeamID: teamID, StartDate: start, EndDate: end, Members: []service.TeamMemberUsageItem{}}
 	var authorized bool
 	for rows.Next() {

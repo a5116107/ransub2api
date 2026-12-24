@@ -1002,7 +1002,7 @@ func TestMonitoringProbeBudgetSharedWaitSkipsIneligibleHead(t *testing.T) {
 			require.NoError(t, err)
 			later := &monitoringBudgetWaiter{id: uuid.NewString(), deadline: time.Now().Add(time.Second)}
 			first := &monitoringBudgetWaiter{id: oldID, queued: true, deadline: later.deadline}
-			r := repo.(*monitoringProbeBudgetRepository)
+			r := RequireFixtureType[*monitoringProbeBudgetRepository](t, repo)
 			id, err = r.acquire(t.Context(), candidate, later)
 			require.Empty(t, id)
 			var denial *service.MonitoringProbeBudgetDenial

@@ -74,7 +74,7 @@ func (s *SMTPFixture) handle(conn net.Conn) {
 				if strings.TrimSpace(v) == "." {
 					break
 				}
-				body.WriteString(v)
+				_, _ = body.WriteString(v)
 			}
 			s.mu.Lock()
 			s.messages = append(s.messages, body.String())

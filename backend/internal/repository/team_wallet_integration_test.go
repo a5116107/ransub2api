@@ -295,7 +295,7 @@ func TestTeamWalletWaitForSettlement(t *testing.T) {
 	actor, err := repository.NewUserRepository(f.Client, f.DB).GetByID(ctx, uid)
 	require.NoError(t, err)
 	owner := f.token(uid)
-	cache := repository.NewBillingCache(f.Redis).(service.InflightBalanceReservationCache)
+	cache := repository.RequireFixtureType[service.InflightBalanceReservationCache](t, repository.NewBillingCache(f.Redis))
 	reserve := func() {
 		t.Helper()
 		ok, _, err := cache.ReserveInflightBalance(ctx, uid, "processing", 1, 10, time.Minute)
@@ -364,7 +364,7 @@ func TestTeamWalletWaitForSettlement(t *testing.T) {
 		require.NoError(t, err)
 		require.Positive(t, remaining)
 		require.LessOrEqual(t, remaining, 5*time.Second)
-		renewed, err := cache.(service.InflightBalanceReservationRenewer).RenewInflightBalance(ctx, uid, "processing", time.Minute)
+		renewed, err := repository.RequireFixtureType[service.InflightBalanceReservationRenewer](t, cache).RenewInflightBalance(ctx, uid, "processing", time.Minute)
 		require.NoError(t, err)
 		require.True(t, renewed)
 	}
@@ -563,7 +563,7 @@ func TestTeamWalletSettlement(t *testing.T) {
 	f.exec(`INSERT INTO personal_transfer_leases(id,user_id) VALUES('hold',$1)`, uid)
 	transfer("1", false, service.ErrTeamUnsettledPersonalBilling)
 	f.exec(`DELETE FROM personal_transfer_leases WHERE id='hold'`)
-	cache := repository.NewBillingCache(f.Redis).(service.InflightBalanceReservationCache)
+	cache := repository.RequireFixtureType[service.InflightBalanceReservationCache](t, repository.NewBillingCache(f.Redis))
 	ok, _, err := cache.ReserveInflightBalance(ctx, uid, "active", 1, 10, time.Minute)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -782,9 +782,7 @@ func TestTeamDissolveHTTP(t *testing.T) {
 	require.Contains(t, dissolve(404), "TEAM_NOT_FOUND")
 	f.call(admin, "GET", path, "", 404)
 	f.call(owner, "GET", path, "", 404)
-	store := repository.NewAPIKeyRepository(f.Client, f.DB).(interface {
-		ReserveTeamUsageFunding(context.Context, service.TeamUsageFundingScope, float64) (service.UsageKeyLimits, error)
-	})
+	store := repository.RequireFixtureType[teamFundingStore](t, repository.NewAPIKeyRepository(f.Client, f.DB))
 	_, err = store.ReserveTeamUsageFunding(ctx, service.TeamUsageFundingScope{TeamID: f.TeamID, UserID: f.UserID, APIKeyID: f.KeyID, GroupID: 1, LeaseID: uuid.NewString()}, 0)
 	require.ErrorIs(t, err, service.ErrTeamFundingForbidden)
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT t.deleted_at IS NOT NULL AND t.status='disabled' AND NOT t.paused_by_owner AND t.balance=0 AND u.balance=10

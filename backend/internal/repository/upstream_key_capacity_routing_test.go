@@ -132,7 +132,9 @@ func testUpstreamKeyCapacityNativeRoutingAndAnalysisHTTP(t *testing.T, client *r
 			}
 		})
 	}
-	_, held, err := transport.(service.UpstreamKeyConcurrency).AcquireUpstreamKeySlots(t.Context(), []string{config.UpstreamKeyFingerprint("supplier-fixture")})
+	slots, ok := transport.(service.UpstreamKeyConcurrency)
+	require.True(t, ok)
+	_, held, err := slots.AcquireUpstreamKeySlots(t.Context(), []string{config.UpstreamKeyFingerprint("supplier-fixture")})
 	require.NoError(t, err)
 	require.NotNil(t, held)
 	defer held()
@@ -188,7 +190,7 @@ func testUpstreamKeyCapacityNativeRoutingAndAnalysisHTTP(t *testing.T, client *r
 		if want == 1 {
 			// The previous observation was available, not a reservation. Another
 			// request filling the key before forwarding must still block all I/O.
-			_, competingRelease, err := transport.(service.UpstreamKeyConcurrency).AcquireUpstreamKeySlots(t.Context(), []string{config.UpstreamKeyFingerprint("supplier-fixture")})
+			_, competingRelease, err := slots.AcquireUpstreamKeySlots(t.Context(), []string{config.UpstreamKeyFingerprint("supplier-fixture")})
 			require.NoError(t, err)
 			defer competingRelease()
 			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/v1/responses", strings.NewReader(string(body)))
@@ -218,7 +220,9 @@ func testUpstreamKeyCapacityNativeRoutingAndAnalysisHTTP(t *testing.T, client *r
 	observedKeys := slices.Clone(sentKeys)
 	mu.Unlock()
 	require.Equal(t, []string{"Bearer independent-fixture", "Bearer supplier-fixture"}, observedKeys)
-	rows, err := transport.(service.UpstreamKeyCapacityReader).ReadUpstreamKeyCapacity(t.Context(), []string{config.UpstreamKeyFingerprint("supplier-fixture")})
+	reader, ok := transport.(service.UpstreamKeyCapacityReader)
+	require.True(t, ok)
+	rows, err := reader.ReadUpstreamKeyCapacity(t.Context(), []string{config.UpstreamKeyFingerprint("supplier-fixture")})
 	require.NoError(t, err)
 	require.Equal(t, "available", rows[config.UpstreamKeyFingerprint("supplier-fixture")].State)
 	require.EqualValues(t, 0, *rows[config.UpstreamKeyFingerprint("supplier-fixture")].InUse)

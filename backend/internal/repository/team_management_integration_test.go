@@ -108,6 +108,11 @@ func teamHTTPFixtureFor(t *testing.T, f repository.TeamFundingHTTPFixture) teamH
 		token: token, call: request("teams"), keyCall: request("keys"), newUser: newUser, exec: exec}
 }
 
+type teamFundingStore interface {
+	ReserveTeamUsageFunding(context.Context, service.TeamUsageFundingScope, float64) (service.UsageKeyLimits, error)
+	ReleaseTeamUsageFunding(context.Context, service.TeamUsageFundingScope) error
+}
+
 func TestTeamManagementHTTP(t *testing.T) {
 	f := newTeamHTTPFixture(t)
 	ctx := t.Context()
@@ -261,10 +266,7 @@ func TestTeamManagementHTTP(t *testing.T) {
 	group := &service.Group{Name: "team-management", Platform: service.PlatformOpenAI, RateMultiplier: 1, Status: "active", SubscriptionType: "standard"}
 	require.NoError(t, repository.NewGroupRepository(f.Client, f.DB).Create(ctx, group))
 	exec(`UPDATE api_keys SET group_id=$1 WHERE id=$2`, group.ID, f.KeyID)
-	store := repository.NewAPIKeyRepository(f.Client, f.DB).(interface {
-		ReserveTeamUsageFunding(context.Context, service.TeamUsageFundingScope, float64) (service.UsageKeyLimits, error)
-		ReleaseTeamUsageFunding(context.Context, service.TeamUsageFundingScope) error
-	})
+	store := repository.RequireFixtureType[teamFundingStore](t, repository.NewAPIKeyRepository(f.Client, f.DB))
 	exec(`UPDATE teams SET balance=10 WHERE id=$1`, d.ID)
 	memberScope := service.TeamUsageFundingScope{TeamID: d.ID, UserID: otherID, GroupID: group.ID, LeaseID: uuid.NewString()}
 	require.NoError(t, f.DB.QueryRowContext(ctx, `UPDATE api_keys SET group_id=$1 WHERE team_id=$2 AND user_id=$3 RETURNING id`, group.ID, d.ID, otherID).Scan(&memberScope.APIKeyID))

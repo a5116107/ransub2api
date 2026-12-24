@@ -94,7 +94,7 @@ func (r *teamRepository) ListMyTeams(ctx context.Context, userID int64) ([]servi
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []service.TeamDetail{}
 	for rows.Next() {
 		d, err := scanTeamDetail(rows)
@@ -388,7 +388,7 @@ func (r *teamRepository) ListWalletLedger(ctx context.Context, uid, teamID int64
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var e service.TeamWalletLedgerEntry
 		if err = rows.Scan(&e.ID, &e.TeamID, &e.ActorUserID, &e.ActorUsername, &e.ActorEmail, &e.Action, &e.Amount, &e.TeamBalanceAfter, &e.UserBalanceAfter, &e.RefID, &e.Note, &e.CreatedAt); err != nil {
@@ -466,7 +466,7 @@ func (r *teamRepository) ListMembers(ctx context.Context, userID, teamID int64) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var items []service.TeamMember
 	for rows.Next() {
 		m, err := scanTeamMember(rows)

@@ -261,10 +261,10 @@ func TestProcurementApprovedSourceDiscoveryLifecycle(t *testing.T) {
 	// The same approved supply may serve two products, each with its own
 	// price boundaries and ownership. One product's rejection cannot steal
 	// or suspend the other product's links.
-	sibling := enableProcurementSourceDiscoveryFixture(t, repo, channels, second)
+	enableProcurementSourceDiscoveryFixture(t, repo, channels, second)
 	state = tick()
 	require.Equal(t, 2, state.CurrentOwned)
-	sibling, err = repo.ReadProcurementManagement(ctx, *second.ProductGroupID)
+	sibling, err := repo.ReadProcurementManagement(ctx, *second.ProductGroupID)
 	require.NoError(t, err)
 	require.Equal(t, 2, sibling.CurrentOwned)
 	exec(`UPDATE groups SET procurement_policy=jsonb_set(procurement_policy,'{max_rate}','"0.01"') WHERE id=$1`, *second.ProductGroupID)
@@ -598,7 +598,7 @@ func TestProcurementExpandedSourceDiscovery(t *testing.T) {
 		t.Logf("expanded accounts=%d elapsed=%s", pending+2, time.Since(start))
 		return result
 	}
-	state = tick(99)
+	tick(99)
 	secondState, err = repo.ReadProcurementManagement(ctx, *last.ProductGroupID)
 	require.NoError(t, err)
 	require.Equal(t, 2, secondState.CurrentOwned, "one approved source can independently supply both expanded products")
@@ -624,7 +624,7 @@ func TestProcurementExpandedSourceDiscovery(t *testing.T) {
 	require.Zero(t, admitted, "the membership insert rolls back with its notification")
 	_, err = db.ExecContext(ctx, `DROP TRIGGER expanded_source_outbox_fail ON scheduler_outbox; DROP FUNCTION expanded_source_outbox_fail()`)
 	require.NoError(t, err)
-	state = tick(99)
+	tick(99)
 	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, command.Requests[0].AccountID)
 	require.NoError(t, err)
 	require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
@@ -637,7 +637,7 @@ func TestProcurementExpandedSourceDiscovery(t *testing.T) {
 	require.False(t, schedulable, "automatic maintenance never re-enables a manually paused account")
 	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=true WHERE id=$1`, command.Requests[0].AccountID)
 	require.NoError(t, err)
-	state = tick(99)
+	tick(99)
 	add(899)
 	state = tick(998)
 	if path := os.Getenv("SUB2API_TEST_EXPANDED_SOURCE_PREVIEW"); path != "" {

@@ -377,7 +377,8 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	cfg := &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}
 	cfg.Gateway.UpstreamKeyConcurrency = config.UpstreamKeyConcurrencyConfig{Revision: 1, Limits: map[string]int{fp: 2}}
 	transport := repository.ProvideHTTPUpstream(cfg, nil, integrationRedis, nil)
-	_, release, err := transport.(service.UpstreamKeyConcurrency).AcquireUpstreamKeySlots(ctx, []string{fp})
+	slots := repository.RequireFixtureType[service.UpstreamKeyConcurrency](t, transport)
+	_, release, err := slots.AcquireUpstreamKeySlots(ctx, []string{fp})
 	require.NoError(t, err)
 	require.NotNil(t, release)
 	defer release()
@@ -432,22 +433,22 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 		rows := map[int64]map[string]any{}
 		for _, row := range response.Data.Products {
-			rows[int64(row["id"].(float64))] = row
+			rows[int64(repository.RequireFixtureType[float64](t, row["id"]))] = row
 		}
 		return rows
 	}
-	assertLast := func(row map[string]any) {
+	assertLast := func(t *testing.T, row map[string]any) map[string]any {
 		t.Helper()
 		require.Contains(t, row, "models")
-		models := row["models"].(map[string]any)
+		models := repository.RequireFixtureType[map[string]any](t, row["models"])
 		require.Equal(t, []any{f.command.Requests[0].PublicModel}, models["last"])
 		require.Equal(t, []any{}, models["reduced"])
 		require.NotEmpty(t, models["expires_at"])
+		return models
 	}
 	initial := impact()
-	assertLast(initial[product])
-	assertLast(initial[secondProduct.ID])
-	require.False(t, initial[product]["models"].(map[string]any)["partial"].(bool))
+	require.Equal(t, false, assertLast(t, initial[product])["partial"])
+	assertLast(t, initial[secondProduct.ID])
 	t.Run("another enabled account is not qualified by its switch", func(t *testing.T) {
 		var unreviewed int64
 		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials,extra,schedulable) VALUES('Unreviewed','openai','apikey','{}','{}',true) RETURNING id`).Scan(&unreviewed))
@@ -456,8 +457,7 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 		require.NoError(t, err)
 		row := impact()[product]
 		require.EqualValues(t, 1, row["if_closed"])
-		assertLast(row)
-		require.True(t, row["models"].(map[string]any)["partial"].(bool))
+		require.Equal(t, true, assertLast(t, row)["partial"])
 	})
 	first := read()
 	row := first.CurrentSupply.Scopes[0]
@@ -469,7 +469,7 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	require.EqualValues(t, 1, *row.UpstreamKeyCapacity.InUse)
 	require.Equal(t, policyBefore, integrationRedis.HGetAll(ctx, upstreamKeyPolicyKey).Val())
 	require.Equal(t, beforeSlots, integrationRedis.ZRangeWithScores(ctx, upstreamKeySlotKeyPrefix+fp, 0, -1).Val())
-	_, secondRelease, err := transport.(service.UpstreamKeyConcurrency).AcquireUpstreamKeySlots(ctx, []string{fp})
+	_, secondRelease, err := slots.AcquireUpstreamKeySlots(ctx, []string{fp})
 	require.NoError(t, err)
 	defer secondRelease()
 	fullPreview := read()
@@ -490,7 +490,7 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	require.NoError(t, err)
 	remaining := impact()
 	require.NotContains(t, remaining, product)
-	assertLast(remaining[secondProduct.ID])
+	assertLast(t, remaining[secondProduct.ID])
 	missingPreview := read()
 	missing := missingPreview.CurrentSupply.Scopes[0]
 	require.Equal(t, "awaiting_membership", missing.State, "qualified evidence alone never manufactures membership")
@@ -512,7 +512,7 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "qualified_member", read().CurrentSupply.Scopes[0].State)
 	require.Empty(t, read().CurrentSupply.Issues)
-	assertLast(impact()[product])
+	assertLast(t, impact()[product])
 	view, err := repo.PreviewProcurementManagement(ctx, product, nil, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: channels.ProcurementComponentPrice})
 	require.NoError(t, err)
 	require.Nil(t, view.CurrentSupply, "automatic-maintenance reads do not join volatile capacity")

@@ -180,7 +180,7 @@ func (r *teamRepository) ListInvitations(ctx context.Context, uid, teamID int64,
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []service.TeamInvitation{}
 	for rows.Next() {
 		item, err := scanTeamInvitation(rows)

@@ -19,7 +19,7 @@ func TestTeamUsageFundingSQL(t *testing.T) {
 	db := ledger.db
 	team, key := fundingTeam(t, ledger, base.UserID)
 	group := mustCreateGroup(t, client, &service.Group{Name: "reservation-budget", Platform: service.PlatformOpenAI, RateMultiplier: 1})
-	r := NewAPIKeyRepository(client, db).(*apiKeyRepository)
+	r := RequireFixtureType[*apiKeyRepository](t, NewAPIKeyRepository(client, db))
 	_, err := db.ExecContext(ctx, "UPDATE api_keys SET group_id=$1 WHERE id=$2", group.ID, key)
 	require.NoError(t, err)
 	require.NoError(t, NewSettingRepository(client).Set(ctx, "teams_enabled", "true"))
@@ -105,7 +105,7 @@ func TestTeamUsageFundingExactLimits(t *testing.T) {
 	ledger, base, _, client := durableBillingFixture(t)
 	team, key := fundingTeam(t, ledger, base.UserID)
 	group := mustCreateGroup(t, client, &service.Group{Name: "exact-budget", Platform: service.PlatformOpenAI, RateMultiplier: 1})
-	r := NewAPIKeyRepository(client, ledger.db).(*apiKeyRepository)
+	r := RequireFixtureType[*apiKeyRepository](t, NewAPIKeyRepository(client, ledger.db))
 	require.NoError(t, NewSettingRepository(client).Set(ctx, "teams_enabled", "true"))
 	exec := func(query string, args ...any) {
 		t.Helper()

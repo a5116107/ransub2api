@@ -118,7 +118,9 @@ func TestAccountHTTPResponseProviderUsageReceiptFollowsFinalSend(t *testing.T) {
 	t.Cleanup(server.Close)
 	local, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	base := server.Client().Transport.(*http.Transport).Clone()
+	transport, ok := server.Client().Transport.(*http.Transport)
+	require.True(t, ok)
+	base := transport.Clone()
 	base.TLSClientConfig.ServerName = local.Hostname()
 	base.Proxy = nil
 	base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {

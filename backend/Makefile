@@ -37,8 +37,10 @@ test-unit-packages:
 test-collection:
 	go test $(TEST_FLAGS) github.com/v03413/bepusdt/app/conf github.com/v03413/bepusdt/app/task github.com/v03413/bepusdt/app/task/notify
 
+# The repository suite includes 13 real minute ticks plus database and multi-process tests.
+# Set the package deadline before TEST_FLAGS so a focused run can override it.
 test-integration:
-	go test $(TEST_FLAGS) -tags=integration ./...
+	go test -timeout=3h $(TEST_FLAGS) -tags=integration $(shell go list -tags=integration ./... | findstr /V /C:"/tmp/availability-non5xx-regression")
 
 test-e2e:
 	./scripts/e2e-test.sh

@@ -112,7 +112,7 @@ func TestMigrationTeamDepositBoundsUpgradeAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	_, err = tx.Exec(`ALTER TABLE personal_transfer_leases DROP CONSTRAINT personal_transfer_bound,
  ADD CONSTRAINT personal_transfer_bound CHECK(true)`)
 	require.NoError(t, err)
@@ -148,7 +148,7 @@ func TestMigrationTeamDepositBoundsDrift(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			tx, err := db.BeginTx(ctx, nil)
 			require.NoError(t, err)
-			defer tx.Rollback()
+			defer func() { require.NoError(t, tx.Rollback()) }()
 			_, err = tx.Exec(`ALTER TABLE personal_transfer_leases ` + change)
 			require.NoError(t, err)
 			_, err = tx.Exec(string(ddl))

@@ -1596,7 +1596,7 @@ func (s *AccountRepoSuite) TestAutoResetStateRejectsStaleWritersAndSurvivesEdits
 	saved, err := s.repo.GetByID(s.ctx, account.ID)
 	s.Require().NoError(err)
 	s.Require().Equal(true, saved.Extra[service.OpenAIAutoResetCredit5hDisabledExtraKey])
-	state := saved.Extra[key].(map[string]any)
+	state := RequireFixtureType[map[string]any](s.T(), saved.Extra[key])
 	s.Require().Equal(service.OpenAIAutoResetStatusSuccess, state["status"])
 	s.Require().Equal("card", state["attempt_credit_hash"])
 	saved.Type = service.AccountTypeAPIKey

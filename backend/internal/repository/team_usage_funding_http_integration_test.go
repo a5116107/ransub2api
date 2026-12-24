@@ -429,7 +429,7 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 				require.Equal(t, "complete", state)
 				require.Equal(t, []int{0, 1, 0}, []int{leases, logs, pending})
 			}
-			worker := repository.NewUsageBillingRepository(client, db).(service.DurableUsageBillingRepository)
+			worker := repository.RequireFixtureType[service.DurableUsageBillingRepository](t, repository.NewUsageBillingRepository(client, db))
 			event := service.UsageBillingEventKey{RequestID: eventID, APIKeyID: keyID}
 			for i := 0; i < 2; i++ {
 				got, err := worker.ApplyStagedUsageBilling(ctx, event)

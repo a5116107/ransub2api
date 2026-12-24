@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -267,6 +268,16 @@ func pingWithTimeout(ctx context.Context, db *sql.DB, timeout time.Duration) err
 	pingCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return db.PingContext(pingCtx)
+}
+
+// RequireFixtureType checks an adapter capability or a decoded field without logging its contents.
+func RequireFixtureType[T any](t *testing.T, value any) T {
+	t.Helper()
+	got, ok := value.(T)
+	if !ok {
+		t.Fatalf("unexpected fixture type %T; expected %v", value, reflect.TypeFor[T]())
+	}
+	return got
 }
 
 // Use PostgreSQL time for fixture timestamps compared to database leases and cutoffs.

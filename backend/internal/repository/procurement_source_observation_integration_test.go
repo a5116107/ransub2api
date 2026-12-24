@@ -226,7 +226,7 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 		baseline := sends.Load()
 		tx, err := integrationDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
-		defer tx.Rollback()
+		defer func() { require.NoError(t, tx.Rollback()) }()
 		req := command.Requests[0]
 		req.Scope = *r.PelicanConfig.AvailabilityResult.Scope
 		at := r.FinishedAt.Add(time.Second)

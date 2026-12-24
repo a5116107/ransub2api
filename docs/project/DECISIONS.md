@@ -8853,3 +8853,9 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 ### 2026-12-24 · D8 / U19 同组增长与错答恢复
 - PostgreSQL 18.1、Redis 8.4 与回环 HTTP。原糖果分钟定时 48→56→64，7 轮 112 次实发、784 Token；空闲探测指定时槽 60→80→100，8 轮 160 次、1120 Token。每条路径四个旧模型首答错、第二次正确，逐模型历史保留。前三轮旧模型各一次，最终旧各两次、新各一次。每轮新增预算延期，不作错答或恢复；账号不变，客户用量、等待、占位归零。仅本机顺次进程重建，不证明真实供应商、跨主机或混版。
 - 首测 434.659s。Astra 指出跨 UTC 日误红；按 PG 时钟预检完整子进程期限并明示跳过，增强每轮新增延期及错答计数。修后 `go -C backend test -race -vet=off -tags 'unit integration' ./internal/repository -run '^TestGroupMonitoring(ModelGrowthAndRecovery|TurnsIndependentProcessesBudgetRotation|NativeReviewPriorityAndRebuild|TurnsPersistenceCASAndInventory|TurnsConfigMigrationFailureAndRecovery|NativeReviewClocks)$' -count=1 -timeout=30m -v` 六项通过、无跳过 `ok 773.567s`；监测 service 聚焦 race `ok 1.757s`，仓储 vet 通过。Astra 复审 APPROVE。Sol 独审 `8b577be98..786643228` 资金回退及双史报告 APPROVE，范围不含生产操作。
+
+### 2026-12-25 · PR19 · 仓储规则与集成入口
+- 双标签原规则仓储 lint/vet 零项；仓储新增清理共 169 项 race 通过、零失败/跳过，ok 1283.148s。旧系统 Redis 3.0.504 首轮造成两项独立容量失败；只在进程 PATH 使用历史已验证 Redis 5.0.14.1，修后两项各通过；系统设置未改。Astra 审 25 测试文件、Sol 审五个运行文件，均 APPROVE。
+- CI 同用 Make 默认入口；issue711 包内两个同体方法造成已提交测试无法编译，只删重复定义，保留拦截流程。聚焦集成包编译 PASS；专用四项测试需独立 PG+双 Redis，CI 配置要求不得把未提供凭据/隔离服务的本机 skip 记通过。Sol APPROVE。
+- Make 的 `-timeout=3h` 保留原 `./...`、放在 TEST_FLAGS 之前，CI `GOFLAGS=-p=1` 不改包期限；短跑参数仍能覆盖。Astra APPROVE。本机实际 Make 发现被 .gitignore 忽略的历史 `backend/tmp/availability-non5xx-regression` 4 文件残留会被 go list 识为坏包；历史已记录该 overlay 清理遭拦并保持材料不删。Make 仅在测试包发现结果中排除精确临时路径，不改其余包、overlay 或忽略目录。
+- 最终 Windows Make 入口以 3h 默认期限执行聚焦真实 V2/V3 时钟集成：仓储 PASS 11.538s；22 个其余包均 PASS/no tests to run，退出 0（约 192.4s）。原规则仓储 lint `0 issues.`、vet 0、diff-check 0。确切临时目录未被传给 Go；其余 integration 包保留，短跑 TEST_FLAGS 覆盖期限有效。整仓长套件、issue711 双 Redis 行为和新候选双史未验。PR #19 仍 open/clean，head c7a176038；生产/发布未动。

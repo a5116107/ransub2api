@@ -261,7 +261,7 @@ func TestAdmissionRespectsSwitchDecisions(t *testing.T) {
 				_, err := integrationDB.ExecContext(ctx, `INSERT INTO account_schedulable_timers(account_id,action,version,execute_at,timezone,requested_by,status,next_attempt_at)
  SELECT $1,'close',1,due,'UTC',9,'pending',due FROM (SELECT now()+CASE WHEN $2 THEN interval '1 day' ELSE -interval '1 second' END AS due) d`, f.account.ID, tc.wantOn)
 				require.NoError(t, err)
-				require.NoError(t, repo.SchedulableTimers().(*accounttimer.Store).RunDue(ctx))
+				require.NoError(t, RequireFixtureType[*accounttimer.Store](t, repo.SchedulableTimers()).RunDue(ctx))
 			default:
 				if tc.name == "open then close" {
 					require.NoError(t, repo.SetSchedulable(ctx, f.account.ID, true))
