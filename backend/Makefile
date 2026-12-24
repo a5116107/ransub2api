@@ -27,6 +27,12 @@ test: test-collection
 TEST_FLAGS ?=
 TEST_PACKAGES ?= ./...
 
+ifeq ($(OS),Windows_NT)
+INTEGRATION_PACKAGES = $(shell go list -tags=integration ./... | findstr /V /C:"/tmp/availability-non5xx-regression")
+else
+INTEGRATION_PACKAGES = $(shell go list -tags=integration ./... | grep -v '/tmp/availability-non5xx-regression$')
+endif
+
 test-unit: test-collection
 	$(MAKE) test-unit-packages
 
@@ -40,7 +46,7 @@ test-collection:
 # The repository suite includes 13 real minute ticks plus database and multi-process tests.
 # Set the package deadline before TEST_FLAGS so a focused run can override it.
 test-integration:
-	go test -timeout=3h $(TEST_FLAGS) -tags=integration $(shell go list -tags=integration ./... | findstr /V /C:"/tmp/availability-non5xx-regression")
+	go test -timeout=3h $(TEST_FLAGS) -tags=integration $(INTEGRATION_PACKAGES)
 
 test-e2e:
 	./scripts/e2e-test.sh
