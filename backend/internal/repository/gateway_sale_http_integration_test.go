@@ -35,20 +35,34 @@ const (
 	saleSiteHost      = "sale.test.invalid"
 )
 
-type saleRedisFailure struct{ active atomic.Bool }
+type saleRedisFailure struct {
+	active     atomic.Bool
+	scopeOnly  bool
+	afterScope func()
+}
 
 func (*saleRedisFailure) DialHook(next redis.DialHook) redis.DialHook { return next }
 func (h *saleRedisFailure) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
 		if h.active.Load() {
-			return errors.New("isolated sale Redis outage")
+			isScope := (cmd.Name() == "evalsha" || cmd.Name() == "eval") && len(cmd.Args()) == 10 && strings.Contains(fmt.Sprint(cmd.Args()[3]), "billing:inflight_scope:{apikey:")
+			if isScope && h.afterScope != nil {
+				err := next(ctx, cmd)
+				if err == nil {
+					h.afterScope()
+				}
+				return err
+			}
+			if !h.scopeOnly || isScope {
+				return errors.New("isolated sale Redis outage")
+			}
 		}
 		return next(ctx, cmd)
 	}
 }
 func (h *saleRedisFailure) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
-		if h.active.Load() {
+		if h.active.Load() && !h.scopeOnly {
 			return errors.New("isolated sale Redis outage")
 		}
 		return next(ctx, cmds)
@@ -58,6 +72,7 @@ func (h *saleRedisFailure) ProcessPipelineHook(next redis.ProcessPipelineHook) r
 type saleHTTPFixture struct {
 	t *testing.T
 	repository.TeamFundingHTTPFixture
+	upstream  *httptest.Server
 	cfg       *config.Config
 	router    *gin.Engine
 	keys      service.APIKeyRepository
@@ -120,6 +135,14 @@ func newSaleHTTPFixture(t *testing.T, platform, providerReply string, beforeRepl
 	f.accountID = account.ID
 	f.exec("INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)", account.ID, f.group.ID)
 
+	f.upstream = upstream
+	f.startNode()
+	return f
+}
+
+func (f *saleHTTPFixture) startNode() {
+	t, client, db := f.t, f.Client, f.DB
+	accounts := repository.NewAccountRepository(client, db, nil)
 	cfg := &config.Config{RunMode: config.RunModeStandard, Gateway: config.GatewayConfig{MaxBodySize: 1 << 20, TextMaxBodySize: 1 << 20}}
 	f.cfg = cfg
 	cfg.Default.RateMultiplier = 1
@@ -141,7 +164,7 @@ func newSaleHTTPFixture(t *testing.T, platform, providerReply string, beforeRepl
 	pricing := service.NewBillingService(cfg, nil)
 	concurrency := service.NewConcurrencyService(repository.NewConcurrencyCache(f.Redis, 1, 60))
 	sticky := repository.NewGatewayCache(f.Redis)
-	transport := teamFundingTestTransport{upstream}
+	transport := teamFundingTestTransport{f.upstream}
 	deferred := &service.DeferredService{}
 	gateway := service.NewGatewayService(accounts, f.groups, usage, f.ledger, users, nil, f.rates, sticky, cfg, snapshot, concurrency,
 		pricing, nil, billing, nil, transport, deferred, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, limits)
@@ -157,7 +180,6 @@ func newSaleHTTPFixture(t *testing.T, platform, providerReply string, beforeRepl
 	}
 	f.router = gin.New()
 	routes.RegisterGatewayRoutes(f.router, h, middleware.NewAPIKeyAuthMiddleware(f.keySvc, nil, cfg), f.keySvc, nil, nil, nil, nil, cfg)
-	return f
 }
 
 func (f *saleHTTPFixture) exec(query string, args ...any) {
@@ -339,6 +361,313 @@ func TestGatewaySaleCacheConcurrentMutationHTTP(t *testing.T) {
 			require.Zero(t, count, "no wallet reservation survives a rejected or settled mutation")
 		})
 	}
+}
+
+func TestGatewaySaleCacheBoundSharedWalletHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		extra         time.Duration
+		debit, budget float64
+	}{{"same_size", time.Hour, 4.5, 9}, {"decimal_boundary", 80 * time.Second, .1, 4.6}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			arrived := make(chan struct{}, 1)
+			pause, resume := context.WithCancel(ctx)
+			defer resume()
+			f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, func(r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/example") {
+					arrived <- struct{}{}
+					select {
+					case <-pause.Done():
+					case <-r.Context().Done():
+					}
+				}
+			})
+			peer := &saleHTTPFixture{t: t, TeamFundingHTTPFixture: f.TeamFundingHTTPFixture, upstream: f.upstream,
+				keys: repository.NewAPIKeyRepository(f.Client, f.DB), groups: repository.NewGroupRepository(f.Client, f.DB)}
+			peer.startNode()
+			f.cfg.Billing.InflightReservation.TTLSeconds = 1
+			failure := &saleRedisFailure{scopeOnly: true}
+			f.Redis.AddHook(failure)
+			first := f.seedGeminiCache()
+			other := *first
+			other.ID, other.PublicID, other.UpstreamName = 0, "other", "cachedContents/other"
+			require.NoError(t, repository.NewGeminiCachedContentRepository(f.DB).Create(ctx, &other))
+			f.exec("UPDATE users SET balance=$2::numeric-.00000001 WHERE id=$1", f.UserID, tc.budget)
+			f.exec("UPDATE api_keys SET quota=$2 WHERE id=$1", f.key.ID, tc.budget)
+			// An optimistic wallet cache must not fund a second concurrent mutation.
+			require.NoError(t, repository.NewBillingCache(f.Redis).SetUserBalance(ctx, f.UserID, 100))
+			patch := func(node *saleHTTPFixture, id string) *httptest.ResponseRecorder {
+				extension := time.Hour
+				if id == other.PublicID {
+					extension = tc.extra
+				}
+				body := fmt.Sprintf(`{"expireTime":%q}`, first.ExpireTime.Add(extension).Format(time.RFC3339Nano))
+				return node.send(ctx, http.MethodPatch, saleMainHost, "/v1beta/cachedContents/"+id+"?updateMask=expireTime", body, f.key.Key, nil)
+			}
+			finished := make(chan *httptest.ResponseRecorder, 1)
+			go func() { finished <- patch(f, first.PublicID) }()
+			select {
+			case <-arrived:
+			case out := <-finished:
+				t.Fatalf("first mutation stopped before upstream: %d %s", out.Code, out.Body)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			var held float64
+			require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT reserved_amount FROM personal_transfer_leases
+		WHERE user_id=$1 AND funding_state='bounded'`, f.UserID).Scan(&held))
+			require.Equal(t, 4.5, held)
+			scope := fmt.Sprintf("billing:inflight_scope_amt:{apikey:%d}", f.key.ID)
+			require.Equal(t, []string{"4.5"}, f.Redis.HVals(ctx, scope).Val())
+			out := patch(peer, other.PublicID)
+			require.Equal(t, http.StatusForbidden, out.Code, out.Body.String())
+			require.EqualValues(t, 1, f.calls.Load())
+			f.exec("UPDATE users SET balance=$2 WHERE id=$1", f.UserID, tc.budget)
+			// Keep both Redis scopes alive beyond the initial TTL. Failure of just the
+			// key scope must unwind the second SQL claim without touching the first.
+			time.Sleep(1250 * time.Millisecond)
+			require.Equal(t, []string{"4.5"}, f.Redis.HVals(ctx, scope).Val())
+			wallet := fmt.Sprintf("billing:inflight_amt:{%d}", f.UserID)
+			require.Equal(t, []string{"4.5"}, f.Redis.HVals(ctx, wallet).Val())
+			failure.active.Store(true)
+			out = patch(peer, other.PublicID)
+			failure.active.Store(false)
+			require.Equal(t, http.StatusServiceUnavailable, out.Code, out.Body.String())
+			require.EqualValues(t, 1, f.calls.Load())
+			require.Equal(t, []string{"4.5"}, f.Redis.HVals(ctx, scope).Val())
+			out = patch(peer, other.PublicID)
+			require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+			resume()
+			select {
+			case out = <-finished:
+				require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			require.EqualValues(t, 2, f.calls.Load())
+			require.Empty(t, f.Redis.HVals(ctx, scope).Val())
+			require.Empty(t, f.Redis.HVals(ctx, wallet).Val())
+			var settled bool
+			require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=0 AND
+		NOT EXISTS (SELECT 1 FROM personal_transfer_leases WHERE user_id=$1) AND
+		NOT EXISTS (SELECT 1 FROM gemini_cached_contents WHERE user_id=$1 AND mutation_token IS NOT NULL) AND
+		(SELECT count(*)=2 AND SUM(actual_cost)=4.5+$3::numeric FROM usage_logs WHERE api_key_id=$2)
+		FROM users WHERE id=$1`, f.UserID, f.key.ID, tc.debit).Scan(&settled))
+			require.True(t, settled)
+		})
+	}
+}
+
+func TestGatewaySaleCacheBoundScopeHandoffHTTP(t *testing.T) {
+	for _, mode := range []string{"before_send_expiry", "lost_after_send", "settled_between_reads"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			arrived, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
+			pause, resume := context.WithCancel(ctx)
+			defer resume()
+			f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, func(r *http.Request) {
+				if mode == "before_send_expiry" || !strings.HasSuffix(r.URL.Path, "/example") {
+					return
+				}
+				arrived <- struct{}{}
+				select {
+				case <-r.Context().Done():
+					stopped <- struct{}{}
+				case <-pause.Done():
+				}
+			})
+			first := f.seedGeminiCache()
+			other := *first
+			other.ID, other.PublicID, other.UpstreamName = 0, "other", "cachedContents/other"
+			require.NoError(t, repository.NewGeminiCachedContentRepository(f.DB).Create(ctx, &other))
+			quota := 4.5
+			if mode == "settled_between_reads" {
+				quota = 9
+			}
+			f.cfg.Billing.InflightReservation.TTLSeconds = 1
+			f.exec("UPDATE api_keys SET quota=$2 WHERE id=$1", f.key.ID, quota)
+			patch := func(id string) *httptest.ResponseRecorder {
+				body := fmt.Sprintf(`{"expireTime":%q}`, first.ExpireTime.Add(time.Hour).Format(time.RFC3339Nano))
+				return f.send(ctx, http.MethodPatch, saleMainHost, "/v1beta/cachedContents/"+id+"?updateMask=expireTime", body, f.key.Key, nil)
+			}
+			done := make(chan *httptest.ResponseRecorder, 1)
+			var previous *httptest.ResponseRecorder
+			hook := &saleRedisFailure{scopeOnly: true, afterScope: func() {
+				if mode == "before_send_expiry" {
+					time.Sleep(1200 * time.Millisecond)
+					return
+				}
+				resume()
+				select {
+				case previous = <-done:
+				case <-ctx.Done():
+				}
+			}}
+			f.Redis.AddHook(hook)
+			if mode == "before_send_expiry" {
+				hook.active.Store(true)
+				out := patch(first.PublicID)
+				require.Equal(t, http.StatusServiceUnavailable, out.Code, out.Body.String())
+				require.Zero(t, f.calls.Load())
+				return
+			}
+			go func() { done <- patch(first.PublicID) }()
+			select {
+			case <-arrived:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if mode == "settled_between_reads" {
+				hook.active.Store(true)
+				out := patch(other.PublicID)
+				require.NotNil(t, previous)
+				require.Equal(t, http.StatusOK, previous.Code, previous.Body.String())
+				require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+				require.EqualValues(t, 2, f.calls.Load())
+				return
+			}
+			key := fmt.Sprintf("{apikey:%d}", f.key.ID)
+			require.NoError(t, f.Redis.Del(ctx, "billing:inflight_scope:"+key, "billing:inflight_scope_amt:"+key).Err())
+			select {
+			case <-stopped:
+			case <-time.After(3 * time.Second):
+				t.Fatal("lost key scope did not cancel upstream")
+			}
+			select {
+			case previous = <-done:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			require.NotEqual(t, http.StatusOK, previous.Code)
+			out := patch(other.PublicID)
+			require.Equal(t, http.StatusTooManyRequests, out.Code, out.Body.String())
+			require.EqualValues(t, 1, f.calls.Load())
+			var pending bool
+			require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT mutation_token IS NOT NULL AND
+				(SELECT count(*)=1 AND sum(reserved_amount)=4.5 FROM personal_transfer_leases WHERE user_id=$2) AND
+				NOT EXISTS (SELECT 1 FROM usage_billing_events WHERE api_key_id=$3)
+				FROM gemini_cached_contents WHERE id=$1`, first.ID, f.UserID, f.key.ID).Scan(&pending))
+			require.True(t, pending)
+		})
+	}
+}
+
+func TestGatewaySaleCacheBoundBeforeSendHTTP(t *testing.T) {
+	ctx := t.Context()
+	f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, nil)
+	record := f.seedGeminiCache()
+	patch := func() *httptest.ResponseRecorder {
+		return f.send(ctx, http.MethodPatch, saleMainHost, "/v1beta/cachedContents/replay?updateMask=expireTime",
+			fmt.Sprintf(`{"expireTime":%q}`, record.ExpireTime.Add(time.Hour).Format(time.RFC3339Nano)), f.key.Key, nil)
+	}
+	assertIdle := func() {
+		t.Helper()
+		require.Zero(t, f.calls.Load())
+		var idle bool
+		require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT mutation_token IS NULL AND mutation_lease_until IS NULL AND
+			NOT EXISTS (SELECT 1 FROM personal_transfer_leases WHERE user_id=$2) AND
+			NOT EXISTS (SELECT 1 FROM usage_billing_events WHERE api_key_id=$3)
+			FROM gemini_cached_contents WHERE id=$1`, record.ID, f.UserID, f.key.ID).Scan(&idle))
+		require.True(t, idle)
+	}
+	// Wallet contention cannot consume the mutation lease and send a stale PATCH.
+	lock, err := f.DB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = lock.Rollback() }()
+	_, err = lock.ExecContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, f.UserID)
+	require.NoError(t, err)
+	start := time.Now()
+	require.GreaterOrEqual(t, patch().Code, 500)
+	require.Less(t, time.Since(start), 10*time.Second)
+	require.NoError(t, lock.Rollback())
+	assertIdle()
+	f.exec(`ALTER TABLE personal_transfer_leases ADD CONSTRAINT reject_bound CHECK(false) NOT VALID`)
+	require.GreaterOrEqual(t, patch().Code, 500)
+	assertIdle()
+	f.exec(`ALTER TABLE personal_transfer_leases DROP CONSTRAINT reject_bound`)
+	// A concurrent ordinary reservation may consume the balance after the SQL claim.
+	wallet := repository.NewBillingCache(f.Redis).(service.InflightBalanceReservationCache)
+	ok, _, err := wallet.ReserveInflightBalance(ctx, f.UserID, "other", 96, 100, time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, http.StatusForbidden, patch().Code)
+	assertIdle()
+	require.NoError(t, wallet.ReleaseInflightBalance(ctx, f.UserID, "other"))
+	// A Redis-only key charge is additive; a SQL shadow is not.
+	f.exec("UPDATE api_keys SET quota=5 WHERE id=$1", f.key.ID)
+	scopes := wallet.(service.InflightScopeReservationCache)
+	scope := fmt.Sprintf("apikey:%d", f.key.ID)
+	_, err = scopes.ReserveInflightScope(ctx, scope, "ordinary", .50000001, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusTooManyRequests, patch().Code)
+	assertIdle()
+	require.NoError(t, scopes.ReleaseInflightScope(ctx, scope, "ordinary"))
+	f.cfg.Billing.InflightReservation.Enabled = false
+	f.exec("UPDATE api_keys SET quota=0, rate_limit_5h=5, usage_5h=1, window_5h_start=now() WHERE id=$1", f.key.ID)
+	require.Equal(t, http.StatusTooManyRequests, patch().Code)
+	assertIdle()
+	f.exec("UPDATE api_keys SET window_5h_start=now()-interval '6 hours' WHERE id=$1", f.key.ID)
+	out := patch()
+	require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+	require.EqualValues(t, 1, f.calls.Load())
+	var usage float64
+	require.NoError(t, f.DB.QueryRowContext(ctx, "SELECT usage_5h FROM api_keys WHERE id=$1", f.key.ID).Scan(&usage))
+	require.Equal(t, 4.5, usage, "settlement must use the live window, not the cached unlimited key")
+}
+
+func TestGatewaySaleCacheBoundRecoveryHTTP(t *testing.T) {
+	ctx := t.Context()
+	f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, nil)
+	record := f.seedGeminiCache()
+	path := "/v1beta/cachedContents/" + record.PublicID + "?updateMask=expireTime"
+	body := fmt.Sprintf(`{"expireTime":%q}`, record.ExpireTime.Add(time.Hour).Format(time.RFC3339Nano))
+	patch := func() *httptest.ResponseRecorder {
+		return f.send(ctx, http.MethodPatch, saleMainHost, path, body, f.key.Key, nil)
+	}
+	f.exec(`ALTER TABLE usage_billing_events ADD CONSTRAINT reject_patch CHECK(false) NOT VALID`)
+	out := patch()
+	require.Equal(t, http.StatusInternalServerError, out.Code, out.Body.String())
+	require.EqualValues(t, 1, f.calls.Load())
+	f.exec(`ALTER TABLE usage_billing_events DROP CONSTRAINT reject_patch`)
+	var held float64
+	var pending bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT mutation_token IS NOT NULL,
+       COALESCE((SELECT SUM(reserved_amount) FROM personal_transfer_leases WHERE user_id=$2 AND funding_state='bounded'),0)
+       FROM gemini_cached_contents WHERE id=$1`, record.ID, f.UserID).Scan(&pending, &held))
+	require.True(t, pending)
+	require.Equal(t, 4.5, held, "the bound must survive a failed local write after the provider accepted PATCH")
+	// After the Redis reservation is gone, an ordinary request must not
+	// spend the gross cached balance through the recovery exception.
+	ordinary := f.send(ctx, http.MethodPost, saleMainHost, "/v1beta/models/gemini-2.5-pro:generateContent", saleGeminiBody, f.key.Key, nil)
+	require.Equal(t, http.StatusServiceUnavailable, ordinary.Code, ordinary.Body.String())
+	require.Equal(t, http.StatusConflict, patch().Code)
+	require.EqualValues(t, 1, f.calls.Load())
+	var former string
+	require.NoError(t, f.DB.QueryRowContext(ctx, `UPDATE gemini_cached_contents SET mutation_lease_until=NOW()-INTERVAL '1 second' WHERE id=$1 RETURNING mutation_token`, record.ID).Scan(&former))
+	cache := repository.NewGeminiCachedContentRepository(f.DB)
+	_, owner, err := cache.TakeOverStaleMutation(ctx, record.ID, "newowner", time.Minute)
+	require.NoError(t, err)
+	require.NotEmpty(t, owner)
+	require.NotEqual(t, former, owner)
+	require.NoError(t, cache.ReleaseMutation(ctx, record.ID, former))
+	require.ErrorIs(t, cache.CommitMutation(ctx, record.ID, former, record.ExpireTime), service.ErrGeminiCachedContentMutationConflict)
+	require.ErrorIs(t, cache.DeleteMutation(ctx, record.ID, former), service.ErrGeminiCachedContentMutationConflict)
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT reserved_amount FROM personal_transfer_leases WHERE user_id=$1`, f.UserID).Scan(&held))
+	require.Equal(t, 4.5, held)
+	f.exec(`UPDATE gemini_cached_contents SET mutation_lease_until=NOW()-INTERVAL '1 second' WHERE id=$1`, record.ID)
+	out = patch()
+	require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+	require.EqualValues(t, 3, f.calls.Load(), "restore baseline once, then perform the new extension")
+	var settled bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT mutation_token IS NULL AND expire_time=$3 AND
+        NOT EXISTS (SELECT 1 FROM personal_transfer_leases WHERE user_id=$2) AND
+        (SELECT balance FROM users WHERE id=$2)=95.5 AND
+        (SELECT count(*) FROM usage_billing_events WHERE api_key_id=$4)=1 AND
+        (SELECT count(*) FROM usage_logs WHERE api_key_id=$4)=1 FROM gemini_cached_contents WHERE id=$1`, record.ID, f.UserID, record.ExpireTime.Add(time.Hour), f.key.ID).Scan(&settled))
+	require.True(t, settled)
 }
 
 func TestGatewaySaleCacheDeleteCommitRecoveryHTTP(t *testing.T) {

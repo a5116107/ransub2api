@@ -40,6 +40,42 @@ func inflightCount(t *testing.T, cache *billingCache, userID int64) int64 {
 	return n
 }
 
+func TestInflightReservation_DurableMirrorCoverage(t *testing.T) {
+	_, cache, _ := newInflightTestEnv(t, true, 60)
+	ctx := t.Context()
+	reserve := func(id string, amount, balance float64, want bool) {
+		t.Helper()
+		ok, other, err := cache.ReserveInflightBalance(ctx, 42, id, amount, balance, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, want, ok)
+		require.Zero(t, other)
+		if want && id != "pg:mirror" {
+			require.NoError(t, cache.ReleaseInflightBalance(ctx, 42, id))
+		}
+	}
+	reserve("pg:mirror", 4.5, 0, true)
+	reserve("gross", .1, 4.59999999, false)
+	reserve("gross", .1, 4.6, true)
+	reserve("net:strict", .1, .09999999, false)
+	reserve("net:strict", .1, .1, true)
+
+	const scope = "apikey:42"
+	for _, tc := range []struct {
+		id    string
+		other float64
+	}{{"pg:first", 0}, {"net:strict", 1}, {"pg:second", 1}, {"ordinary", 3}} {
+		other, err := cache.ReserveInflightScope(ctx, scope, tc.id, 1, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, tc.other, other, tc.id)
+	}
+	// A surviving index without its amount is not a live quota hold.
+	_, amounts := billingInflightScopeKeys(scope)
+	require.NoError(t, cache.rdb.HDel(ctx, amounts, "pg:first").Err())
+	alive, err := cache.RenewInflightScope(ctx, scope, "pg:first", time.Minute)
+	require.NoError(t, err)
+	require.False(t, alive)
+}
+
 func TestInflightReservation_ConcurrentAdmitsOnlyWhatBalanceCovers(t *testing.T) {
 	_, cache, svc := newInflightTestEnv(t, true, 60)
 	ctx := context.Background()

@@ -63,13 +63,28 @@ var (
 			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
 			redis.call('HDEL', KEYS[2], unpack(expired))
 		end
-		local vals = redis.call('HVALS', KEYS[2])
-		local sum = 0
-		for i = 1, #vals do
-			sum = sum + (tonumber(vals[i]) or 0)
-		end
-		if KEYS[3] and redis.call('ZCARD', KEYS[1]) > 0 and tonumber(ARGV[6]) - sum < tonumber(ARGV[4]) then
-			return {0, tostring(sum)}
+		-- pg: callers read wallet and key holds together with settled usage
+		-- in SQL. Other key readers still need to see every shadow.
+		local durable = string.sub(ARGV[3],1,3) == 'pg:'
+		local sum, mirrored = 0, 0
+		if KEYS[3] or durable then
+			local vals = redis.call('HGETALL', KEYS[2])
+			for i = 1, #vals, 2 do
+				local amount = tonumber(vals[i+1]) or 0
+				if string.sub(vals[i],1,3) == 'pg:' then
+					mirrored = mirrored + amount
+				else
+					sum = sum + amount
+				end
+			end
+			if string.sub(ARGV[3],1,4) == 'net:' then mirrored = 0 end
+			if not durable and redis.call('ZCARD', KEYS[1]) > 0
+				and math.floor(tonumber(ARGV[6])*1e8+0.5) < math.floor((sum+mirrored+tonumber(ARGV[4]))*1e8+0.5) then
+				return {0, tostring(sum)}
+			end
+		else
+			local vals = redis.call('HVALS', KEYS[2])
+			for i = 1, #vals do sum = sum + (tonumber(vals[i]) or 0) end
 		end
 		redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[3])
 		redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
@@ -87,7 +102,7 @@ var (
 		if not score then
 			return 0
 		end
-		if tonumber(score) <= tonumber(ARGV[4]) then
+		if tonumber(score) <= tonumber(ARGV[4]) or redis.call('HEXISTS', KEYS[2], ARGV[1]) == 0 then
 			redis.call('ZREM', KEYS[1], ARGV[1])
 			redis.call('HDEL', KEYS[2], ARGV[1])
 			return 0

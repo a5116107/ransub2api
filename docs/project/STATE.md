@@ -1,11 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-12-24 R3/PR19：候选 810c9bf7f 对齐生产 d89860475；原28项20完8进。
-授权：仅本地与自有候选提交推送；不合入生产、不发行。
-进度：合流已推；local-rehearse同包双史过，188测过；待独审及按合入SHA复验。
-外等：跟踪31bc64361含v2.32.2，候选不含；独审、生产副本及外证另验。
-质量分支 d1b62aba2 单独待审；不混入。
+12-24 PR19；生产 d89860475。原28项20完8进。
+仅本地与自有候选提交推送；不合生产、不发行。
+D8.35 已过race和Astra复审；R3补停写回退与新包双史。
+跟踪31bc64361、质量 d1b62aba2 不混入；副本与外证另验。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
@@ -68,7 +67,8 @@
 | D8.8–D8.11 | done | FIFO围栏/双发覆盖/用量观察；PG/UI/双平台/静态已验 |
 | D8.12–D8.33 | done | 容量/scope/排队/CN增长/官方额度；双平台/PG/静态过 |
 | D8.34 | done | Gemini修改/删除互斥、接管计费与回退拦截；PG/Redis过 |
-| D8 | in_progress | 切档/双版/周期/租约/退款已验；迟到PATCH、非零预留/预算/多节点/混版待验 |
+| D8.35 | done | 延期占款/额度/失租/双节点重放，PG/Redis/race过 |
+| D8 | in_progress | 切档/双版/周期/租约/退款过；迟到PATCH/预算/跨主机/混版待验 |
 | D9 | in_progress | .2用量/UI及499归因已验；520/旧长流待证 |
 | D9.2–D9.6 | done | 空池503、TCP reset、11427零记账、Gemini CLI、双平台与回退；详DECISIONS |
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算已验，证据见DECISIONS |
@@ -76,12 +76,13 @@
 | R2.cleanup | done | 12/19远端12.22GiB；副本容量待运维补足 |
 | R3 | in_progress | .9原窗尝试/滚动质量缺；运维验副本回退、公网管理、两窗7/7及来源7桶 |
 | R3 同包演练 | done | 810c9bf7f：520→559/524→563；回退复升、清理过 |
-| PR19 | partial | WS换线/预算409/导航、同包过；所有者待安排独审 |
+| PR19 | partial | WS换线/预算409/导航过；新包、独立合并待验 |
 
 - 唯一 integration/upstream-stable 树，禁推上游；[使用说明](../smart-ops-sidebar.md)。
 ## 外部等待与清理
+- R3单机回退：后台两入口及脚本缺停写排空保证；运维保持兼容版。
 - PR19旧U1–6/U11 partial：双库、421–423/433、2.30.2文本过；直更、跨主机、432/434待核。
-- PR19旧U7–10 partial：团队、代理、424–430过；资金上界、431、跨区及其他协议待核；新包双史已验。
+- PR19旧U7–10 partial：团队、代理、424–430过；431、跨区及其他协议待核。
 - 12-9 公网200/单结算；余额SQL503+上游错，CPU待云商。
 - D2/D4/A2待接入方证实组/模型/Fast；计费方核响应价、工具费及逐次实支。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

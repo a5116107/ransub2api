@@ -829,6 +829,27 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 // 返回的句柄可能为 nil（未登记任何预留）；调用方须在 handler 结束时调用 HandlerDone，预留在计费任务落库后释放。
 // 须在 CheckBillingEligibility 通过后调用；简易模式不校验。
 func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, amount float64) (*InflightReservation, error) {
+	return s.reserveFixedCharge(ctx, user, apiKey, group, subscription, amount, false)
+}
+
+// ReserveCacheCharge keeps the Key quota independent of the database wallet
+// hold. Only a PATCH whose claim succeeded can carry the private bound ID.
+func (s *BillingCacheService) ReserveCacheCharge(ctx context.Context, usage *RecordUsageInput, amount float64) (*InflightReservation, error) {
+	if usage == nil || usage.APIKey == nil {
+		return nil, ErrUsageBillingRequestConflict
+	}
+	key := usage.APIKey
+	q := usage.cacheExtension
+	bound := q != nil && q.leaseID != "" && q.leaseID == key.FundingLeaseID && !q.subscriptionBill
+	if bound {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+	}
+	return s.reserveFixedCharge(ctx, key.User, key, key.Group, usage.Subscription, amount, bound)
+}
+
+func (s *BillingCacheService) reserveFixedCharge(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, amount float64, bound bool) (*InflightReservation, error) {
 	if apiKey != nil && apiKey.TeamID != nil {
 		return nil, ErrTeamFundingUnavailable
 	}
@@ -839,12 +860,16 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 		return nil, nil
 	}
 	subscriptionBill := group != nil && group.IsSubscriptionType() && subscription != nil
-	res, err := s.reserveInflight(ctx, user, group, subscription, amount, inflightFixed)
+	policy := inflightFixed
+	if bound {
+		policy |= inflightBound
+	}
+	res, err := s.reserveInflight(ctx, user, group, subscription, amount, policy)
 	if err != nil {
 		return nil, err
 	}
 	// Disabled or unavailable reservations still require a funded wallet.
-	if res == nil && !subscriptionBill {
+	if res == nil && !subscriptionBill && !bound {
 		readBalance := s.GetUserBalance
 		if store, ok := s.apiKeyRateLimitLoader.(personalFundingBalanceReader); ok {
 			readBalance = store.ReadPersonalFundingBalance
@@ -861,18 +886,51 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 	if subscriptionBill && (group.HasDailyLimit() || group.HasWeeklyLimit() || group.HasMonthlyLimit()) {
 		res, subscriptionPending, _ = s.reserveInflightScope(ctx, res, user.ID, inflightSubscriptionScope(subscription.ID), amount, false)
 	}
-	if apiKey != nil && (apiKey.Quota > 0 || apiKey.HasRateLimits()) {
-		res, apiKeyPending, _ = s.reserveInflightScope(ctx, res, user.ID, inflightAPIKeyScope(apiKey.ID), amount, false)
+	keyLimited := apiKey != nil && (apiKey.Quota > 0 || apiKey.HasRateLimits())
+	if keyLimited && (!bound || res != nil) {
+		strictScope := bound
+		res, apiKeyPending, err = s.reserveInflightScope(ctx, res, user.ID, inflightAPIKeyScope(apiKey.ID), amount, strictScope)
+		if strictScope && err != nil {
+			res.Release()
+			return nil, ErrBillingServiceUnavailable.WithCause(err)
+		}
+		err = nil // Other fixed charges retain the database-only fallback.
 	}
 	if subscriptionBill {
 		err = s.checkFixedChargeSubscription(ctx, user.ID, group, amount+subscriptionPending)
 	}
-	if err == nil && apiKey != nil {
+	if bound && res != nil && keyLimited {
+		// Own and concurrent PATCH holds are already included in the same
+		// SQL snapshot as settled usage. Only add Redis-only charges here.
+		store, ok := s.apiKeyRateLimitLoader.(interface {
+			CheckCacheFundingQuota(context.Context, int64, string, float64) error
+		})
+		if !ok {
+			err = ErrBillingServiceUnavailable
+		} else {
+			err = store.CheckCacheFundingQuota(ctx, apiKey.ID, apiKey.FundingLeaseID, apiKeyPending)
+		}
+	} else if err == nil && !bound && apiKey != nil {
 		err = s.checkFixedChargeAPIKey(ctx, apiKey, amount+apiKeyPending)
 	}
 	if err != nil {
 		res.Release()
 		return nil, err
+	}
+	if bound && res != nil {
+		renewer, ok := s.cache.(InflightBalanceReservationRenewer)
+		scopeRenewer, scopeOK := s.cache.(inflightScopeReservationRenewer)
+		if !ok || (len(res.scopes) > 0 && !scopeOK) {
+			res.Release()
+			return nil, ErrBillingServiceUnavailable
+		}
+		res.strict = true
+		res.renewScopes = scopeRenewer
+		if alive, err := res.renew(ctx, renewer); err != nil || !alive {
+			res.Release()
+			return nil, ErrBillingServiceUnavailable.WithCause(err)
+		}
+		res.startRenewal(renewer)
 	}
 	return res, nil
 }
@@ -917,8 +975,13 @@ func (s *BillingCacheService) checkFixedChargeAPIKey(ctx context.Context, apiKey
 	if err != nil {
 		return ErrBillingServiceUnavailable.WithCause(err)
 	}
+	return data.CheckPendingCharge(apiKey, pending)
+}
+
+// CheckPendingCharge uses the same precision and active windows for fixed and durable charges.
+func (data *APIKeyRateLimitData) CheckPendingCharge(apiKey *APIKey, pending float64) error {
 	exceeds := func(usage, limit float64) bool {
-		return limit > 0 && usage+pending > limit
+		return limit > 0 && QuantizeUsageBillingAmount(usage+pending) > limit
 	}
 	switch {
 	case exceeds(data.QuotaUsed, apiKey.Quota):

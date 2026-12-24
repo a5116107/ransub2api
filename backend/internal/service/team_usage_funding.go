@@ -34,6 +34,11 @@ type UsageKeyLimits struct {
 	Quota, RateLimit5h, RateLimit1d, RateLimit7d float64
 }
 
+// Apply only to a request-local key: auth caches can outlive an operator limit change.
+func (l UsageKeyLimits) applyTo(key *APIKey) {
+	key.Quota, key.RateLimit5h, key.RateLimit1d, key.RateLimit7d = l.Quota, l.RateLimit5h, l.RateLimit1d, l.RateLimit7d
+}
+
 type teamUsageFundingStore interface {
 	ReserveTeamUsageFunding(context.Context, TeamUsageFundingScope, float64) (UsageKeyLimits, error)
 	ReleaseTeamUsageFunding(context.Context, TeamUsageFundingScope) error
@@ -110,8 +115,7 @@ func bindTeamUsageFunding(ctx context.Context, key *APIKey) (*APIKey, error) {
 	}
 	copy := *key
 	copy.FundingLeaseID = scope.LeaseID
-	copy.Quota = funding.limits.Quota
-	copy.RateLimit5h, copy.RateLimit1d, copy.RateLimit7d = funding.limits.RateLimit5h, funding.limits.RateLimit1d, funding.limits.RateLimit7d
+	funding.limits.applyTo(&copy)
 	return &copy, nil
 }
 

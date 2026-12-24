@@ -23,6 +23,12 @@ type cacheExtensionQuote struct {
 	unitPrice, multiplier, maxTokenHours                        float64
 }
 
+func (q *cacheExtensionQuote) matchesRecord(r *GeminiCachedContent) bool {
+	return r != nil && q.cacheID == r.ID && q.userID == r.UserID && q.keyID == r.APIKeyID && q.accountID == r.AccountID &&
+		q.groupID == r.GroupID && q.model == r.Model && q.upstreamModel == r.billingUpstreamModel() &&
+		q.channel == r.ChannelUsage && q.tokens == r.TotalTokenCount && q.baseline.Equal(r.ExpireTime)
+}
+
 func (q *cacheExtensionQuote) matches(in *RecordUsageInput, key *APIKey) bool {
 	r := in.Result
 	if sub := in.Subscription; sub != nil && (sub.ID <= 0 || sub.UserID != q.userID || sub.GroupID != q.groupID) {

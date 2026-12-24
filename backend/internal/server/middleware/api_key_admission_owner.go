@@ -43,8 +43,15 @@ func authorizeScopedUsageRoute(c *gin.Context, key *service.APIKey, cfg *config.
 	return rejectGatewaySale(c, fundingErr, google)
 }
 
+// Only the registered cache mutation handlers can recover a held PATCH or
+// claim a new, independently funded one. Never infer this from the raw URL.
+func isGeminiCacheMutation(c *gin.Context, google bool) bool {
+	return google && c.FullPath() == "/v1beta/cachedContents/:cacheID" &&
+		(c.Request.Method == http.MethodPatch || c.Request.Method == http.MethodDelete)
+}
+
 func captureGatewaySale(c *gin.Context, keyService *service.APIKeyService, key *service.APIKey, google bool) bool {
-	ctx, err := keyService.WithGatewaySaleAuthority(c.Request.Context(), key, c.Request.Host)
+	ctx, err := keyService.WithGatewaySaleAuthority(c.Request.Context(), key, c.Request.Host, isGeminiCacheMutation(c, google))
 	if err != nil {
 		return rejectGatewaySale(c, err, google)
 	}
@@ -99,13 +106,14 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 	}
 	if lookup != nil && (key.ConcurrencyLimit > 0 || isResponsesWebSocketRoute(c)) {
 		baseLookup, host, initial := lookup, c.Request.Host, key
+		cacheMutation := isGeminiCacheMutation(c, googleStyle)
 		pinGroup := len(key.ConfiguredGroupIDs()) > 1 && key.GroupID != nil
 		lookup = func(ctx context.Context, credential string) (*service.APIKey, error) {
 			latest, err := baseLookup(ctx, credential)
 			if err != nil {
 				return nil, err
 			}
-			ctx, err = apiKeyService.WithGatewaySaleAuthority(ctx, latest, host)
+			ctx, err = apiKeyService.WithGatewaySaleAuthority(ctx, latest, host, cacheMutation)
 			if err != nil {
 				return nil, err
 			}

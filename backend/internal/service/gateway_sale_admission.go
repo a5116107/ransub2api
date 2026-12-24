@@ -28,7 +28,7 @@ type GatewaySalePrices struct {
 }
 
 type gatewaySalePriceStore interface {
-	ReadGatewaySalePrices(context.Context, int64, int64, []int64, string) (*GatewaySalePrices, error)
+	ReadGatewaySalePrices(context.Context, int64, int64, []int64, string, bool) (*GatewaySalePrices, error)
 }
 
 type gatewaySaleAuthorityKey struct{}
@@ -54,7 +54,7 @@ func gatewaySaleHost(host string) string {
 
 // WithGatewaySaleAuthority reads only after credential and principal checks.
 // Host only narrows an already authenticated scope. No forwarded header enters.
-func (s *APIKeyService) WithGatewaySaleAuthority(ctx context.Context, key *APIKey, host string) (context.Context, error) {
+func (s *APIKeyService) WithGatewaySaleAuthority(ctx context.Context, key *APIKey, host string, cacheMutation bool) (context.Context, error) {
 	if s == nil || key == nil {
 		return ctx, ErrGatewaySaleUnavailable
 	}
@@ -73,7 +73,7 @@ func (s *APIKeyService) WithGatewaySaleAuthority(ctx context.Context, key *APIKe
 	defer release()
 	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	prices, err := store.ReadGatewaySalePrices(queryCtx, key.ID, key.UserID, key.ConfiguredGroupIDs(), gatewaySaleHost(host))
+	prices, err := store.ReadGatewaySalePrices(queryCtx, key.ID, key.UserID, key.ConfiguredGroupIDs(), gatewaySaleHost(host), cacheMutation)
 	if err != nil {
 		return ctx, err
 	}
@@ -112,8 +112,7 @@ func BindGatewaySale(ctx context.Context, key *APIKey) (*APIKey, error) {
 	}
 	out := *key
 	out.AgentPricing = &terms
-	limits := authority.prices.KeyLimits
-	out.Quota, out.RateLimit5h, out.RateLimit1d, out.RateLimit7d = limits.Quota, limits.RateLimit5h, limits.RateLimit1d, limits.RateLimit7d
+	authority.prices.KeyLimits.applyTo(&out)
 	if valueOrZero(terms.SubsiteID) != authority.prices.SubsiteID {
 		return nil, ErrGatewaySaleForbidden
 	}

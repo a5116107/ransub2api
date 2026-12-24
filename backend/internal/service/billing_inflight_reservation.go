@@ -25,7 +25,7 @@ var ErrTeamDepositInProgress = errors.New("team deposit in progress")
 type InflightBalanceReservationCache interface {
 	// ReserveInflightBalance 原子地：清理过期预留；若用户已有在途预留且
 	// balance - sum(在途) < amount 则拒绝；否则登记 requestID 的预留（ttl 后自动失效）。
-	// 返回是否放行以及登记前的在途合计。
+	// 返回是否放行以及登记前尚未被数据库预留覆盖的在途合计。
 	ReserveInflightBalance(ctx context.Context, userID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error)
 	// ReleaseInflightBalance 释放 requestID 的预留（幂等）。
 	ReleaseInflightBalance(ctx context.Context, userID int64, requestID string) error
@@ -35,7 +35,7 @@ type InflightBalanceReservationCache interface {
 // 未实现时这两个维度不登记预留（fail-open），准入仍按库中用量校验。
 type InflightScopeReservationCache interface {
 	// ReserveInflightScope 原子地清理 scope 下的过期预留并登记 requestID 的预留（ttl 后自动失效），
-	// 返回登记前该 scope 下其他在途预留的合计。
+	// 返回其他在途预留的合计；持久占款请求只统计数据库外的在途金额。
 	ReserveInflightScope(ctx context.Context, scope, requestID string, amount float64, ttl time.Duration) (float64, error)
 	// ReleaseInflightScope 释放 scope 下 requestID 的预留（幂等）。
 	ReleaseInflightScope(ctx context.Context, scope, requestID string) error
@@ -80,7 +80,7 @@ type InflightReservation struct {
 	requestID string
 	amount    float64
 	ttl       time.Duration
-	// Scope reservations share the wallet's request ID. Only funded text renews them.
+	// Scope reservations share the wallet's request ID. Funded text and durable PATCH renew them.
 	scopeCache  InflightScopeReservationCache
 	scopes      []string
 	renewScopes inflightScopeReservationRenewer
@@ -178,6 +178,29 @@ func (r *InflightReservation) stopRenewal() {
 	<-r.renewDone
 }
 
+// renew checks the wallet and every strict quota scope in one time budget.
+// A reply arriving after the budget is not proof of a live reservation.
+func (r *InflightReservation) renew(parent context.Context, renewer InflightBalanceReservationRenewer) (bool, error) {
+	timeout := inflightReservationRenewTimeout
+	if r.strict {
+		timeout = min(timeout, r.ttl/3)
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	alive, err := renewer.RenewInflightBalance(ctx, r.userID, r.requestID, r.ttl)
+	if !alive || err != nil {
+		return false, err
+	}
+	if r.renewScopes != nil {
+		for _, scope := range r.scopes {
+			if alive, err = r.renewScopes.RenewInflightScope(ctx, scope, r.requestID, r.ttl); !alive || err != nil {
+				return false, err
+			}
+		}
+	}
+	return true, ctx.Err()
+}
+
 func (r *InflightReservation) startRenewal(renewer InflightBalanceReservationRenewer) {
 	interval := r.ttl / 3
 	if interval < 10*time.Millisecond {
@@ -194,22 +217,7 @@ func (r *InflightReservation) startRenewal(renewer InflightBalanceReservationRen
 			case <-r.stopRenew:
 				return
 			case <-ticker.C:
-				ctx, cancel := context.WithTimeout(context.Background(), inflightReservationRenewTimeout)
-				alive, err := renewer.RenewInflightBalance(ctx, r.userID, r.requestID, r.ttl)
-				if alive && r.renewScopes != nil {
-					for _, scope := range r.scopes {
-						scopeAlive, scopeErr := r.renewScopes.RenewInflightScope(ctx, scope, r.requestID, r.ttl)
-						if scopeErr != nil || !scopeAlive {
-							if r.strict {
-								logger.LegacyPrintf("service.billing_cache", "Warning: scoped inflight reservation was lost for %s: %v", scope, scopeErr)
-								cancel()
-								r.markLeaseLost()
-								return
-							}
-						}
-					}
-				}
-				cancel()
+				alive, err := r.renew(context.Background(), renewer)
 				if err != nil {
 					logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation renew failed for user %d: %v", r.userID, err)
 					if r.strict {
@@ -288,6 +296,7 @@ const (
 	inflightCap
 	inflightRequire
 	inflightFixed
+	inflightBound
 )
 
 func (s *BillingCacheService) inflightReservationConfig() (config.InflightReservationConfig, bool) {
@@ -424,17 +433,21 @@ func (s *BillingCacheService) reserveInflightScope(ctx context.Context, res *Inf
 
 func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, group *Group, subscription *UserSubscription, estimate float64, policy inflightReservationPolicy) (*InflightReservation, error) {
 	strict := policy&inflightRequire != 0
+	bound := policy&inflightBound != 0
 	waited := false
 	unavailable := func(cause error) (*InflightReservation, error) {
 		if strict {
 			return nil, ErrGatewaySaleUnavailable.WithCause(cause)
 		}
-		if waited {
+		if waited || bound {
 			return nil, ErrBillingServiceUnavailable.WithCause(cause)
 		}
 		return nil, nil
 	}
 	cfg, ok := s.inflightReservationConfig()
+	if !ok && bound {
+		return nil, nil // wallet protection is already durable
+	}
 	if !ok || user == nil {
 		return unavailable(nil)
 	}
@@ -454,20 +467,30 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 
 	store, hasStore := s.apiKeyRateLimitLoader.(personalFundingBalanceReader)
 	fixed := policy&inflightFixed != 0
-	readBalance := s.GetUserBalance
-	if strict {
-		if !hasStore {
-			return unavailable(nil)
+	if bound && !hasStore {
+		return unavailable(nil)
+	}
+	// Bound PATCH has just locked and checked the wallet. It must check
+	// outstanding Redis-only claims against the net balance after registration,
+	// not check its own debit again against a potentially stale gross cache.
+	var balance float64
+	var err error
+	if !bound {
+		readBalance := s.GetUserBalance
+		if strict {
+			if !hasStore {
+				return unavailable(nil)
+			}
+			readBalance = store.ReadPersonalFundingBalance
 		}
-		readBalance = store.ReadPersonalFundingBalance
-	}
-	balance, err := readBalance(ctx, user.ID)
-	if err != nil {
-		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation balance read failed for user %d: %v", user.ID, err)
-		return unavailable(err)
-	}
-	if (strict || fixed) && (balance <= 0 || balance < estimate) {
-		return nil, ErrInsufficientBalance
+		balance, err = readBalance(ctx, user.ID)
+		if err != nil {
+			logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation balance read failed for user %d: %v", user.ID, err)
+			return unavailable(err)
+		}
+		if (strict || fixed) && (balance <= 0 || balance < estimate) {
+			return nil, ErrInsufficientBalance
+		}
 	}
 
 	ttl := defaultInflightReservationTTL
@@ -475,6 +498,13 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		ttl = time.Duration(cfg.TTLSeconds) * time.Second
 	}
 	requestID := uuid.NewString()
+	// A shadow protects ordinary estimates against the gross cached balance.
+	// Net readers already subtract all durable holds in PostgreSQL.
+	if bound {
+		requestID = "pg:" + requestID
+	} else if strict {
+		requestID = "net:" + requestID
+	}
 	reserveParent := context.WithoutCancel(ctx)
 	if strict || fixed {
 		reserveParent = ctx
@@ -537,7 +567,11 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		// A first ordinary estimate is not a guaranteed charge. Fixed charges
 		// and reseller reservations must always be covered in full.
 		needsCoverage := strict || fixed || inflight > 0
-		if current <= 0 || (needsCoverage && current < QuantizeUsageBillingAmount(estimate+inflight)) {
+		uncovered := estimate
+		if bound {
+			uncovered = 0
+		}
+		if (!bound && current <= 0) || (needsCoverage && current < QuantizeUsageBillingAmount(uncovered+inflight)) {
 			r.Release()
 			return nil, ErrInsufficientBalance
 		}

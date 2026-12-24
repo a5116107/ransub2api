@@ -129,7 +129,7 @@ func (r *usageBillingRepository) stageUsageBilling(ctx context.Context, cmd *ser
 		if n != 1 {
 			return false, service.ErrUsageBillingRequestConflict
 		}
-		if err = write.Apply(ctx, &geminiCachedContentRepository{sql: tx}); err != nil {
+		if err = write.Apply(ctx, &geminiCachedContentRepository{sql: tx, charge: cmd}); err != nil {
 			return false, err
 		}
 	}

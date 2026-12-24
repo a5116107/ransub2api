@@ -18,7 +18,7 @@ const gatewayActiveAgent = `
 
 // This statement reads domain, principal, catalog and multipliers in one
 // PostgreSQL snapshot. Never consult the current catalog during settlement.
-func (r *apiKeyRepository) ReadGatewaySalePrices(ctx context.Context, keyID, userID int64, groupIDs []int64, host string) (*service.GatewaySalePrices, error) {
+func (r *apiKeyRepository) ReadGatewaySalePrices(ctx context.Context, keyID, userID int64, groupIDs []int64, host string, cacheMutation bool) (*service.GatewaySalePrices, error) {
 	if r.sql == nil || keyID <= 0 || userID <= 0 {
 		return nil, service.ErrGatewaySaleUnavailable
 	}
@@ -33,7 +33,10 @@ func (r *apiKeyRepository) ReadGatewaySalePrices(ctx context.Context, keyID, use
 	       reseller.id IS NOT NULL OR u.subsite_id IS NOT NULL, k.group_id,
 	       k.status, (k.expires_at IS NOT NULL AND k.expires_at<=statement_timestamp()),
 	       k.quota,k.rate_limit_5h,k.rate_limit_1d,k.rate_limit_7d,
-	       EXISTS (SELECT 1 FROM personal_transfer_leases l WHERE l.user_id=u.id),
+	       EXISTS (SELECT 1 FROM personal_transfer_leases l WHERE l.user_id=u.id AND NOT (
+	         $5::boolean AND l.funding_state='bounded' AND EXISTS (SELECT 1 FROM gemini_cached_contents c
+	         WHERE c.public_id=split_part(l.id,':',5) AND c.user_id=u.id AND c.deleted_at IS NULL
+	           AND c.mutation_token LIKE 'bound:%' AND l.id=` + geminiBoundID + `))),
 	       terms.agent, terms.group_id, terms.platform, terms.buy, terms.sell, terms.base
 	FROM api_keys k
 	JOIN users u ON u.id=k.user_id AND u.deleted_at IS NULL AND u.status='active'
@@ -62,7 +65,7 @@ func (r *apiKeyRepository) ReadGatewaySalePrices(ctx context.Context, keyID, use
 	        SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id))
 	) terms ON true
 	WHERE k.id=$1 AND u.id=$2 AND k.deleted_at IS NULL`
-	rows, err := r.sql.QueryContext(ctx, query, keyID, userID, pq.Array(groupIDs), host)
+	rows, err := r.sql.QueryContext(ctx, query, keyID, userID, pq.Array(groupIDs), host, cacheMutation)
 	if err != nil {
 		return nil, service.ErrGatewaySaleUnavailable.WithCause(err)
 	}
@@ -139,6 +142,34 @@ func (r *apiKeyRepository) ReadGatewaySalePrices(ctx context.Context, keyID, use
 		return nil, nil
 	}
 	return &prices, nil
+}
+
+// CheckCacheFundingQuota reads the active key and all its PATCH holds in one
+// snapshot. Settlement debits the key and removes its hold atomically.
+func (r *apiKeyRepository) CheckCacheFundingQuota(ctx context.Context, keyID int64, leaseID string, other float64) error {
+	rows, err := r.sql.QueryContext(ctx, `SELECT k.quota,k.rate_limit_5h,k.rate_limit_1d,k.rate_limit_7d,
+		k.quota_used,k.usage_5h,k.usage_1d,k.usage_7d,k.window_5h_start,k.window_1d_start,k.window_7d_start,h.amount
+		FROM api_keys k CROSS JOIN LATERAL (
+			SELECT sum(l.reserved_amount) AS amount FROM personal_transfer_leases l
+			WHERE l.user_id=k.user_id AND l.funding_state='bounded' AND starts_with(l.id,'bound:'||k.id||':gcache:patch:')
+			HAVING bool_or(l.id=$2)
+		) h WHERE k.id=$1 AND k.deleted_at IS NULL AND k.team_id IS NULL AND k.status='active'`, keyID, leaseID)
+	if err != nil {
+		return service.ErrBillingServiceUnavailable.WithCause(err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return service.ErrBillingServiceUnavailable.WithCause(errors.Join(sql.ErrNoRows, rows.Err()))
+	}
+	var key service.APIKey
+	var data service.APIKeyRateLimitData
+	var held float64
+	err = rows.Scan(&key.Quota, &key.RateLimit5h, &key.RateLimit1d, &key.RateLimit7d,
+		&data.QuotaUsed, &data.Usage5h, &data.Usage1d, &data.Usage7d, &data.Window5hStart, &data.Window1dStart, &data.Window7dStart, &held)
+	if err = errors.Join(err, rows.Err()); err != nil {
+		return service.ErrBillingServiceUnavailable.WithCause(err)
+	}
+	return data.CheckPendingCharge(&key, held+other)
 }
 
 // Sale admission and reservations queued behind a deposit share a fresh

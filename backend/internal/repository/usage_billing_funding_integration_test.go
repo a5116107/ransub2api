@@ -901,8 +901,18 @@ func TestUsageFundingCachePinnedExtensionRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 4.5, quote)
 	id := in.Result.RequestID
-	mutation, err := cache.BeginMutation(ctx, record)
+	mutation, err := cache.BeginPatch(ctx, record, svc, in)
 	require.NoError(t, err)
+	require.Empty(t, key.FundingLeaseID)
+	require.NotSame(t, key, in.APIKey)
+	var held float64
+	checkBound := func(want float64) {
+		t.Helper()
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT reserved_amount FROM personal_transfer_leases
+			WHERE user_id=$1 AND id=$2 AND funding_state='bounded'`, user.ID, in.APIKey.FundingLeaseID).Scan(&held))
+		require.Equal(t, want, held)
+	}
+	checkBound(4.5)
 	group.RateMultiplier = 3
 	w := &service.GeminiCacheWrite{Record: record, Mutation: mutation, ExpireTime: baseline.Add(30 * time.Minute)}
 	// Neither omitting the bill nor retaining the original full-hour charge is valid.
@@ -929,6 +939,7 @@ func TestUsageFundingCachePinnedExtensionRecovery(t *testing.T) {
 	spendable, err := newAPIKeyRepositoryWithSQL(client, db).ReadPersonalFundingBalance(ctx, user.ID)
 	require.NoError(t, err)
 	require.Equal(t, 97.75, spendable)
+	checkBound(2.25)
 	for _, first := range []bool{true, false} {
 		out, err := repo.ApplyStagedUsageBilling(ctx, service.UsageBillingEventKey{RequestID: id, APIKeyID: key.ID})
 		require.NoError(t, err)
@@ -938,7 +949,7 @@ func TestUsageFundingCachePinnedExtensionRecovery(t *testing.T) {
 		require.Equal(t, 1.0, out.Event.Usage.RateMultiplier)
 	}
 	var correct bool
-	require.NoError(t, db.QueryRow(`SELECT balance=97.75 AND
+	require.NoError(t, db.QueryRow(`SELECT balance=97.75 AND NOT EXISTS (SELECT 1 FROM personal_transfer_leases WHERE user_id=$3) AND
 		(SELECT COUNT(*) FROM usage_logs WHERE api_key_id=$1 AND request_id=$2 AND actual_cost=2.25)=1 AND
 		(SELECT COUNT(*) FROM usage_billing_quotes WHERE api_key_id=$1 AND wallet_debit=2.25)=1
 		FROM users WHERE id=$3`, key.ID, id, user.ID).Scan(&correct))

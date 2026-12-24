@@ -508,20 +508,26 @@ func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
 		if !h.checkGeminiCachedContentBilling(c, reqLog, apiKey, subscription) {
 			return
 		}
+	}
+	setOpsSelectedAccount(c, account.ID, account.Platform)
+	mutation, err := svc.BeginPatch(c.Request.Context(), record, h.gatewayService, usage)
+	if err != nil {
+		writeGeminiMutationBeginError(c, reqLog, record.AccountID, err)
+		return
+	}
+	if usage != nil {
 		chargeDone, err := h.reserveGeminiCachedContentCharge(c, usage, nil)
 		if err != nil {
+			ctx, cancel := geminiCachedContentPersistContext(c)
+			defer cancel()
+			if releaseErr := svc.ReleaseMutation(ctx, mutation); releaseErr != nil {
+				reqLog.Warn("gemini.cached_content.release_rejected_extension_failed", zap.Error(releaseErr))
+			}
 			reqLog.Info("gemini.cached_content.storage_charge_rejected", zap.Error(err))
 			writeGeminiCachedContentBillingError(c, err)
 			return
 		}
 		defer chargeDone()
-	}
-
-	setOpsSelectedAccount(c, account.ID, account.Platform)
-	mutation, err := svc.BeginMutation(c.Request.Context(), record)
-	if err != nil {
-		writeGeminiMutationBeginError(c, reqLog, record.AccountID, err)
-		return
 	}
 	upstream, err := svc.PatchUpstream(c.Request.Context(), account, record, ttl)
 	if err != nil {
@@ -601,6 +607,10 @@ func (h *GatewayHandler) GeminiCachedContentsDelete(c *gin.Context) {
 
 func writeGeminiMutationBeginError(c *gin.Context, reqLog *zap.Logger, accountID int64, err error) {
 	switch {
+	case errors.Is(err, service.ErrInsufficientBalance), errors.Is(err, service.ErrBillingServiceUnavailable),
+		errors.Is(err, service.ErrAPIKeyQuotaExhausted), errors.Is(err, service.ErrAPIKeyRateLimit5hExceeded),
+		errors.Is(err, service.ErrAPIKeyRateLimit1dExceeded), errors.Is(err, service.ErrAPIKeyRateLimit7dExceeded):
+		writeGeminiCachedContentBillingError(c, err)
 	case errors.Is(err, service.ErrGeminiCachedContentNotFound):
 		googleError(c, http.StatusForbidden, service.GeminiCachedContentNotFoundMessage)
 	case errors.Is(err, service.ErrGeminiCachedContentMutationConflict):
@@ -822,8 +832,7 @@ func (h *GatewayHandler) reserveGeminiCachedContentCharge(c *gin.Context, usage 
 	if err != nil {
 		return inflightNoop, err
 	}
-	apiKey := usage.APIKey
-	res, err := h.billingCacheService.ReserveFixedCharge(ctx, apiKey.User, apiKey, apiKey.Group, usage.Subscription, amount)
+	res, err := h.billingCacheService.ReserveCacheCharge(ctx, usage, amount)
 	if err != nil {
 		return inflightNoop, err
 	}

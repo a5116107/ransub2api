@@ -8827,3 +8827,9 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - Sol/Astra 复核后复现同提交错基线版本、同路径覆写误删、同名目录误拒（6 测 2 失败 2 错误）、缺清理或迁移证据仍启动（4 个反例）。修正后定向 101 测、`python -B -m unittest discover -s .github/release-tools` 188 测 54.686s OK；三文件 Ruff、README PowerShell 语法、STATE 链接及差异检查过。
 - 最终原包 `verify --simple` 均过。按发行工具 README 的两轮参数使用 .9 / 810c9bf7f .10、PG18.1 / Redis8.4。`H:/Root/DevCache/evidence/sub2api-pr19-checked-810c9bf7f-{standard,mixed}.json` SHA-256 依次 `c3749da5823b9ae6348d2bcce4ec31ef483320d4dfafcce82e35d3f56cf02c32` / `c954b7e5070bbd1fc108a255231f23892933f7696790fffe060bc91988c24edf`，后者绑定前者。标准 520→559、混批 524→563，逐项核对每轮 11/11 实际加载/健康/登录、固定和滚动共四窗各 7/7，旧校验和保留，回退阻断 `[]`，回退写入和复升幂等，升级/回退/复升/重启/退款均 47/46/46，17/17 回收，容器/网络/scratch 复查 0。另清理已确认空的 06bc04289-20261218 演练目录，无文件字节增量。
 - 仅工具、测试、文档；不替代生产副本、跨主机混版或公网管理验收。自有 production 仍 d89860475；候选未含跟踪 31bc64361 的 v2.32.2 或质量分支 d1b62aba2。PR19 正式审核和其他可写协作者均为 0，待所有者安排独立审核与合并，再以最终 SHA 重验。
+
+### 2026-12-24 · D8.35 个人缓存延期按报价占款 / PR #19
+- 个人正价持久延期复用 429 和原恢复器，无新迁移。修改意图与上界同事务取得，接管只换持有人；拒绝、确认回滚、删除或未延期原子释放，未知保留。入账时按原价收至实扣，已有待扣与结清逻辑接管。已验 4.5→2.25、重放后余额 97.75、共享鉴权对象未改；视频不重复冻结。
+- 红测先见失败回包后占款为 0、普通请求误享例外、4.6 临界误拒。Astra 复审又复现过期发送 200、失租未停上游、结算交错误报 429。现仅注册缓存修改路由允许关联持有；发送前续租钱包与 Key，控制取消保留，普通客户端断开仍脱钩。额度与占款同快照，Redis 只补独有金额。再复现旧无限额鉴权快照误放行 4.5+0.50000001>5，改取锁内四项限额，窗口重开实查 usage_5h=4.5。
+- `go -C backend test -race -vet=off -tags 'unit integration' ./internal/repository` 分组：GatewaySale/UsageFundingCache/InflightReservation_DurableMirror/GeminiCachedContentRepository 90.976s，TeamUsageFunding/其余相关 UsageFunding 118.993s，补结算断言的 TestGatewaySaleCacheBoundBeforeSendHTTP 18.631s。`-tags unit` 聚焦 service/handler/server/middleware/repository 8.181/1.646/1.299/6.699s；四包 vet 通过。Astra 技术复审 APPROVE 仅限本项；非平台审核。均为隔离双网关、共用 PG/Redis 与回环供应商。
+- 回退先停写并由兼容版排空修改、个人租约、在途预留和账单；禁止旧恢复器混跑。跨主机、供应商迟到回执及生产副本不在本地结果内。Sol 核对到单机后台本地备份和选版回退、通用安装脚本尚无同等排空保证；发行工具演练不等同这些入口。

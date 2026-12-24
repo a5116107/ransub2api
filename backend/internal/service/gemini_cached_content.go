@@ -777,6 +777,7 @@ type GeminiCachedContentMutation struct {
 	record   *GeminiCachedContent
 	baseline time.Time
 	token    string
+	limits   *UsageKeyLimits
 }
 
 func (m *GeminiCachedContentMutation) isDelete() bool {
@@ -785,28 +786,78 @@ func (m *GeminiCachedContentMutation) isDelete() bool {
 
 // BeginMutation 登记有效期修改，接管时回滚至原有效期。
 func (s *GeminiCachedContentService) BeginMutation(ctx context.Context, record *GeminiCachedContent) (*GeminiCachedContentMutation, error) {
-	return s.beginMutation(ctx, record, "")
+	return s.beginMutation(ctx, record, "", 0)
+}
+
+// Only a durable wallet debit can replace the bound in the same transaction.
+type geminiFundedMutationRepository interface {
+	BeginFundedMutation(ctx context.Context, record *GeminiCachedContent, token string, lease time.Duration, amount float64) (*UsageKeyLimits, error)
+}
+
+// BeginPatch keeps the request suffix across takeovers, not the owner's nonce.
+// Publish the funding ID only on this request, never on a shared auth snapshot.
+func (s *GeminiCachedContentService) BeginPatch(ctx context.Context, record *GeminiCachedContent, gateway *GatewayService, in *RecordUsageInput) (*GeminiCachedContentMutation, error) {
+	if in == nil || !gateway.DurableUsageBillingEnabled() || (gateway.cfg != nil && gateway.cfg.RunMode == config.RunModeSimple) {
+		return s.BeginMutation(ctx, record)
+	}
+	q := in.cacheExtension
+	if q == nil || !q.matchesRecord(record) || q.leaseID != "" ||
+		!q.matches(in, in.APIKey) || in.Result.CacheStorageTokenHours != q.maxTokenHours {
+		return nil, ErrUsageBillingRequestConflict
+	}
+	amount, err := gateway.QuoteUsageCost(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	if q.subscriptionBill || amount == 0 {
+		return s.BeginMutation(ctx, record)
+	}
+	suffix, ok := strings.CutPrefix(q.requestID, GeminiCachedContentUsageRequestIDPrefix+"patch:"+record.PublicID+":")
+	if !ok || len(suffix) != 8 || !validUsageFundingAmount(amount) {
+		return nil, ErrUsageBillingRequestConflict
+	}
+	m, err := s.beginMutation(ctx, record, "bound:"+suffix+":", amount)
+	if err != nil {
+		return nil, err
+	}
+	key := *in.APIKey
+	m.limits.applyTo(&key)
+	q.leaseID = "bound:" + strconv.FormatInt(q.keyID, 10) + ":" + q.requestID
+	key.FundingLeaseID = q.leaseID
+	in.APIKey = &key
+	return m, nil
 }
 
 // BeginDeleteMutation 登记删除，接管时只能重试删除。
 func (s *GeminiCachedContentService) BeginDeleteMutation(ctx context.Context, record *GeminiCachedContent) (*GeminiCachedContentMutation, error) {
-	return s.beginMutation(ctx, record, geminiCacheDeletePrefix)
+	return s.beginMutation(ctx, record, geminiCacheDeletePrefix, 0)
 }
 
 // 活跃租约或有效期变化均视为冲突；过期的意图先恢复再尝试一次登记。
-func (s *GeminiCachedContentService) beginMutation(ctx context.Context, record *GeminiCachedContent, prefix string) (*GeminiCachedContentMutation, error) {
+func (s *GeminiCachedContentService) beginMutation(ctx context.Context, record *GeminiCachedContent, prefix string, amount float64) (*GeminiCachedContentMutation, error) {
 	for attempt := 0; ; attempt++ {
 		token, err := NewGeminiCachedContentPublicID()
 		if err != nil {
 			return nil, err
 		}
 		token = prefix + token
-		acquired, err := s.repo.BeginMutation(ctx, record.ID, record.ExpireTime, token, geminiCachedContentMutationLease)
+		var acquired bool
+		var limits *UsageKeyLimits
+		if amount > 0 {
+			repo, ok := s.repo.(geminiFundedMutationRepository)
+			if !ok {
+				return nil, ErrBillingServiceUnavailable
+			}
+			limits, err = repo.BeginFundedMutation(ctx, record, token, geminiCachedContentMutationLease, amount)
+			acquired = limits != nil
+		} else {
+			acquired, err = s.repo.BeginMutation(ctx, record.ID, record.ExpireTime, token, geminiCachedContentMutationLease)
+		}
 		if err != nil {
 			return nil, err
 		}
 		if acquired {
-			return &GeminiCachedContentMutation{record: record, baseline: record.ExpireTime, token: token}, nil
+			return &GeminiCachedContentMutation{record: record, baseline: record.ExpireTime, token: token, limits: limits}, nil
 		}
 		if attempt > 0 {
 			return nil, ErrGeminiCachedContentMutationConflict
@@ -873,9 +924,8 @@ func (s *GeminiCachedContentService) PersistUsage(ctx context.Context, gateway *
 			return ErrUsageBillingRequestConflict
 		}
 		if q := input.cacheExtension; q != nil {
-			if !q.matches(input, input.APIKey) || w.Mutation == nil || w.Mutation.record != r || q.cacheID != r.ID ||
-				q.model != r.Model || q.upstreamModel != r.billingUpstreamModel() || q.channel != r.ChannelUsage ||
-				q.tokens != r.TotalTokenCount || !q.baseline.Equal(w.Mutation.baseline) || !q.baseline.Equal(r.ExpireTime) ||
+			if !q.matches(input, input.APIKey) || w.Mutation == nil || w.Mutation.record != r || !q.matchesRecord(r) ||
+				!q.baseline.Equal(w.Mutation.baseline) ||
 				w.ExpireTime.After(q.limit) || input.Result.CacheStorageTokenHours != w.ExtensionTokenHours() {
 				return ErrUsageBillingRequestConflict
 			}
@@ -1214,7 +1264,9 @@ func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Ac
 	if s.compat == nil || s.compat.httpUpstream == nil {
 		return nil, geminiCachedContentNotSent(errors.New("gemini upstream client not configured"))
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	base, release := detachAPIKeyUpstreamContext(ctx)
+	defer release()
+	ctx, cancel := context.WithTimeout(base, timeout)
 	defer cancel()
 	var reader io.Reader
 	if body != nil {
@@ -1252,6 +1304,9 @@ func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Ac
 	}
 	if bound := geminiCachedContentBindingFromContext(ctx); bound != nil && !bound.MatchesAccountRoute(account) {
 		return nil, geminiCachedContentNotSent(ErrGeminiCachedContentRouteMismatch)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, geminiCachedContentNotSent(err)
 	}
 	resp, err := s.compat.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	if err != nil {
