@@ -144,7 +144,17 @@ workers. Run the check again with writes stopped.
 For candidates with the custom 429 migration, the stopped-writer rehearsal
 checks a synthetic PATCH and a stale DELETE before and after cache expiry.
 Only the isolated fixture is retired, and only with its expected token.
-`gemini_cache_rollback` covers the local interlock, not upstream recovery.
+The rehearsal then checks that `personal_leases` blocks legacy, active,
+review and both zero and positive bounded reservations. With PostgreSQL
+clear, it separately exercises the wallet and quota indexes, their amount
+records and the transfer lock in the disposable Redis DB 0. Any remaining
+key or inconclusive check stops the rollback. The standard and mixed results
+must each contain the cache and funding checks (`gemini_cache_rollback`,
+`funding_rollback`); a previous pass without them is insufficient. These are
+local interlocks, not proof of supplier recovery, a live admin downgrade or
+production writer isolation. Follow the [drained rollback procedure](../../docs/api-key-multi-group.md#升级与旧版回退)
+for the actual primary, Redis databases and workers; never remove business
+records to obtain an empty check.
 For candidates with application consent enabled, add `--app-rollback` to
 `--overlap-requests`. This uses a group that has already served the fixture's
 text model. The historical bill alone supplies no proof of availability.

@@ -546,6 +546,48 @@ class ReleaseMatrixTest(unittest.TestCase):
                 self.assertIn('standard result', json.loads(Path(args.output).read_text())['error'])
                 self.assertFalse(any(Path(args.scratch).iterdir()))
 
+    def test_rehearsal_requires_each_funding_and_cache_check_from_both_histories(self):
+        self.enterContext(patch.dict(CUSTOM_FILES, {rehearsal.ROLLBACK_SQL: (ROOT / rehearsal.ROLLBACK_SQL).read_bytes()}))
+        args = self.rehearsal_bundles()
+        cache = dict(patch_blocked=True, stale_delete_blocked=True, expired_delete_blocked=True, drained=True)
+        funding = dict(legacy_blocked=True, active_blocked=True, review_blocked=True, bounded_zero_blocked=True,
+                       bounded_positive_blocked=True, wallet_index_blocked=True, wallet_amount_blocked=True,
+                       scope_index_blocked=True, scope_amount_blocked=True, transfer_blocked=True,
+                       postgres_drained=True, redis_drained=True)
+        evidence = {'gemini_cache_rollback': cache, 'funding_rollback': funding}
+
+        def exercise(run):
+            with patch.object(run, 'sql', return_value='[]'):
+                run.require_drained()
+            for stage in ('baseline', 'candidate', 'rollback', 'candidate_again'):
+                role = 'baseline' if stage in ('baseline', 'rollback') else 'candidate'
+                run.result['stages'].append(dict(stage=stage, health=True, login=True, fixture_onboarding=True,
+                                                 loaded_sha256=run.result[role + '_binary_sha256']))
+            run.result['cleanup'].append(dict(kind='network', removed=True))
+            run.result.update(passed=True, before_migrations=520, after_migrations=559, old_checksums_preserved=True,
+                              rollback_read_write=True, reupgrade_idempotent=True, **evidence)
+
+        with patch.object(rehearsal.Rehearsal, 'exercise', exercise):
+            release.local_rehearse(args, release.verify, release.sha256)
+            standard = json.loads(Path(args.output).read_text())
+            args.output = 'missing.json'
+            evidence.clear()
+            with self.assertRaisesRegex(RuntimeError, 'local rehearsal failed'):
+                release.local_rehearse(args, release.verify, release.sha256)
+            self.assertIn('candidate result', json.loads(Path(args.output).read_text())['error'])
+        args.mixed_v2255_history = 'invalid.json'
+        for section in ('gemini_cache_rollback', 'funding_rollback'):
+            cases = [{k: v for k, v in standard.items() if k != section}]
+            cases.extend({**standard, section: {**standard[section], key: 1}} for key in standard[section])
+            for index, invalid in enumerate(cases):
+                with self.subTest(section=section, index=index), patch.object(rehearsal.Rehearsal, 'version') as version:
+                    args.output = f'reject-{section}-{index}.json'
+                    Path(args.mixed_v2255_history).write_text(json.dumps(invalid))
+                    with self.assertRaisesRegex(RuntimeError, 'local rehearsal failed'):
+                        release.local_rehearse(args, release.verify, release.sha256)
+                    version.assert_not_called()
+                    self.assertIn('standard result', json.loads(Path(args.output).read_text())['error'])
+
     def test_rehearsal_preserves_replaced_scratch_binary_on_cleanup(self):
         args = self.rehearsal_bundles()
         def replace(run):

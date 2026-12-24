@@ -250,6 +250,33 @@ print(json.dumps(result))
 
 MIXED_KEY = 'synthetic-rehearsal-shared-upstream-key'
 
+# The disposable single-node Redis uses DB 0. Do not expose key names in evidence.
+REDIS_FUNDING_CHECK = """
+local cursor = '0'
+repeat
+    local page = redis.call('SCAN', cursor, 'MATCH', 'billing:*', 'COUNT', 100)
+    cursor = page[1]
+    for _, key in ipairs(page[2]) do
+        if key:match('^billing:inflight') or key:match('^billing:transfer:') then return 1 end
+    end
+until cursor == '0'
+return 0
+"""
+REDIS_FUNDING_FIXTURE = """
+local key, member, kind = KEYS[1], ARGV[1], ARGV[2]
+if ARGV[3] == 'create' then
+    if redis.call('EXISTS', key) == 1 then return 0 end
+    if kind == 'index' then return redis.call('ZADD', key, '+inf', member) end
+    if kind == 'amount' then return redis.call('HSET', key, member, '4.5') end
+    redis.call('SET', key, member)
+    return 1
+end
+if kind == 'index' then return redis.call('ZREM', key, member) end
+if kind == 'amount' then return redis.call('HDEL', key, member) end
+if redis.call('GET', key) ~= member then return 0 end
+return redis.call('DEL', key)
+"""
+
 
 def require(condition, message):
     if not condition:
@@ -750,6 +777,47 @@ class Rehearsal:
         self.require_drained()
         self.result['gemini_cache_rollback'] = dict(patch_blocked=True, stale_delete_blocked=True,
                                                     expired_delete_blocked=True, drained=True)
+
+    def redis_flag(self, *args):
+        reply = self.docker('exec', self.redis, 'redis-cli', '-n', '0', '-e', '--raw', *args).stdout
+        require(reply in ('0\n', '1\n'), 'unexpected Redis rollback check result')
+        return reply == '1\n'
+
+    def exercise_funding_rollback(self, user, key):
+        # All writers are stopped. Never erase an existing lease or infer release from age or amount.
+        self.require_drained()
+        proof = {}
+        fixture = 'r3-' + self.run_id
+        for stage, state, amount in (('legacy', 'legacy', 'NULL'), ('active', 'active', 'NULL'),
+                                     ('review', 'review', 'NULL'), ('bounded_zero', 'bounded', '0'),
+                                     ('bounded_positive', 'bounded', '4.5')):
+            inserted = self.sql(f"""INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount)
+                VALUES('{fixture}',{user},'{state}',{amount}) RETURNING true""")
+            require(inserted == 't', 'missing personal lease fixture: ' + stage)
+            require(self.rollback_blockers() == ['personal_leases'], stage + ' personal lease did not block rollback')
+            removed = self.sql(f"""DELETE FROM personal_transfer_leases WHERE id='{fixture}' AND user_id={user}
+                AND funding_state='{state}' AND reserved_amount IS NOT DISTINCT FROM {amount} RETURNING true""")
+            require(removed == 't', 'failed to retire personal lease fixture: ' + stage)
+            self.require_drained()
+            proof[stage + '_blocked'] = True
+
+        # Exercise orphaned indexes and amounts independently, even when PostgreSQL reports [].
+        check = ('EVAL_RO', REDIS_FUNDING_CHECK, '0')
+        require(not self.redis_flag(*check), 'Redis still has in-flight funding before rollback')
+        wallet, scope = f'{{{user}}}', f'{{apikey:{key}}}'
+        for stage, name, kind in (
+            ('wallet_index', 'inflight:' + wallet, 'index'), ('wallet_amount', 'inflight_amt:' + wallet, 'amount'),
+            ('scope_index', 'inflight_scope:' + scope, 'index'),
+            ('scope_amount', 'inflight_scope_amt:' + scope, 'amount'), ('transfer', 'transfer:' + wallet, 'lock'),
+        ):
+            operation = ('EVAL', REDIS_FUNDING_FIXTURE, '1', 'billing:' + name, fixture, kind)
+            require(self.redis_flag(*operation, 'create'), 'occupied Redis fixture: ' + stage)
+            require(self.redis_flag(*check), 'Redis did not block rollback: ' + stage)
+            require(self.redis_flag(*operation, 'retire'), 'lost Redis fixture: ' + stage)
+            require(not self.redis_flag(*check), 'Redis still blocks rollback: ' + stage)
+            proof[stage + '_blocked'] = True
+        self.require_drained()
+        self.result['funding_rollback'] = dict(proof, postgres_drained=True, redis_drained=True)
 
     def video_snapshot(self):
         # Read only the two synthetic records. Preserve exact PostgreSQL decimal and timestamp values.
@@ -1526,8 +1594,12 @@ class Rehearsal:
         video = '423_video_precharges.sql' in after and '423_video_precharges.sql' not in before
         if video:
             terminal_records = self.exercise_video_rollback(user_id, key_id, account, group_id)
-        if '429_ransub_personal_transfer_bounds.sql' in after:
+        funding = '429_ransub_personal_transfer_bounds.sql' in after
+        if self.bundle_sql and requires_funding_proof(self.bundle_sql):
+            require(funding, 'candidate did not apply personal transfer bounds before rollback')
+        if funding:
             self.exercise_cache_rollback(user_id, key_id, account, group_id)
+            self.exercise_funding_rollback(user_id, key_id)
         elif not video and (legacy_funding or app_rollback):
             self.require_drained()
         token = self.start_app(self.baseline, 'rollback')
@@ -1796,11 +1868,28 @@ class Rehearsal:
         return result
 
 
-def check_bundle_run(result, sql_digest, label):
+def requires_funding_proof(sql):
+    # The verified candidate, not the supplied standard result, determines the required evidence.
+    return 'personal_leases' in sql or 'gemini_cache_mutations' in sql
+
+
+def check_bundle_run(result, sql, label):
+    sql_digest = hashlib.sha256(sql.encode()).hexdigest()
     required = ('passed', 'old_checksums_preserved', 'rollback_read_write', 'reupgrade_idempotent')
     require(isinstance(result, dict) and all(result.get(field) is True for field in required)
             and result.get('production_changed') is False and result.get('rollback_sql_sha256') == sql_digest
             and result.get('rollback_blockers') == [], f'{label} is missing completed upgrade or rollback checks')
+    if requires_funding_proof(sql):
+        for section, fields in (
+            ('gemini_cache_rollback', ('patch_blocked', 'stale_delete_blocked', 'expired_delete_blocked', 'drained')),
+            ('funding_rollback', ('legacy_blocked', 'active_blocked', 'review_blocked', 'bounded_zero_blocked',
+                                  'bounded_positive_blocked', 'wallet_index_blocked', 'wallet_amount_blocked',
+                                  'scope_index_blocked', 'scope_amount_blocked', 'transfer_blocked',
+                                  'postgres_drained', 'redis_drained')),
+        ):
+            proof = result.get(section)
+            require(isinstance(proof, dict) and all(proof.get(field) is True for field in fields),
+                    f'{label} is missing {section} checks')
     before, after = result.get('before_migrations'), result.get('after_migrations')
     require(type(before) is int and type(after) is int and 0 < before <= after,
             f'{label} is missing migration counts')
@@ -1877,11 +1966,10 @@ def local_rehearse(args, verify, sha256):
                 require(run.result['candidate_binary_sha256'] == candidate_hash and
                         run.result['baseline_binary_sha256'] == baseline_hash, 'extracted binary mismatch')
                 run.result['baseline_archive_sha256'] = baseline_digest
-                sql_digest = hashlib.sha256(run.bundle_sql.encode()).hexdigest()
                 if mixed:
                     raw = Path(mixed).read_bytes()
                     previous = json.loads(raw)
-                    check_bundle_run(previous, sql_digest, 'standard result')
+                    check_bundle_run(previous, run.bundle_sql, 'standard result')
                     cleanup = previous.get('cleanup')
                     require(isinstance(cleanup, list) and cleanup and not previous.get('cleanup_error')
                             and all(isinstance(item, dict) and item.get('removed') is True for item in cleanup),
@@ -1901,7 +1989,7 @@ def local_rehearse(args, verify, sha256):
                             f'{name} binary version mismatch')
             run.exercise()
             if bundle:
-                check_bundle_run(run.result, sql_digest, 'candidate result')
+                check_bundle_run(run.result, run.bundle_sql, 'candidate result')
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, tarfile.TarError, KeyError) as error:
             run.result.update(passed=False, error=str(error))
         finally:

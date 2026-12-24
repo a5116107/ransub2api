@@ -667,6 +667,51 @@ class ReleaseRehearsalTest(unittest.TestCase):
                     run.exercise_cache_rollback(1, 2, 3, 4)
                 self.assertNotIn('gemini_cache_rollback', run.result)
 
+    def test_personal_rollback_rejects_each_missed_blocker_and_lost_lease(self):
+        for failure in ('missing', 'unexpected', 'insert', 'retire'):
+            for index in range(5):
+                run = rehearsal.Rehearsal(self.args)
+                checks = [[], *([['personal_leases'], []] * 5)]
+                writes = ['t'] * 10
+                if failure in ('insert', 'retire'):
+                    writes[2 * index + (failure == 'retire')] = ''
+                else:
+                    checks[2 * index + 1] = [] if failure == 'missing' else ['personal_leases', 'team_leases']
+                with self.subTest(failure=failure, index=index), patch.object(run, 'sql', side_effect=writes), \
+                        patch.object(run, 'rollback_blockers', side_effect=checks):
+                    with self.assertRaisesRegex(RuntimeError, 'personal'):
+                        run.exercise_funding_rollback(1, 2)
+                    self.assertNotIn('funding_rollback', run.result)
+
+    def test_redis_rollback_requires_isolated_blockers_and_both_stores_drained(self):
+        # Start empty; create, detect, retire and prove absence for each independent Redis key.
+        flags = [False, *([True, True, True, False] * 5)]
+        for index in range(len(flags) + 1):
+            run = rehearsal.Rehearsal(self.args)
+            results = flags.copy()
+            checks = [[], *([['personal_leases'], []] * 5), []]
+            if index < len(flags):
+                results[index] = not results[index]
+            else:
+                checks[-1] = ['personal_leases']
+            with self.subTest(index=index), patch.object(run, 'sql', return_value='t'), \
+                    patch.object(run, 'rollback_blockers', side_effect=checks), \
+                    patch.object(run, 'redis_flag', side_effect=results):
+                with self.assertRaisesRegex(RuntimeError, 'Redis|rollback'):
+                    run.exercise_funding_rollback(1, 2)
+                self.assertNotIn('funding_rollback', run.result)
+
+    def test_redis_rollback_requires_a_single_successful_numeric_reply(self):
+        run = rehearsal.Rehearsal(self.args)
+        run.redis = 'isolated'
+        for raw in ('', '0\n0\n', '0 error\n', '2\n', 'ERR execution failed\n', ' 0\n'):
+            with self.subTest(raw=raw), patch.object(run, 'docker', return_value=Mock(stdout=raw)):
+                with self.assertRaisesRegex(RuntimeError, 'Redis'):
+                    run.redis_flag('EVAL_RO', 'return 0', '0')
+        with patch.object(run, 'docker', side_effect=RuntimeError('Docker operation failed')):
+            with self.assertRaisesRegex(RuntimeError, 'Docker operation failed'):
+                run.redis_flag('EVAL_RO', 'return 0', '0')
+
     def test_video_history_needs_all_three_blockers_and_a_drained_finish(self):
         blocked = ['video_precharges']
         for missing in range(5):

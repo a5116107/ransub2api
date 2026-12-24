@@ -8833,3 +8833,7 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 红测先见失败回包后占款为 0、普通请求误享例外、4.6 临界误拒。Astra 复审又复现过期发送 200、失租未停上游、结算交错误报 429。现仅注册缓存修改路由允许关联持有；发送前续租钱包与 Key，控制取消保留，普通客户端断开仍脱钩。额度与占款同快照，Redis 只补独有金额。再复现旧无限额鉴权快照误放行 4.5+0.50000001>5，改取锁内四项限额，窗口重开实查 usage_5h=4.5。
 - `go -C backend test -race -vet=off -tags 'unit integration' ./internal/repository` 分组：GatewaySale/UsageFundingCache/InflightReservation_DurableMirror/GeminiCachedContentRepository 90.976s，TeamUsageFunding/其余相关 UsageFunding 118.993s，补结算断言的 TestGatewaySaleCacheBoundBeforeSendHTTP 18.631s。`-tags unit` 聚焦 service/handler/server/middleware/repository 8.181/1.646/1.299/6.699s；四包 vet 通过。Astra 技术复审 APPROVE 仅限本项；非平台审核。均为隔离双网关、共用 PG/Redis 与回环供应商。
 - 回退先停写并由兼容版排空修改、个人租约、在途预留和账单；禁止旧恢复器混跑。跨主机、供应商迟到回执及生产副本不在本地结果内。Sol 核对到单机后台本地备份和选版回退、通用安装脚本尚无同等排空保证；发行工具演练不等同这些入口。
+
+### 2026-12-24 · R3 资金回退检查 / PR #19
+- D8.35 后，个人余额延期可能同时持有缓存修改意图、个人资金租约与 Redis 预留。隔离停写后逐项验 3 种修改、5 种租约及 5 种 Redis 残留。只认本轮持有记录，只读检查主库必须 `[]`，Redis 必须无在途和转入锁。旧版启动后依原流程读写并复升。验收要求根据经源码比对的包内 SQL 决定，标准输入与每次实跑均逐项检查布尔值；未补证据的旧结果只作历史记录。
+- 红测复现缺证据仍通过 `RuntimeError not raised`；补齐后定向 4 测 1.155s、发行工具 192 测 47.687s、三文件 Ruff 和差异检查通过。隔离 Redis 8.4 放入 2048 个无关键后，5/5 独立拦截、10/10 他人占用与回收被拒、恢复无残留；容器已回收。Astra 对本工具增量 APPROVE；Sol 核对单机后台、systemd 和 Docker 外部停写仍需独立验收。无生产写入、无供应商请求。候选重建双史结果分开核验，回滚工具可还原提交前版本，不得当成业务排空证明。
