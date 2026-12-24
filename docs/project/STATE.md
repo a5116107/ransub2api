@@ -77,7 +77,7 @@ U19超时/169项race过；双审；Make聚焦过。
 | R2.cleanup | done | 12/19远端12.22GiB；副本容量待运维补足 |
 | R3 | in_progress | .9原窗尝试/滚动质量缺；运维验副本回退、公网管理、两窗7/7及来源7桶 |
 | R3 同包演练/资金回退 | done | 786643228 双史13项拦截、回退复升过 |
-| PR19 | partial | Make以Go模板精确过滤；Windows 162包编译过；PR快照待同步新头/复审 |
+| PR19 | partial | Go模板精确过滤获Sol复审；Windows 162包编译过；PR快照待同步 |
 
 - 唯一 integration/upstream-stable 树，禁推上游；[使用说明](../smart-ops-sidebar.md)。
 ## 外部等待与清理
