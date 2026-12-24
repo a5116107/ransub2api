@@ -3,23 +3,62 @@
     <div class="flex flex-wrap items-end gap-3">
       <div v-if="!product" class="min-w-0 flex-1 basis-64">
         <label :for="productInputID" class="mb-1 block text-sm">{{ t(p + '.product') }}</label>
-        <Select :id="productInputID" v-model="productID" :options="productOptions" :aria-label="t(p + '.product')" :placeholder="t(p + '.noProduct')" searchable remote clearable :loading="productsReading" @open="loadProducts('')" @search="loadProducts" />
+        <Select :id="productInputID" v-model="productID" :disabled="planSaving" :options="productOptions" :aria-label="t(p + '.product')" :placeholder="t(p + '.noProduct')" searchable remote clearable :loading="productsReading" @open="loadProducts('')" @search="loadProducts" />
         <p v-if="productsError" role="alert" class="mt-1 text-sm text-red-700 dark:text-red-300">{{ t(p + '.productsFailed') }}</p>
       </div>
       <label class="min-w-0 text-sm">{{ t(p + '.mode') }}
-        <select v-model="mode" class="input mt-1 block w-full">
+        <select v-model="mode" :disabled="planSaving" class="input mt-1 block w-full">
           <option value="stream">{{ t(p + '.stream') }}</option>
           <option value="non_stream">{{ t(p + '.nonStream') }}</option>
         </select>
       </label>
-      <button type="button" class="btn btn-secondary" :disabled="reading" data-testid="source-monitoring-read" @click="read">{{ t(p + '.read') }}</button>
+      <button type="button" class="btn btn-secondary" :disabled="reading || planSaving" data-testid="source-monitoring-read" @click="read">{{ t(p + '.read') }}</button>
     </div>
-    <p class="text-xs leading-5 text-gray-500">{{ t(p + '.scope') }}</p>
+    <p v-if="!snapshot" class="text-xs leading-5 text-gray-500">{{ t(p + '.scope') }}</p>
     <p v-if="reading" role="status">{{ t('common.loading') }}</p>
     <p v-else-if="error" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(p + '.' + error) }}</p>
     <template v-else-if="snapshot">
       <p class="break-words text-sm font-medium text-amber-800 dark:text-amber-300" data-testid="source-monitoring-conclusion">{{ t(p + (reason ? '.reasons.' + reason : '.states.' + state)) }}</p>
       <p class="text-xs text-gray-500">{{ t(p + '.readAt') }} {{ formatDateTimeToMinute(snapshot.observed_at, locale) }}</p>
+      <section v-if="state === 'matching'" class="min-w-0 space-y-3 rounded-lg border border-gray-200 bg-white p-2 sm:p-3 dark:border-dark-600 dark:bg-dark-900" data-testid="source-model-performance">
+        <div class="flex flex-wrap items-baseline justify-between gap-1">
+          <h4 class="break-all text-sm font-semibold">{{ t(p + '.performanceTitle') }} · {{ entry.model }}</h4>
+          <span v-if="history?.status === 'ready'" class="text-xs text-gray-500">{{ t(p + '.performanceWindow', { from: formatDateTimeToMinute(history.window_from, locale), until: formatDateTimeToMinute(history.window_until, locale) }) }}</span>
+        </div>
+        <template v-if="history?.status === 'ready'">
+          <div v-for="row in trends" :key="row.kind" class="min-w-0 space-y-1" :data-testid="`performance-${row.kind}`">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <strong>{{ t(p + '.performanceKinds.' + row.kind) }}</strong>
+              <button v-if="canSchedule" type="button" class="btn btn-secondary text-xs" :aria-expanded="plannedKind === row.kind" :disabled="planSaving" :data-testid="`plan-${row.kind}`"
+                :aria-label="t(p + '.planFor', { kind: t(p + '.performanceKinds.' + row.kind) })" @click="togglePlan(row.kind)">
+                {{ t(p + (plannedKind === row.kind ? '.planClose' : '.planOpen')) }}
+              </button>
+            </div>
+            <details v-if="row.latest" class="min-w-0 text-xs">
+              <summary class="cursor-pointer rounded py-1 focus-visible:outline-primary-500">
+                {{ t(p + '.performanceCount', { count: row.points.length }) }} · {{ row.latest.label }}
+                <span aria-hidden="true" class="mt-1 flex h-4 gap-px overflow-hidden rounded-sm">
+                  <span v-for="(point, index) in row.points" :key="index" class="min-w-0 flex-1" :class="performanceClass(point.state)" :title="point.label" />
+                </span>
+              </summary>
+              <ol class="mt-1 max-h-40 space-y-1 overflow-y-auto" tabindex="0" :aria-label="t(p + '.performanceKinds.' + row.kind)">
+                <li v-for="(point, index) in row.points" :key="index"><span class="mr-2 inline-block h-2 w-2 rounded-full" :class="performanceClass(point.state)" />{{ point.label }}</li>
+              </ol>
+            </details>
+            <p v-else class="rounded bg-gray-100 px-2 py-1 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300">{{ t(p + '.performanceEmpty') }}</p>
+            <ScheduledTestsPanel v-if="canSchedule && plannedKind === row.kind && planConfig" :key="row.kind" show embedded targeted
+              :account-id="item.account_id" :account-platform="item.platform" account-type="apikey" :default-model="entry.model" :model-options="[]"
+              :pelican-config="planConfig" :disabled="scopeBusy || !!writingProductId" @close="plannedKind = null" @created="planCreated" @saving="planSaving = $event" />
+          </div>
+          <p v-if="savedPlan" role="status" class="break-words text-sm text-green-800 dark:text-green-200">{{ savedPlan }}</p>
+          <div v-if="history.points.length" class="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+            <span v-for="status in performanceStates" :key="status"><span class="mr-1 inline-block h-2 w-2 rounded-full" :class="performanceClass(status)" />{{ t(p + '.performanceStates.' + status) }}</span>
+          </div>
+          <p v-if="history.unscoped" class="text-xs text-amber-800 dark:text-amber-300">{{ t(p + '.performanceUnscoped', { count: history.unscoped }) }}</p>
+          <p class="text-xs text-gray-600 dark:text-gray-300">{{ t(p + '.performanceBoundary') }}</p>
+        </template>
+        <p v-else role="status" class="text-sm text-gray-600 dark:text-gray-300">{{ t(p + '.performanceStatuses.' + (history?.status ?? 'not_linked')) }}</p>
+      </section>
       <template v-if="snapshot.result.product_procurement">
         <p class="break-words text-sm font-medium" data-testid="source-product-name">{{ selectedProduct?.name }} · {{ t(p + (snapshot.result.product_procurement.candidate?.in_product ? '.associated' : '.notAssociated')) }}</p>
         <ProcurementEvaluatedGates :item="snapshot.result" :observed-now="observedNow" />
@@ -46,12 +85,14 @@
         <p class="text-sm text-gray-600 dark:text-gray-300" data-testid="source-traffic-state">{{ t(p + '.trafficStates.' + (traffic?.status ?? 'not_linked')) }}</p>
         <template v-if="trafficStats">
           <dl class="grid min-w-0 grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+            <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.attempts.cacheHitRate') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-cache-hit">{{ observationPercent(trafficStats.raw_cache.attempt_hit_rate) }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t(p + '.trafficSpeed') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-speed">{{ trafficStats.output.rate.samples && trafficStats.output.rate.tokens_per_second != null ? `${trafficStats.output.rate.tokens_per_second.toLocaleString(locale, { maximumFractionDigits: 1 })} Token/s` : '—' }}</dd></div>
             <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.tokenRate') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-cache-rate">{{ observationPercent(trafficStats.raw_cache.token_read_rate) }}</dd></div>
             <div><dt class="text-xs text-gray-500">{{ t(p + '.trafficFirstText') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-first-text">{{ trafficMS(trafficStats.waits.first_text.mean_ms) }}</dd></div>
             <div><dt class="text-xs text-gray-500">{{ t(p + '.trafficSuccess') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-success">{{ observationPercent(trafficStats.confirmed_success_rate) }}</dd></div>
           </dl>
           <p class="break-words text-xs text-gray-500">{{ t(p + '.trafficCounts', { requests: trafficStats.logical_requests, attempts: trafficStats.attempts, succeeded: trafficStats.succeeded, failed: trafficStats.failed, interrupted: trafficStats.interrupted, unknown: trafficStats.unknown }) }}</p>
-          <p class="break-words text-xs text-gray-500">{{ t(p + '.trafficCoverage', { cache: observationPercent(trafficStats.raw_cache.coverage), text: observationPercent(trafficStats.waits.first_text.coverage), outcome: observationPercent(trafficStats.outcome_coverage) }) }}</p>
+          <p class="break-words text-xs text-gray-500">{{ t(p + '.trafficCoverage', { cache: observationPercent(trafficStats.raw_cache.coverage), text: observationPercent(trafficStats.waits.first_text.coverage), speed: observationPercent(trafficStats.output.rate.coverage), outcome: observationPercent(trafficStats.outcome_coverage) }) }}</p>
           <p class="text-xs text-gray-500">{{ t(p + '.trafficRateBoundary') }}</p>
           <details class="min-w-0" data-testid="source-traffic-details">
             <summary class="cursor-pointer text-sm">{{ t('upstreamOps.sources.details') }}</summary>
@@ -101,14 +142,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useObservationClock } from '@/composables/useObservationClock'
 import { useProcurementConsentGroup } from '@/composables/useProcurementConsentGroup'
 import { readProcurementSourceMonitoring, sourceMonitoringCommand, type ProcurementSourceMapping, type ProcurementSourceMonitoring } from '@/api/admin/procurementSources'
-import type { AdminGroup, UpstreamBillingApplicabilityEntry } from '@/types'
+import type { AdminGroup, PelicanTestConfig, ScheduledTestPlan, UpstreamBillingApplicabilityEntry } from '@/types'
 import { formatDateTimeToMinute } from '@/utils/format'
-import { toolCallFreshnessState, toolCallRouteReason, toolCallVerdict } from '@/utils/intelligenceTest'
+import { modelTracePlanDefaults, questionPrompt, toolCallFreshnessState, toolCallRouteReason, toolCallVerdict } from '@/utils/intelligenceTest'
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
+import type { ProcurementPerformanceObservation } from '@/api/admin/procurementCatalog'
 import ProcurementScopeObservations from './ProcurementScopeObservations.vue'
 import ToolCallProbeCard from '../account/ToolCallProbeCard.vue'
 import ModelTraceScheduledResult from '../account/ModelTraceScheduledResult.vue'
@@ -124,10 +167,12 @@ import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
 import { readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementPreview, type ProcurementManagementState } from '@/api/admin/procurementCatalog'
 import { validProcurementManagementState, validProcurementManagementPreview, matchesProcurementReviewSave } from '@/utils/procurementProductImpact'
 
+const ScheduledTestsPanel = defineAsyncComponent(() => import('../account/ScheduledTestsPanel.vue'))
 const props = defineProps<{
   item: ProcurementSourceMapping
   entry: UpstreamBillingApplicabilityEntry
   product?: Pick<AdminGroup, 'id' | 'name' | 'platform'>
+  readOnOpen?: boolean
   scopeLocked?: boolean
   writingProductId?: number | null
 }>()
@@ -258,10 +303,63 @@ const tool = computed(() => snapshot.value?.result.tool_call_observation)
 const cache = computed(() => snapshot.value?.result.cache_probe_observation)
 const traffic = computed(() => snapshot.value?.result.traffic_observation)
 const trafficStats = computed(() => traffic.value?.status === 'observed' ? traffic.value.stats : undefined)
+type Point = ProcurementPerformanceObservation['points'][number]
+const history = computed(() => snapshot.value?.result.performance_observation)
+const performanceStates = ['pass', 'mismatch', 'error', 'unknown'] as const
+const trends = computed(() => (['candy', 'pelican', 'modeltrace'] as const).map(kind => {
+  const points = history.value?.points.filter(point => point.kind === kind).map(point => ({ ...point, label: pointLabel(point) })) ?? []
+  return { kind, points, latest: points.at(-1) }
+}))
+function pointLabel(point: Point) {
+  const key = point.state === 'pass' || point.state === 'mismatch' ? `performanceResults.${point.kind}.${point.state}` : `performanceStates.${point.state}`
+  return `${t(`${p}.${key}`)} · ${formatDateTimeToMinute(point.started_at, locale.value)}`
+}
+function performanceClass(state: Point['state']) {
+  return { pass: 'bg-emerald-500', mismatch: 'bg-red-500', error: 'bg-amber-500', unknown: 'bg-gray-400 dark:bg-gray-500' }[state]
+}
+const toolVisible = useSmartToolVisibility()
+const canSchedule = computed(() => state.value === 'matching' && history.value?.status === 'ready' && toolVisible('/admin/accounts') &&
+  ['openai', 'anthropic', 'gemini'].includes(props.item.platform) && (props.entry.capability ?? 'text') === 'text' && new TextEncoder().encode(props.entry.model).length <= 100)
+const plannedKind = ref<Point['kind'] | null>(null)
+const savedPlan = ref(''), planSaving = ref(false)
+function togglePlan(kind: Point['kind']) {
+  tick()
+  savedPlan.value = ''
+  plannedKind.value = canSchedule.value && plannedKind.value !== kind ? kind : null
+}
+watch(canSchedule, allowed => {
+  if (!allowed) { plannedKind.value = null; planSaving.value = false }
+}, { flush: 'sync' })
+const planConfig = computed<PelicanTestConfig | null>(() => {
+  const kind = plannedKind.value
+  if (!kind) return null
+  const { reasoning_effort, speed } = props.entry
+  const config: PelicanTestConfig = kind === 'modeltrace' ? modelTracePlanDefaults() : {
+    question_kind: kind, prompt: questionPrompt(kind), reasoning_effort: 'medium', parallel_count: 1, test_channel: 'account'
+  }
+  if (['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(reasoning_effort)) config.reasoning_effort = reasoning_effort
+  if (speed && props.item.platform === 'anthropic') config.messages_speed = speed
+  return config
+})
+function planCreated(plan: ScheduledTestPlan) {
+  planSaving.value = false
+  savedPlan.value = t(p + (plan.enabled ? '.planSavedEnabled' : '.planSavedPaused'), { id: plan.id, model: plan.model_id })
+  plannedKind.value = null
+}
 function trafficMS(n: number | null | undefined) { return n != null && Number.isFinite(n) && n >= 0 ? `${n.toLocaleString(locale.value, { maximumFractionDigits: 1 })} ms` : '—' }
 const canRefresh = computed(() => !reading.value && (error.value === 'changed' || state.value === 'mapping_changed' || state.value === 'expired' || reason.value === 'model_scope_not_declared' || reason.value === 'mapping_unavailable'))
 let controller: AbortController | undefined
-function clear() { controller?.abort(); controller = undefined; snapshot.value = null; clearClock(); clearScope(); reading.value = false; error.value = '' }
+function clear() {
+  plannedKind.value = null
+  savedPlan.value = ''
+  controller?.abort()
+  controller = undefined
+  snapshot.value = null
+  clearClock()
+  clearScope()
+  reading.value = false
+  error.value = ''
+}
 watch([identity, () => props.item, () => props.entry], clear, { flush: 'sync' })
 async function read() {
   clear()
@@ -284,5 +382,6 @@ async function read() {
     if (controller === request) { reading.value = false; controller = undefined }
   }
 }
+onMounted(() => { if (props.readOnOpen) void read() })
 onBeforeUnmount(() => { clear(); productsController?.abort(); productsController = undefined })
 </script>

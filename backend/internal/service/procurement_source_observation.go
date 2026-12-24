@@ -10,6 +10,114 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 )
 
+// Each point describes one retained account test, never a supplier identity,
+// a whole-group verdict, a scheduling grant or a customer request.
+type ProcurementPerformanceObservation struct {
+	Version     int                           `json:"version"`
+	Status      string                        `json:"status"`
+	WindowFrom  time.Time                     `json:"window_from"`
+	WindowUntil time.Time                     `json:"window_until"`
+	Unscoped    int                           `json:"unscoped"`
+	Points      []ProcurementPerformancePoint `json:"points"`
+}
+
+type ProcurementPerformancePoint struct {
+	Kind      string    `json:"kind"`
+	StartedAt time.Time `json:"started_at"`
+	State     string    `json:"state"`
+}
+
+// Plain Pelican rounds already capture the final request in memory. Persist
+// its binding privately, never as quality or scheduling evidence. A public
+// result round trip cannot recreate identityRoute.
+func (r *ScheduledTestResult) PerformanceRoute() *QualityRouteEvidence {
+	probe := qualityMeasurementProbe(r)
+	if probe == nil || probe.Scope == nil || probe.identityRoute == nil || r.PelicanConfig.Quality != nil {
+		return nil
+	}
+	cfg := r.PelicanConfig
+	if (cfg.QuestionKind != "" && cfg.QuestionKind != "pelican" && cfg.QuestionKind != "candy") ||
+		cfg.TestChannel == "bps" || cfg.ModelID == "" || cfg.ActualPrompt != intelligenceTestPrompt(cfg) {
+		return nil
+	}
+	route := *probe.identityRoute
+	if route.Version != QualityRouteEvidenceVersion || route.ConnectionID != "" || route.ConnectionRevision != 0 || probe.Scope.ConnectionScope != "" {
+		return nil
+	}
+	route.ObservedAt, route.MeasurementHash = probe.FinishedAt, r.performanceHash()
+	return &route
+}
+
+func (r *ScheduledTestResult) performanceHash() string {
+	cfg := r.PelicanConfig
+	return qualityMeasurementHash([]any{"pelican-history-v1", cfg.ModelID, cfg.QuestionKind, cfg.Prompt, cfg.AvailabilityResult,
+		r.Status, r.ErrorMessage, qualityMeasurementSQLTime(r.StartedAt).UTC(), qualityMeasurementSQLTime(r.FinishedAt).UTC()})
+}
+
+// Evaluate a retained result, not today's editable rule. The repository has
+// already matched the private account route, mapped model and request scope.
+func (r *ScheduledTestResult) ProcurementPerformanceState(route *QualityRouteEvidence, hasOutput bool) string {
+	cfg := r.PelicanConfig
+	if route == nil || cfg == nil || r.Status == "skipped" || r.BudgetDeferral != nil || r.QualityJudgment != nil && r.QualityJudgment.BudgetDeferral != nil {
+		return "unknown"
+	}
+	if isModelTracePlan(cfg) {
+		run := cfg.ModelTraceResult
+		if run == nil || run.RuleVersion == nil || r.ErrorMessage != "" || !route.MatchesResult(r) {
+			return "unknown"
+		}
+		validity := AssessModelTraceProbeValidity(r, *run.RuleVersion, true, r.FinishedAt, &QualityMeasurementRouteValidity{Status: "matching", Reason: "route_matches"})
+		switch validity.State {
+		case "consistent":
+			return "pass"
+		case "different":
+			return "mismatch"
+		}
+		return "unknown"
+	}
+	probe := qualityMeasurementProbe(r)
+	if probe == nil || probe.Scope == nil || !route.ObservedAt.Equal(probe.FinishedAt) {
+		return "unknown"
+	}
+	if cfg.Quality != nil {
+		m := cfg.QualityMeasurement
+		if m == nil || m.RequestedModel != cfg.ModelID || m.QuestionKind != cfg.QuestionKind || !isBuiltinCandyPlan(cfg) || !route.MatchesResult(r) {
+			return "unknown"
+		}
+		if probe.Status == "fail" && r.Status == "failed" {
+			return "error"
+		}
+		if probe.Status != "pass" || !hasOutput || !qualityMeasuredAnswer(m) {
+			return "unknown"
+		}
+		switch qualityOutcome([]*ScheduledTestResult{r}) {
+		case "passed":
+			if m.Dimensions["answer_correctness"].Status == "pass" && r.ErrorMessage == "" {
+				return "pass"
+			}
+		case "failed":
+			if m.Dimensions["answer_correctness"].Status == "fail" && r.ErrorMessage == "answer_mismatch" {
+				return "mismatch"
+			}
+		}
+		return "unknown"
+	}
+	if route.MeasurementHash == "" || route.MeasurementHash != r.performanceHash() || r.QualityJudgment != nil {
+		return "unknown"
+	}
+	if r.Status == "failed" {
+		if hasOutput && probe.Status == "pass" && ((isBuiltinCandyPlan(cfg) && r.ErrorMessage == pelicanErrCandyMismatch) ||
+			(!isBuiltinCandyPlan(cfg) && r.ErrorMessage == pelicanErrFormatMismatch)) {
+			return "mismatch"
+		}
+		return "error"
+	}
+	if r.Status == "success" && r.ErrorMessage == "" && hasOutput && probe.Status == "pass" {
+		return "pass"
+	}
+	return "unknown"
+}
+
 // Retained gateway attempts, not current availability, supplier grouping,
 // identity or cache-domain certification. No private route identity is public.
 type ProcurementSourceTrafficObservation struct {

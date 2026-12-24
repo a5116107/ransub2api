@@ -3,7 +3,7 @@ import { apiClient } from '../client'
 import { exactAccountIDs } from '@/utils/accountSelection'
 import { supplyImpactLimit } from './supplyOverview'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
-import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation } from './procurementCatalog'
+import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation, ProcurementPerformanceObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
 import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate, validMessagesEvidenceScope, validGeminiEvidenceScope, validProcurementQualification } from '@/utils/procurementScopeEvidence'
 import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
@@ -123,9 +123,10 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
       !result.quality_evidence || !validQualityEvidence(result.quality_evidence, read.observed_at) || !result.availability_evidence || !validAvailabilityEvidence(result.availability_evidence, read.observed_at)) throw new Error('Invalid source monitoring evidence')
     if (result.tool_call_observation !== undefined && !validSourceToolObservation(result.tool_call_observation, read.observed_at, expected.scope)) throw new Error('Invalid source tool observation')
     if (result.traffic_observation !== undefined && !validSourceTraffic(result.traffic_observation, read.observed_at, item, expected.scope)) throw new Error('Invalid source traffic observation')
+    if (result.performance_observation !== undefined && !validSourcePerformance(result.performance_observation, read.observed_at, item, expected.scope)) throw new Error('Invalid source model performance observation')
     if (result.cache_probe_observation !== undefined && !validSourceCacheObservation(result.cache_probe_observation, read.observed_at, item.account_id, entry.model, expected.scope)) throw new Error('Invalid source cache observation')
     if (result.modeltrace_observation !== undefined && !validSourceModelTraceObservation(result.modeltrace_observation, read.observed_at, entry.model, expected.scope)) throw new Error('Invalid source fingerprint observation')
-  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined || result.cache_probe_observation !== undefined || result.modeltrace_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
+  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined || result.performance_observation !== undefined || result.cache_probe_observation !== undefined || result.modeltrace_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
   const product = result.product_procurement
   if (productID === undefined ? product !== undefined : !product || product.version !== 3 || product.group_id !== productID || product.price_basis !== 'group_default' || product.sale_user_id !== undefined ||
     !integer(product.policy_revision, 0) || !Number.isFinite(product.default_d) || product.default_d < 0 || !Number.isFinite(product.threshold) || product.threshold < 0 ||
@@ -195,6 +196,25 @@ function validSourceCacheObservation(value: unknown, observedAt: string, account
     }
     return true
   } catch { return false }
+}
+
+function validSourcePerformance(value: ProcurementPerformanceObservation, at: string, item: ProcurementSourceMapping, scope: ProcurementRequestScope['scope']): boolean {
+  if (!record(value) || value.version !== 1 || !['ready', 'scope_not_covered', 'query_failed'].includes(value.status) ||
+    Object.keys(value).some(key => !['version', 'status', 'window_from', 'window_until', 'unscoped', 'points'].includes(key)) ||
+    !instant(value.window_from) || !instant(value.window_until) || Date.parse(value.window_from) > Date.parse(value.window_until) || Date.parse(value.window_until) > Date.parse(at) ||
+    !integer(value.unscoped, 0) || !Array.isArray(value.points) || value.status !== 'ready' && (value.points.length !== 0 || value.unscoped !== 0)) return false
+  if (Date.parse(value.window_until) - Date.parse(value.window_from) > 86400000 || value.points.length > 300 ||
+    value.status === 'ready' && (scope.capability !== 'text' || !instant(item.updated_at) || Date.parse(value.window_from) < Date.parse(item.updated_at))) return false
+  const counts = { candy: 0, pelican: 0, modeltrace: 0 }
+  let previous = 0
+  return value.points.every(point => {
+    if (!record(point) || Object.keys(point).some(key => !['kind', 'started_at', 'state'].includes(key)) ||
+      typeof point.kind !== 'string' || !['pelican', 'candy', 'modeltrace'].includes(point.kind) || ++counts[point.kind] > 100 ||
+      typeof point.state !== 'string' || !['pass', 'mismatch', 'error', 'unknown'].includes(point.state) ||
+      !instant(point.started_at) || Date.parse(point.started_at) < Date.parse(value.window_from) || Date.parse(point.started_at) > Date.parse(value.window_until) || Date.parse(point.started_at) < previous) return false
+    previous = Date.parse(point.started_at)
+    return true
+  })
 }
 
 function validSourceModelTraceObservation(value: NonNullable<ProcurementClassification['modeltrace_observation']>, at: string, model: string, scope: ProcurementRequestScope['scope']): boolean {

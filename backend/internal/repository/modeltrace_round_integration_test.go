@@ -306,6 +306,13 @@ func testModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T, 
 	require.NoError(t, err)
 	command := &service.ProcurementPreviewCommand{SourceMapping: &service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision},
 		Requests: []service.ProfitPreviewRequestScope{{AccountID: accountID, PublicModel: "public-model", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: protocol, Model: "public-model", Stream: true, Capability: "text", ServiceTier: "unspecified", ReasoningEffort: "low"}}}}
+	readTrend := func() *service.ProcurementPerformanceObservation {
+		t.Helper()
+		view, readErr := preview.PreviewProcurementClassification(ctx, command)
+		require.NoError(t, readErr)
+		require.Len(t, view.Results, 1)
+		return view.Results[0].Performance
+	}
 	readSource := func() *service.ProcurementModelTraceObservation {
 		t.Helper()
 		view, readErr := preview.PreviewProcurementClassification(ctx, command)
@@ -425,9 +432,15 @@ func testModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T, 
 	require.Equal(t, "matching", linked.ScopeStatus)
 	require.Equal(t, "matching", linked.Validity.Route.Status)
 	require.Equal(t, last.ID, linked.ResultID)
+	trend := readTrend()
+	require.Equal(t, "ready", trend.Status)
+	require.Len(t, trend.Points, 1)
+	require.Equal(t, "modeltrace", trend.Points[0].Kind)
+	require.Equal(t, "unknown", trend.Points[0].State, "a complete call alone is not a match")
 	require.EqualValues(t, 4, calls.Load(), "reading source history makes no supplier calls")
 	command.Requests[0].Scope.Stream = false
 	require.Equal(t, "different", readSource().ScopeStatus)
+	require.Empty(t, readTrend().Points)
 	command.Requests[0].Scope.Stream = true
 	command.SourceMapping.Revision++
 	require.Nil(t, readSource(), "a changed source registration retains no linked conclusion")
@@ -444,6 +457,7 @@ func testModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T, 
 	require.NoError(t, err)
 	require.Equal(t, "changed", read().ModelTraceValidity.Route.Status)
 	require.Nil(t, readSource(), "source route invalidation also withdraws linked evidence")
+	require.Nil(t, readTrend())
 	_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"scheduled-fingerprint-fixture"') WHERE id=$1`, accountID)
 	require.NoError(t, err)
 	require.Equal(t, "matching", read().ModelTraceValidity.Route.Status)
@@ -492,12 +506,16 @@ func testModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T, 
 	require.Equal(t, "unknown", detail.ModelTraceValidity.Identity)
 	require.False(t, detail.PelicanConfig.ModelTraceResult.Assessment.Dispatchable)
 	require.Equal(t, "consistent", readSource().Validity.State)
+	trend = readTrend()
+	require.Len(t, trend.Points, 2)
+	require.Equal(t, "pass", trend.Points[1].State)
 	require.Equal(t, restored, row(), "positive behavioral evidence still preserves manual account state")
 	var stored string
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT pelican_config::text FROM scheduled_test_results WHERE id=$1`, last.ID).Scan(&stored))
 	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{modeltrace_result,analysis,used_outputs}','1') WHERE id=$1`, last.ID)
 	require.NoError(t, err)
 	require.Equal(t, "unknown", read().ModelTraceValidity.State)
+	require.Equal(t, "unknown", readTrend().Points[1].State)
 	require.Equal(t, "invalid_route_evidence", read().ModelTraceValidity.Route.Reason)
 	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=$2::jsonb WHERE id=$1`, last.ID, stored)
 	require.NoError(t, err)

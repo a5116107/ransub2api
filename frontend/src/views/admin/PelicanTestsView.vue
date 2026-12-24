@@ -369,18 +369,10 @@ import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import type { AdminGroup, GroupPlatform } from '@/types'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTimeToMinute } from '@/utils/format'
-import { PELICAN_PROMPT } from '@/utils/intelligenceTest'
+import { PELICAN_PROMPT, PELICAN_SCHEDULES as SCHEDULES } from '@/utils/intelligenceTest'
 import { extractPelicanHtml } from '@/utils/pelicanHtml'
 import { platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
 
-const SCHEDULES = [
-  { key: 'every15m', cron: '*/15 * * * *' },
-  { key: 'every30m', cron: '*/30 * * * *' },
-  { key: 'hourly', cron: '0 * * * *' },
-  { key: 'every2h', cron: '0 */2 * * *' },
-  { key: 'every6h', cron: '0 */6 * * *' },
-  { key: 'daily', cron: '0 9 * * *' },
-] as const
 const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh']
 const POLL_MS = 15000
 

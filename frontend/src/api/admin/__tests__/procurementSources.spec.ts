@@ -787,3 +787,29 @@ describe('exact claim roster', () => {
     }
   })
 })
+
+
+describe('model performance history contract', () => {
+  it.each(['valid', 'old-server', 'query_failed', 'scope_not_covered', 'out-of-order', 'extra', 'future', 'more-than-100', 'bad-state', 'bad-kind', 'failed-with-sample', 'long-window', 'registration'])('validates %s', async mode => {
+    const data = monitoringFixture(), row = data.results[0]!, item = sourceFixture(), end = data.observed_at
+    const start = new Date(Date.parse(end) - 3600000).toISOString()
+    const point = { kind: 'candy', state: 'pass', started_at: end } as const
+    row.performance_observation = { version: 1, status: 'ready', window_from: start, window_until: end, unscoped: 0, points: [point] }
+    const value = row.performance_observation
+    if (mode === 'old-server') delete row.performance_observation
+    if (mode === 'scope_not_covered' || mode === 'query_failed') { value.status = mode; value.points = [] }
+    if (mode === 'out-of-order') value.points.push({ ...point, started_at: start })
+    if (mode === 'extra') Object.assign(point, { prompt: 'private' })
+    if (mode === 'future') Object.assign(point, { started_at: new Date(Date.parse(end) + 5000).toISOString() })
+    if (mode === 'more-than-100') value.points = Array(101).fill(point)
+    if (mode === 'bad-state') Object.assign(point, { state: ['pass'] })
+    if (mode === 'bad-kind') Object.assign(point, { kind: 'tool_call' })
+    if (mode === 'failed-with-sample') value.status = 'query_failed'
+    if (mode === 'long-window') value.window_from = new Date(Date.parse(end) - 86401000).toISOString()
+    if (mode === 'registration') item.updated_at = end
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = readProcurementSourceMonitoring(item, evidenceFixture().models.entries[0]!, true)
+    if (['valid', 'old-server', 'query_failed', 'scope_not_covered'].includes(mode)) await expect(read).resolves.toBeTruthy()
+    else await expect(read).rejects.toThrow('Invalid source model performance observation')
+  })
+})

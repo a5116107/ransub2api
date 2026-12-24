@@ -1,5 +1,5 @@
 <template>
-  <details :open="!!scope || expanded || !!journey.position()?.source" class="min-w-0" :class="scope ? 'rounded-lg border border-gray-200 p-3 dark:border-dark-600' : 'card p-4'" data-testid="source-inventory" @toggle="opened">
+  <details :open="!!scope || expanded || !!journey.position()?.source" class="min-w-0" :class="scope ? 'rounded-lg border border-gray-200 p-2 sm:p-3 dark:border-dark-600' : 'card p-2 sm:p-4'" data-testid="source-inventory" @toggle="opened">
     <summary class="cursor-pointer font-semibold">{{ t(p + '.title') }} <span v-if="!scope" class="ml-2 text-xs font-normal text-gray-500">{{ t(p + '.subtitle') }}</span></summary>
     <div class="mt-4 space-y-4">
       <p v-if="showForm || scope" class="text-sm text-gray-600 dark:text-gray-300">{{ t(p + '.scope') }}</p>
@@ -91,13 +91,13 @@
             <span>{{ t(p + '.sites.page', { page: inventory.site_page, pages: detailPages }) }}</span>
             <button class="btn btn-secondary" :disabled="saving || inventory.site_page >= detailPages" data-testid="site-next" @click="openSite(site.id, inventory.site_page + 1)">{{ t('upstreamOps.next') }}</button>
           </nav>
-          <details v-for="vendor in site.vendors" :key="vendor.platform" class="min-w-0 border-t px-2 py-3 sm:px-4 dark:border-dark-600" open>
+          <details v-for="vendor in site.vendors" :key="vendor.platform" class="min-w-0 border-t px-1 py-3 sm:px-4 dark:border-dark-600" open>
             <summary class="cursor-pointer text-sm font-medium">{{ platformLabel(vendor.platform) }}</summary>
             <section v-for="cell in vendor.cells" :key="String(cell.rate)" class="mt-3 min-w-0" data-testid="source-rate-cell">
-            <h4 class="text-xs font-medium text-gray-600 dark:text-gray-300">{{ cell.rate === null ? t(p + '.matrix.rateUnknown') : t(p + '.matrix.rate') + ' ' + cell.rate }} · {{ inventory ? t(p + '.sites.groups', { count: cell.groups.length }) : cell.groups.length }}</h4>
-            <div v-for="group in cell.groups" :key="group.id" class="mt-3 min-w-0 space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-800" data-testid="source-group">
+            <h4 class="text-xs font-medium text-gray-600 dark:text-gray-300" :title="cell.rate === null ? undefined : t(p + '.matrix.rateBasis')">{{ cell.rate === null ? t(p + '.matrix.rateUnknown') : t(p + '.matrix.rate') + ' ' + cell.rate }} · {{ inventory ? t(p + '.sites.groups', { count: cell.groups.length }) : cell.groups.length }}</h4>
+            <div v-for="group in cell.groups" :key="group.id" class="mt-3 min-w-0 space-y-3 rounded-lg bg-gray-50 px-1 py-3 sm:px-3 dark:bg-dark-800" data-testid="source-group">
               <h4 class="break-words font-medium">{{ group.name || group.externalID }}</h4>
-              <article v-for="item in group.items" :key="item.id" class="min-w-0 space-y-2 rounded-lg bg-white p-3 dark:bg-dark-700" data-testid="source-row">
+              <article v-for="item in group.items" :key="item.id" class="min-w-0 space-y-2 rounded-lg bg-white px-1 py-3 sm:px-3 dark:bg-dark-700" data-testid="source-row">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="min-w-0 break-words text-sm font-medium">{{ item.account_name || t(p + '.noAccount') }}</span>
                   <span :class="statusClass(item)" class="rounded-full px-2 py-1 text-xs font-medium" data-testid="source-conclusion">{{ t(p + '.states.' + item.conclusion) }}</span>
@@ -117,16 +117,17 @@
                   <div v-for="code in item.reasons.slice(1)" :key="code"><dd>{{ reason(code) }}</dd></div>
                   <div><dt class="inline">{{ t(p + '.updated') }}：</dt><dd class="inline">{{ item.updated_at }}</dd></div>
                 </dl></details>
-                <details v-if="item.evidence" :open="!!scope && snapshot.items.length === 1" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="source-model-evidence">
+                <details v-if="item.evidence" :open="!!scope && snapshot.items.length === 1" class="min-w-0 rounded-lg border border-gray-200 px-1 py-3 sm:px-3 text-sm dark:border-dark-600" data-testid="source-model-evidence">
                   <summary class="cursor-pointer font-medium">{{ t(p + '.evidence.modelsTitle') }} · {{ t(p + '.evidence.modelStates.' + modelState(item)) }}</summary>
                   <div class="mt-3 min-w-0 space-y-3">
+                    <p v-if="cell.rate !== null" class="text-xs text-gray-500">{{ t(p + '.matrix.rateBasis') }}</p>
                     <p class="text-xs text-gray-500">{{ t(p + '.evidence.scope') }}</p>
                     <p v-if="item.evidence.selection.group_id" class="break-all text-xs">{{ t(p + '.externalID') }}：{{ item.evidence.selection.group_id }}</p>
                     <p v-if="item.evidence.selection.observed_at" class="text-xs text-gray-500">{{ t(p + '.evidence.selectionAt') }} {{ formatDateTimeToMinute(item.evidence.selection.observed_at, locale) }} · {{ t(p + '.catalog.expires') }} {{ formatDateTimeToMinute(item.evidence.selection.expires_at, locale) }}</p>
                     <p v-if="item.evidence.models.observed_at" class="break-words text-xs text-gray-500">{{ t(p + '.evidence.declarationAt') }} {{ formatDateTimeToMinute(item.evidence.models.observed_at, locale) }} · {{ t(p + '.catalog.expires') }} {{ formatDateTimeToMinute(item.evidence.models.expires_at, locale) }} · {{ item.evidence.models.source_version }}</p>
                     <template v-if="modelState(item) === 'declared' && item.evidence.models.entries.length">
                       <label class="block text-sm">{{ t(p + '.evidence.findModel') }}<input v-model="modelSearch[item.id]" class="input mt-1 w-full" maxlength="200" @input="modelPages[item.id] = 1" /></label>
-                      <article v-for="(entry, index) in visibleModels(item)" :key="index" class="min-w-0 space-y-1 rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-800" data-testid="source-model-scope">
+                      <article v-for="(entry, index) in visibleModels(item)" :key="index" class="min-w-0 space-y-1 rounded-lg bg-gray-50 px-1 py-3 sm:px-3 text-xs dark:bg-dark-800" data-testid="source-model-scope">
                         <p class="break-all font-medium">{{ entry.model }}</p><p :class="entry.conclusion === 'conflict' || entry.conclusion === 'excluded' ? 'text-red-700 dark:text-red-300' : 'text-amber-800 dark:text-amber-300'" data-testid="source-model-verdict">{{ t(p + '.evidence.verdicts.' + entry.conclusion) }}</p>
                         <p data-testid="source-model-capability">{{ t('admin.accounts.upstreamBilling.manualApplicability.capability') }}：{{ t('admin.accounts.upstreamBilling.manualApplicability.' + (entry.capability === 'client_function' ? 'capabilityFunctions' : 'capabilityText')) }}</p>
                         <p class="break-words">{{ t(p + '.evidence.protocol') }}：{{ entry.protocol }} · {{ t(p + '.evidence.tier') }}：{{ entry.service_tier }}</p><p class="break-words">{{ t(p + '.evidence.effort') }}：{{ entry.reasoning_effort }} · {{ t(p + '.evidence.context') }}：{{ entry.context }}</p>
@@ -154,7 +155,11 @@
                             </details>
                           </div>
                         </details>
-                        <ProcurementSourceModelMonitoring :item="item" :entry="entry" :product="scope?.product" :scope-locked="scopeLocked"
+                        <button type="button" class="btn btn-secondary" :aria-expanded="selectedModel === entry" :disabled="!!writingProductID"
+                          :data-testid="selectedModel === entry ? 'source-monitoring-hide' : 'source-monitoring-read'" @click="selectedModel = selectedModel === entry ? null : entry">
+                          {{ t(p + '.modelMonitoring.' + (selectedModel === entry ? 'hide' : 'show')) }}
+                        </button>
+                        <ProcurementSourceModelMonitoring v-if="selectedModel === entry" read-on-open :item="item" :entry="entry" :product="scope?.product" :scope-locked="scopeLocked"
                           :writing-product-id="writingProductID" @refresh="refreshRegistration" @scope-changed="scopeChanged" />
                       </article>
                       <p v-if="!filteredModels(item).length" class="text-xs text-gray-500">{{ t(p + '.evidence.noMatch') }}</p>
@@ -213,7 +218,7 @@
 
 <script setup lang="ts">
 import { accountLocation, focusAccountLink, journeyOwner, useAccountJourney } from '@/router/upstreamWorkbench'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -230,7 +235,7 @@ import {
   listProcurementSources, type ProcurementRegistration, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource,
   type ProcurementSourceMapping, type ProcurementSourcePage, type ProcurementSiteSummary, type ProcurementSourceUnitQuote
 } from '@/api/admin/procurementSources'
-import type { AccountListItem, AdminGroup, GroupPlatform } from '@/types'
+import type { AccountListItem, AdminGroup, GroupPlatform, UpstreamBillingApplicabilityEntry } from '@/types'
 import ProcurementSourceModelMonitoring from './ProcurementSourceModelMonitoring.vue'
 import type { ProcurementManagementState } from '@/api/admin/procurementCatalog'
 
@@ -292,6 +297,9 @@ watch(groupChoices, choices => {
 }, { flush: 'sync' })
 const quotePages = reactive<Record<number, number>>({}), quoteSearch = reactive<Record<number, string>>({})
 const modelPages = reactive<Record<number, number>>({}), modelSearch = reactive<Record<number, string>>({})
+// Keep only the selected declaration alive, even for same-name models.
+const selectedModel = shallowRef<UpstreamBillingApplicabilityEntry | null>(null)
+watch([snapshot, modelSearch, modelPages], () => { selectedModel.value = null }, { flush: 'sync' })
 const filteredModels = (item: ProcurementSourceMapping) => (item.evidence?.models.entries ?? []).filter(row => `${row.model} ${row.service_tier} ${row.protocol}`.toLowerCase().includes((modelSearch[item.id] ?? '').trim().toLowerCase()))
 const visibleModels = (item: ProcurementSourceMapping) => filteredModels(item).slice(((modelPages[item.id] ?? 1) - 1) * 10, (modelPages[item.id] ?? 1) * 10)
 function quoteOpened(event: Event, item: ProcurementSourceMapping) {
@@ -362,7 +370,7 @@ async function reviewSelection() {
 }
 const groupOptions = computed(() => groups.value.map(row => ({ value: row.id, label: `${row.name} · #${row.id}` })))
 const accountOptions = computed(() => accounts.value.map(row => ({ value: row.id, label: `${row.name} · #${row.id}` })))
-// Rate cells use only the server-declared group rate from current, valid selection evidence; anything else is unknown.
+// Rate cells use only the effective supplier quote from current, valid selection evidence; anything else is unknown.
 function groupRate(item: ProcurementSourceMapping): number | null {
   const s = item.evidence?.selection, r = s?.effective_group_rate
   return s && ['supplier_declared', 'receipt_confirmed'].includes(selectionState(item) ?? '') && typeof r === 'number' && Number.isFinite(r) && r >= 0 ? r : null

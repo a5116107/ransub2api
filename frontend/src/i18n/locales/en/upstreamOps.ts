@@ -1,6 +1,18 @@
 export default {
   sources: {
+    modelMonitoring: { show: 'View model performance', hide: 'Hide model performance' },
     monitoring: {
+      performanceTitle: 'Model performance', performanceWindow: '{from} — {until}', performanceCount: '{count} runs · latest',
+      performanceKinds: { candy: 'Candy reasoning', pelican: 'Animation', modeltrace: 'Model fingerprint' },
+      performanceResults: { candy: { pass: 'Correct', mismatch: 'Incorrect' }, pelican: { pass: 'Valid format', mismatch: 'Invalid format' }, modeltrace: { pass: 'Matches reference', mismatch: 'Differs from reference' } },
+      performanceStates: { pass: 'Matched', mismatch: 'Mismatch', error: 'Test error', unknown: 'Inconclusive' },
+      performanceEmpty: 'No records for these settings', performanceUnscoped: '{count} records excluded due to missing route or request details.',
+      performanceBoundary: 'One run per block, oldest first. Up to 100 per test in the last 24 hours. Viewing sends no upstream requests. Animation checks format only; fingerprints are indicative.',
+      performanceStatuses: { scope_not_covered: 'No comparison for these settings.', query_failed: 'Test history failed to load. Retry the read. Other metrics are still available.', not_linked: 'Test history is not linked on this server.' },
+      planOpen: 'Schedule test', planClose: 'Close settings', planFor: 'Schedule test: {kind}', planFrequency: 'Frequency',
+      planTarget: 'Account #{account} · {model} · {kind}', planCost: 'Reasoning effort: {effort}. Enabling sends extra upstream requests and may incur charges. This plan targets the account and model. Actual settings are recorded per run.',
+      planPaused: 'Save paused', planEnable: 'Save and enable', planSavedEnabled: 'Verified: plan #{id} for {model} is enabled.', planSavedPaused: 'Verified: plan #{id} for {model} is paused. Manage it in the account’s scheduled tests.',
+      planUnverified: 'Save not verified. Check this account’s scheduled tests before creating another plan.', trafficSpeed: 'Output speed (estimated)',
       authorizeScope: 'Save as a supply item', authorizeBoundary: 'Only linked accounts are reviewed. Other items and manual restrictions stay in place.',
       associateFirst: 'Link the account to this product in account groups first.', scopePreview: 'Preview changes', scopeCount: '{count} items after saving',
       scopeSourceChanged: 'This account is saved under another fixed group. Check its upstream registration first.',
@@ -12,7 +24,7 @@ export default {
       trafficStates: { observed: 'This source account’s retained samples match its key, route and sent options', no_samples: 'No confirmed matching samples; not treated as zero', scope_not_covered: 'Business observations are not linked for this request scope', query_failed: 'Business observations failed to load; retry. Other test results are retained.', not_linked: 'This server did not return business observations' },
       trafficCounts: '{requests} requests · {attempts} upstream attempts: {succeeded} succeeded / {failed} failed / {interrupted} interrupted / {unknown} unknown',
       trafficRateBoundary: 'Per upstream attempt, not the downstream request success rate.',
-      trafficCoverage: 'Field coverage: cache {cache} · first text {text} · known outcome {outcome}',
+      trafficCoverage: 'Field coverage: cache {cache} · first text {text} · output speed {speed} · known outcome {outcome}',
       trafficWindow: 'Retained request start times: {from} — {until}', trafficModel: 'Model sent upstream:',
       trafficBoundary: 'Up to 24 hours, after the current registration and source revisions. Input size and tools are not fully separated. Supplier group, model identity and shared cache remain unverified; not current availability or scheduling permission.',
       toolTitle: 'Tool test · historical sample',
@@ -223,7 +235,7 @@ export default {
     noAccount: 'No account mapped', details: 'Show evidence', route: 'Account route', fixedGroup: 'Request-level fixed-group selection', unverified: 'Unverified', openAccount: 'View account',
     pause: 'Pause declaration', resume: 'Resume declaration', remove: 'Remove mapping', confirmTitle: 'Confirm declaration change',
     confirmAction: 'Only the source declaration changes. The original account, group memberships and business routing are preserved. Registering it again still requires verification.',
-    matrix: { filter: 'Site matrix filter', problem: 'Has problems', listable: 'Ready to list', unprofitable: 'Unprofitable', pending: 'Pending', rate: 'Rate', rateUnknown: 'Rate unknown', noProblems: 'No source mappings on this page are marked as having problems. This does not mean they are qualified to supply. Choose All to see unverified or paused mappings.' },
+    matrix: { filter: 'Site matrix filter', problem: 'Has problems', listable: 'Ready to list', unprofitable: 'Unprofitable', pending: 'Pending', rate: 'Current purchase rate', rateBasis: 'Based on the supplier quote and peak schedule, not an actual charge.', rateUnknown: 'Rate unknown', noProblems: 'No source mappings on this page are marked as having problems. This does not mean they are qualified to supply. Choose All to see unverified or paused mappings.' },
     states: { pending_verification: 'Unverified', paused: 'Declaration paused', blocked: 'Needs attention', review_required: 'Route changed' },
     routes: { current: 'Matches registration', changed: 'Changed since registration', unknown: 'Not confirmed' },
     reasons: {

@@ -28,11 +28,13 @@ var pelicanHTMLPattern = regexp.MustCompile(`(?i)<(?:!doctype\s+html|html|svg)[\
 // Failures that describe the model's output rather than the account; group tests keep
 // them as the group's answer instead of trying another account.
 const (
-	pelicanErrEmptyOutput  = "Model returned empty output"
-	pelicanErrCaptureLimit = "Response exceeds 4 MiB capture limit"
-	pelicanErrHistoryLimit = "Output exceeds 2 MiB history limit"
-	pelicanErrMaxTokens    = "Model output hit max_tokens before finishing"
-	pelicanErrRefused      = "Model refused the request"
+	pelicanErrCandyMismatch  = "answer_mismatch: expected 21"
+	pelicanErrFormatMismatch = "Model did not return HTML or SVG"
+	pelicanErrEmptyOutput    = "Model returned empty output"
+	pelicanErrCaptureLimit   = "Response exceeds 4 MiB capture limit"
+	pelicanErrHistoryLimit   = "Output exceeds 2 MiB history limit"
+	pelicanErrMaxTokens      = "Model output hit max_tokens before finishing"
+	pelicanErrRefused        = "Model refused the request"
 )
 
 func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID int64, model string, cfg *PelicanTestConfig) (*ScheduledTestResult, error) {
@@ -734,10 +736,10 @@ func intelligenceTestOutputError(cfg *PelicanTestConfig, output string) string {
 		return ""
 	}
 	if isBuiltinCandyPlan(cfg) && !CandyAnswerCorrect(output) {
-		return "answer_mismatch: expected 21"
+		return pelicanErrCandyMismatch
 	}
 	if cfg.QuestionKind != "candy" && !isBuiltinCandyPlan(cfg) && !pelicanHTMLPattern.MatchString(output) {
-		return "Model did not return HTML or SVG"
+		return pelicanErrFormatMismatch
 	}
 	return ""
 }

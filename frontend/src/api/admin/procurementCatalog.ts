@@ -13,6 +13,15 @@ export interface ProcurementSourceTrafficObservation {
   stats?: UpstreamAttemptMetrics & { raw_cache: UpstreamAttemptCacheMetrics; waits: UpstreamWaitSet; output: UpstreamAttemptOutputMetrics }
 }
 
+export interface ProcurementPerformanceObservation {
+  version: 1
+  status: 'ready' | 'scope_not_covered' | 'query_failed'
+  window_from: string
+  window_until: string
+  unscoped: number
+  points: Array<{ kind: 'pelican' | 'candy' | 'modeltrace'; started_at: string; state: 'pass' | 'mismatch' | 'error' | 'unknown' }>
+}
+
 export interface ProcurementBucket { code: string; name: string; min_rate: string | null; max_rate: string | null }
 export interface ProcurementCatalog { version: number; revision: number; buckets: ProcurementBucket[] }
 export interface ProcurementCatalogSnapshot { catalog: ProcurementCatalog; gaps: Array<{ min_rate: string | null; max_rate: string | null }> }
@@ -69,6 +78,7 @@ export interface ProcurementClassification extends ProcurementRequestScope {
   source_observation?: ProcurementSourceObservation
   tool_call_observation?: ProcurementToolCallObservation
   traffic_observation?: ProcurementSourceTrafficObservation
+  performance_observation?: ProcurementPerformanceObservation
   cache_probe_observation?: ProcurementCacheProbeObservation
   modeltrace_observation?: ProcurementModelTraceObservation
   product_procurement?: {

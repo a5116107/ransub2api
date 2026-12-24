@@ -349,6 +349,7 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 		}
 	}
 	var traffic *service.ProcurementSourceTrafficObservation
+	var performance *service.ProcurementPerformanceObservation
 	if includeObservations && source != nil {
 		var at time.Time
 		if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
@@ -356,6 +357,7 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 		}
 		if service.AssessProcurementSourceObservation(source, *command.SourceMapping, requests[0], at).State == "matching" {
 			traffic = readProcurementSourceTraffic(ctx, tx, source, byID[requests[0].AccountID], requests[0].Scope, at)
+			performance = readProcurementPerformance(ctx, tx, source, byID[requests[0].AccountID], requests[0], at)
 		}
 	}
 	// Expiry is checked at the end of loading, not at transaction start.
@@ -388,6 +390,7 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &actual, availability[request.AccountID], out.ObservedAt)
 			if includeObservations && result.SourceObservation != nil {
 				result.Traffic = traffic
+				result.Performance = performance
 				result.ModelTrace = &service.ProcurementModelTraceObservation{Version: 1, Status: "not_observed", ScopeStatus: "unknown"}
 				if fingerprint != nil {
 					sample := fingerprint.assess(out.ObservedAt)

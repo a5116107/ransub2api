@@ -1,6 +1,18 @@
 export default {
   sources: {
+    modelMonitoring: { show: '查看模型表现', hide: '收起模型表现' },
     monitoring: {
+      performanceTitle: '模型表现', performanceWindow: '{from} — {until}', performanceCount: '{count} 次 · 最近',
+      performanceKinds: { candy: '糖果推理', pelican: '动画创作', modeltrace: '模型指纹' },
+      performanceResults: { candy: { pass: '答对', mismatch: '答错' }, pelican: { pass: '格式符合', mismatch: '格式不符' }, modeltrace: { pass: '与参考一致', mismatch: '与参考不同' } },
+      performanceStates: { pass: '符合', mismatch: '不符', error: '检测出错', unknown: '待确认' },
+      performanceEmpty: '此用法暂无记录', performanceUnscoped: '另有 {count} 条缺少线路或用法依据，未计入。',
+      performanceBoundary: '每格一次，左旧右新，最多近 24 小时各 100 次。查看不发请求到上游。动画只看格式，指纹只作参考。',
+      performanceStatuses: { scope_not_covered: '此用法暂不支持表现对照。', query_failed: '检测记录读取失败，请重读。其他指标仍可查看。', not_linked: '当前服务尚未关联检测历史。' },
+      planOpen: '定时检测', planClose: '收起设置', planFor: '设置定时检测：{kind}', planFrequency: '检测频率',
+      planTarget: '账号 #{account} · {model} · {kind}', planCost: '推理强度：{effort}。启用后会额外请求上游，可能收费。计划只指定账号和模型，实际用法以检测记录为准。',
+      planPaused: '保存并暂停', planEnable: '保存并启用', planSavedEnabled: '已核实：{model} 的计划 #{id} 已启用。', planSavedPaused: '已核实：{model} 的计划 #{id} 已暂停，可在账号的定时检测中管理。',
+      planUnverified: '尚未核实保存结果。请先到该账号的定时检测中查看，避免重复创建。', trafficSpeed: '输出速度（估算）',
       authorizeScope: '保存为供货项', authorizeBoundary: '只核对已关联的账号，保留其他供货项和人工限制。',
       associateFirst: '请先在账号分组中关联本产品。', scopePreview: '预览保存结果', scopeCount: '保存后共 {count} 项',
       scopeSourceChanged: '该账号已保存到另一个固定组。请先核对账号的上游登记。',
@@ -12,7 +24,7 @@ export default {
       trafficStates: { observed: '已关联此来源账号的同 Key、线路和发送参数样本', no_samples: '暂无可确认匹配的样本，不按零值判断', scope_not_covered: '当前请求范围尚未关联业务观测', query_failed: '业务观测读取失败，可重读；其他检测结论保留', not_linked: '当前服务尚未返回业务观测' },
       trafficCounts: '{requests} 个请求 · {attempts} 次上游尝试：{succeeded} 成功 / {failed} 失败 / {interrupted} 中断 / {unknown} 未知',
       trafficRateBoundary: '按上游尝试统计，不等于下游请求成功率。',
-      trafficCoverage: '字段覆盖：缓存 {cache} · 首文本 {text} · 明确结果 {outcome}',
+      trafficCoverage: '字段覆盖：缓存 {cache} · 首文本 {text} · 输出速度 {speed} · 明确结果 {outcome}',
       trafficWindow: '留存请求开始时间：{from} — {until}', trafficModel: '实际发送模型：',
       trafficBoundary: '最多取近24小时、当前登记及来源修订后的记录。输入长短、工具等未完整分桶；供应商实际组、模型身份和缓存共享仍待核实，不作为当前可用或调度许可。',
       toolTitle: '工具检测 · 历史样本',
@@ -223,7 +235,7 @@ export default {
     noAccount: '尚无账号映射', details: '展开依据', route: '账号线路', fixedGroup: '请求固定组选路', unverified: '待核实', openAccount: '查看账号',
     pause: '暂停此登记', resume: '恢复此登记', remove: '移除此映射', confirmTitle: '确认修改来源登记',
     confirmAction: '此操作只修改来源登记，不删除原账号、不改变原分组关系或业务调度。移除后重新登记仍需核验。',
-    matrix: { filter: '站点矩阵筛选', problem: '有问题', listable: '可上架', unprofitable: '不赚钱', pending: '待核', rate: '倍率', rateUnknown: '倍率未知', noProblems: '本页没有标记为“有问题”的来源映射，不代表已具备供货资格。选择“全部”可查看待核或暂停的登记。' },
+    matrix: { filter: '站点矩阵筛选', problem: '有问题', listable: '可上架', unprofitable: '不赚钱', pending: '待核', rate: '当前采购倍率', rateBasis: '按上游报价和时段规则计算，非实际扣款。', rateUnknown: '倍率未知', noProblems: '本页没有标记为“有问题”的来源映射，不代表已具备供货资格。选择“全部”可查看待核或暂停的登记。' },
     states: { pending_verification: '待核验', paused: '登记已暂停', blocked: '需处理', review_required: '线路已变化' },
     routes: { current: '与登记时一致', changed: '与登记时不同', unknown: '尚未确认' },
     reasons: {

@@ -21,8 +21,9 @@ func marshalQualityResultConfig(result *service.ScheduledTestResult) any {
 	}
 	raw, err := json.Marshal(struct {
 		*service.PelicanTestConfig
-		Route *service.QualityRouteEvidence `json:"_quality_observed_route,omitempty"`
-	}{result.PelicanConfig, evidence})
+		Route       *service.QualityRouteEvidence `json:"_quality_observed_route,omitempty"`
+		Performance *service.QualityRouteEvidence `json:"_performance_route,omitempty"`
+	}{result.PelicanConfig, evidence, result.PerformanceRoute()})
 	if err != nil {
 		return nil
 	}

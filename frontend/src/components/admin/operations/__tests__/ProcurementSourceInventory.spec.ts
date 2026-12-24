@@ -743,3 +743,21 @@ describe('source registration in the existing operations page', () => {
     expect(w.text()).toContain('upstreamOps.sources.reasons.source_account_route_changed')
   })
 })
+
+
+it('retains only the selected declaration and drops a late response from a different tier', async () => {
+  vi.mocked(listProcurementSources).mockResolvedValueOnce(evidencePage())
+  let rejectOld!: (reason: unknown) => void
+  const read = vi.mocked(readProcurementSourceMonitoring).mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject })).mockRejectedValueOnce({ status: 403 })
+  const w = await view(), rows = w.findAll('[data-testid="source-model-scope"]')
+  expect(w.find('[data-testid="source-monitoring"]').exists()).toBe(false)
+  await rows[0]!.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+  await rows[1]!.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+  expect(read.mock.calls.map(args => args[1].service_tier)).toEqual(['unspecified', 'priority'])
+  expect(read.mock.calls[0]![3]!.aborted).toBe(true)
+  rejectOld({ status: 409 }); await flushPromises()
+  expect(w.findAll('[data-testid="source-monitoring"]')).toHaveLength(1)
+  expect(rows[1]!.get('[data-testid="source-monitoring"]').text()).toContain('forbidden')
+  await rows[1]!.get('[data-testid="source-monitoring-hide"]').trigger('click')
+  expect(w.find('[data-testid="source-monitoring"]').exists()).toBe(false)
+})

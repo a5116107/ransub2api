@@ -173,6 +173,55 @@ func TestUpstreamBillingGeminiTargetAndIdentity(t *testing.T) {
 	}
 }
 
+func TestBillingApplicabilityGeminiWithdrawnQuote(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		action := "generateContent"
+		if stream {
+			action = "streamGenerateContent"
+		}
+		t.Run(action, func(t *testing.T) {
+			_, in, body := procurementGeminiTextFixture(t, "", stream)
+			var sends atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(server.Close)
+			selected := in.Account
+			selected.Credentials["base_url"] = server.URL
+			latest := *selected
+			latest.Extra = mergeMap(nil, selected.Extra)
+			probe := decodeUpstreamBillingProbeSnapshot(latest.Extra)
+			probe.Data = mergeMap(nil, probe.Data)
+			delete(probe.Data, upstreamBillingApplicabilityKey)
+			latest.Extra[UpstreamBillingProbeExtraKey] = probe
+			require.True(t, upstreamBillingRateSyncEnabled(&latest))
+			require.False(t, upstreamBillingHasApplicability(&latest))
+			require.True(t, upstreamBillingHasApplicability(selected))
+			ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{groupID: in.Product.ID, platform: PlatformGemini, threshold: 1})
+			target, err := buildGeminiAIStudioModelActionURL(server.URL, in.Request.PublicModel, action, stream)
+			require.NoError(t, err)
+			for _, account := range []*Account{&latest, selected, &latest} {
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+				require.NoError(t, err)
+				req.Header.Set("X-Goog-Api-Key", selected.GetCredential("api_key"))
+				guarded, err := guardGatewayUpstreamRequest(req, selected, &gatewayFinalAdmissionRepo{latest: account}, nil)
+				if account == &latest {
+					require.ErrorContains(t, err, openAIProfitFilterReasonUpstreamRateUnavailable)
+					require.False(t, IsOpenAIInitialAdmissionRejection(err))
+					require.Nil(t, guarded)
+					continue
+				}
+				require.NoError(t, err)
+				response, err := server.Client().Do(guarded)
+				require.NoError(t, err)
+				require.NoError(t, response.Body.Close())
+			}
+			require.EqualValues(t, 1, sends.Load())
+		})
+	}
+}
+
 func TestBillingApplicabilityNativeMessagesExactContract(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Second)
 	req := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages?beta=true", nil)

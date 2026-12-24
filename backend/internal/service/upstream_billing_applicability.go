@@ -363,6 +363,12 @@ func guardUpstreamBillingHTTPApplicability(account *Account, request *http.Reque
 			request.URL.RawQuery == "beta=true" && upstreamBillingRateSyncEnabled(account) {
 			return denyOpenAITurn(openAIProfitFilterReasonUpstreamRateUnavailable)
 		}
+		// Native Gemini generation has its own API path and a stricter model/scope
+		// quote contract. A synchronized base multiplier alone does not price it.
+		if account != nil && account.IsGemini() && upstreamBillingRateSyncEnabled(account) &&
+			upstreamBillingRequestTargetConfirmed(account, request) {
+			return denyOpenAITurn(openAIProfitFilterReasonUpstreamRateUnavailable)
+		}
 		return nil
 	}
 	payload, confirmed := availabilityRequestPayload(request)

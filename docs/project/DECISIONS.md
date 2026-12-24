@@ -8097,3 +8097,12 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 后端真实隔离回归：`go test -json -race -mod=readonly -p 2 -tags=integration ./internal/repository -run '^Test(UpstreamBillingQuoteRecoveryHTTPPostgres|AccountRepoSuite|UpstreamOperations.*|NewAPIIntegrationGroupRateSortReadsOnlyValidatedGroupSnapshot|ListDueUpstreamBillingProbe.*|AccountRepositoryListDueUpstreamBillingProbe.*|MonitoringProbeBudgetPhysicalBillingDeferralAndRecovery|UpstreamBillingProbeReviewPriorityHTTPPostgresBudgetRecovery|UpstreamBillingProbeLifecycleHTTPPostgresHistoryAndRecovery)$' -count=1 -timeout=8m` 通过，含 `TestUpstreamBillingQuoteRecoveryHTTPPostgres` 10.17s；service/handler/admin 定向 race 通过（1308 个子项，0 skipped）；unit/integration `go vet` 均退出 0。
 - 前端回归：`AccountsView.bulkEdit.spec.ts` 38/38；扩展矩阵 38 文件、1245/1245；`pnpm run typecheck` 退出 0；15 个受影响文件 ESLint 退出 0。当前源码 Edge/Playwright 中英 × 320/390/1440 六场通过：`journeys 6 overflow [] errors [] warnings [] unhandled []`，批量、单账号重查、线路投影和余额延期均实走。
 - 本地回退为还原本次提交即可，无迁移、无新配置键。U06/U18 仍是 `partial`：供应商真实分组/模型/成本证实、产品实际消费、公网全旅程和运营试用仍由对应外部负责人完成；本地证据不替代这些验收。
+
+
+## 2026-12-24 — 单模型表现历史与定向计划表单（本地）
+
+- 在原供应商清册只读预览内，按具体销售模型映射、账号线路、协议/流式/推理用法及当前登记版本筛出原糖果、动画和模型指纹历史；变化、旧结果、判题阻塞及无归属分别呈现，不合成分数，也不触发上游请求。模型切换清空旧结论和草稿。
+- 检测入口嵌入该模型行，复用账号原计划、原检测器和费用预算；锁定单账号/单模型/单类型，默认暂停、管理员保存后读回核验。页面的首字等待、速度、尝试成功、缓存Token和采购成本保持真实业务记录/报价推算的边界；缺字段不按零，倍率不冒充供应商实扣。
+- 覆盖 Gemini 缺精确范围报价时出站前拒绝、错误详情白名单投影及历史线路绑定。定向 Go 单测、`TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound`（真实 PostgreSQL，含零上游外发）、Redis 5.0.14.1专项用例和 repository/service `go vet` 均通过。工作区系统 Redis 3.0.504 下三个专项不通过，属于测试服务版本差异；未更改系统 Redis。
+- 前端 Vitest 14 文件/1054 项通过，类型检查与 ESLint 通过；真实 Vue 组件通过本地模拟管理 API 在中/英文、320/390/1440px 交互验证；离线流程图桌面/窄屏及 76 个本地链接/锚点检查通过。上述只证明本地实现，不证明生产部署或供应商身份/实扣/缓存共享。
+- `go test -json -mod=readonly ./internal/repository ./internal/service -count=1`（Redis PATH 临时指向 `H:/Root/tools/redis/5.0.14.1`）会话 70014：repository `pass 88.448s`；service `fail 298.309s`，仅 `TestWSSemanticFirstTokenNetwork/ctx_pool` 失败。根因是既有清理断言要求错误链必为 `context.Canceled`，而客户端先关闭可让 EOF 先返回；这个用例测量的请求结果已通过。仅将收尾验收改为等待转发器退出、不绑定传输错误；`go test -v -mod=readonly ./internal/service -run '^TestWSSemanticFirstTokenNetwork$' -count=5` 通过（`ok ... 1.575s`）。修复后进程 PATH 使用 `H:/Root/tools/redis/5.0.14.1`，`go test -json -mod=readonly ./internal/service -count=1` 输出 `PACKAGE pass github.com/Wei-Shaw/sub2api/internal/service 299.131s`、退出 0。原 28 项维持 20 完成/8 进行中，R3 单列；U08/U11 本地完成，U12/U14/U18 外部验收仍开。未推送、未部署。

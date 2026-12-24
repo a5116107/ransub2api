@@ -27,16 +27,25 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 #registration-review .flow-branch{display:grid;gap:6px}#registration-review .flow-branch .flow-step{text-align:left;display:flex;gap:12px;align-items:baseline}
 #registration-review .flow-branch strong{flex:0 0 5.5em}#registration-review .hold{background:#fff4df}#registration-review .hold strong{color:#8a4700}
 #registration-review .keep{background:#e7f6f2}#registration-review .keep strong{color:#0f6359}
+/* 图册里的表单样例与故障预演只切换预写的说明，不发送请求。 */
+.trial{min-inline-size:0;margin:12px 0 18px;border:1px solid #cddbe1;border-radius:6px;padding:8px 14px 14px;font-size:14px}
+.trial legend{padding:0 6px;color:#18375a;font-weight:600;font-size:16px}.trial label{display:inline-flex;align-items:center;min-height:40px;padding-right:14px;gap:5px;cursor:pointer}.trial input{accent-color:#176158;margin:0}.trial label:focus-within{outline:2px solid #4289ad;outline-offset:2px}
+.trial .outcome{display:flex;gap:6px 24px;flex-wrap:wrap;padding:10px 12px;background:#eef7f3;border-left:3px solid #237461}.trial .hold{background:#fff5e3;border-color:#ac610e}.outcome strong{flex:1 0 100%}
+@media screen{.trial:has(input:checked) .outcome{display:none}.trial:has(#case-now:checked) .now,.trial:has(#case-group:checked) .group,.trial:has(#case-site:checked) .site,.trial:has(#case-wallet:checked) .wallet{display:flex}}
+.trace{margin:14px 0;display:grid;gap:6px;font-size:14px;overflow-wrap:anywhere}.trace figcaption,.trace strong{color:#1b4367}.trace figcaption{font-weight:600}.trace .step,.trace .fork>div{padding:10px 14px;background:#edf4fc;border-radius:6px}.trace .step{text-align:center}.trace .fork{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px}.trace strong{display:block}.trace .fork>.hold,.trace .hold{background:#fff4df}.trace .fork>.go,.trace .go{background:#e7f6f2}.trace .hold strong{color:#854800}.trace .go strong{color:#115f4f}.trace .arrow{text-align:center;font-size:19px;line-height:1;color:#476380}
+.form-view{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px}.form-view dl{margin:0;padding:10px 12px;border-top:3px solid #337470;background:#f4f8f9}.form-view dt{font-weight:600;color:#145952}.form-view dd{margin:5px 0 0;font-size:14px}.form-view b{display:block;font-size:13px;color:#4b6075;margin-top:6px}
+#guide-atlas .matrix table{min-width:0}#guide-atlas .matrix th{white-space:normal}.matrix td:last-child{color:#146158;font-weight:600}
+@media(max-width:830px){#guide-atlas .matrix :is(table,tbody,tr,td){display:block;width:auto;border:0;padding:0;min-width:0;background:none}#guide-atlas .matrix thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}#guide-atlas .matrix tr{padding:8px 0;border-top:1px solid #d4dfe6}#guide-atlas .matrix td:first-child{color:#18375a;font-size:16px}#guide-atlas .matrix td[data-name]{display:grid;grid-template-columns:minmax(90px,44%) 1fr;gap:8px;padding:4px 0}#guide-atlas .matrix td[data-name]:before{content:attr(data-name);font-weight:400;color:#46586e}.trial .outcome{display:grid}.trial .outcome span{width:100%}}
 /* 阅读视图：沿用原图册的字号、颜色和表格；图与明细可单独展开。 */
 #guide-atlas .diagram svg foreignObject,#guide-atlas .diagram svg foreignObject *{line-height:normal!important;margin-block:0!important}
-#guide-atlas{max-width:1160px}#guide-atlas article{padding:22px 28px}#guide-atlas h2{border:0;padding:0;margin:0 0 14px}#guide-atlas h3{margin:20px 0 8px}#guide-atlas p{margin:10px 0}#guide-atlas :is(a[id],h2,h3,details,summary){scroll-margin-top:92px}#guide-atlas a[id]{display:block}#guide-atlas summary,#supply-history>summary{color:#18375a;font-weight:600;font-size:17px;padding:12px 0;cursor:pointer}#guide-atlas details{border-top:1px solid #dbe3ec;margin:2px 0}#guide-atlas .diagram{padding:12px 6px;margin:14px 0}#guide-atlas .diagram svg{margin:auto;width:auto;height:auto;max-width:100%!important;display:block}#guide-atlas table{min-width:680px}#guide-atlas td,#guide-atlas th{overflow-wrap:anywhere;vertical-align:top}#guide-atlas td:first-child{min-width:95px;font-weight:600}#guide-atlas th{white-space:nowrap}#guide-atlas .work td:nth-child(1){min-width:58px;white-space:nowrap;color:#1a626b}#guide-atlas .work td:nth-child(2){min-width:167px}#guide-atlas .work td:nth-child(3){min-width:78px}#guide-atlas .work td:nth-child(4){min-width:116px}#guide-atlas .work table{min-width:868px}#guide-atlas .work td:last-child{width:47%}#guide-atlas a{font-weight:500}#guide-atlas .note{color:#46586e}#guide-atlas blockquote{margin:12px 0}#guide-atlas :is(h2,h3,summary,p,li){overflow-wrap:anywhere}#guide-atlas .table-wrap{margin:13px 0 21px}#guide-atlas :is(.diagram,.table-wrap):focus-visible,summary:focus-visible,nav a:focus-visible,a:focus-visible{outline:3px solid #4289ad;outline-offset:2px}#supply-history{padding:8px 18px;scroll-margin-top:93px}#supply-history>summary{font-size:16px}#guide-atlas .jump a{display:inline-block;margin:0 18px 5px 0}nav{gap:10px 24px}header{padding:24px max(24px,calc((100% - 1060px)/2))}header h1{margin:4px 0}#guide-atlas .topline td:first-child{white-space:nowrap;color:#18375a}#guide-atlas .topline td:nth-child(2){font-weight:600}#guide-atlas .topline td:last-child{color:#1a626b;font-weight:600}
+#guide-atlas{max-width:1160px}#guide-atlas article{padding:22px 28px}#guide-atlas h2{border:0;padding:0;margin:0 0 14px}#guide-atlas h3{margin:20px 0 8px}#guide-atlas p{margin:10px 0}#guide-atlas :is(a[id],h2,h3,details,summary){scroll-margin-top:92px}#guide-atlas a[id]{display:block}#guide-atlas summary,#supply-history>summary{color:#18375a;font-weight:600;font-size:17px;padding:12px 0;cursor:pointer}#guide-atlas details{border-top:1px solid #dbe3ec;margin:2px 0}#guide-atlas .diagram{padding:12px 6px;margin:14px 0}#model-performance-panel{overflow-x:auto;overscroll-behavior-x:contain}#model-performance-flow{min-width:720px}#guide-atlas .diagram svg{margin:auto;width:auto;height:auto;max-width:100%!important;display:block}#guide-atlas table{min-width:680px}#guide-atlas td,#guide-atlas th{overflow-wrap:anywhere;vertical-align:top}#guide-atlas td:first-child{min-width:95px;font-weight:600}#guide-atlas th{white-space:nowrap}#guide-atlas .work td:nth-child(1){min-width:58px;white-space:nowrap;color:#1a626b}#guide-atlas .work td:nth-child(2){min-width:167px}#guide-atlas .work td:nth-child(3){min-width:78px}#guide-atlas .work td:nth-child(4){min-width:116px}#guide-atlas .work table{min-width:868px}#guide-atlas .work td:last-child{width:47%}#guide-atlas a{font-weight:500}#guide-atlas .note{color:#46586e}#guide-atlas blockquote{margin:12px 0}#guide-atlas :is(h2,h3,summary,p,li){overflow-wrap:anywhere}#guide-atlas .table-wrap{margin:13px 0 21px}#guide-atlas :is(.diagram,.table-wrap):focus-visible,summary:focus-visible,nav a:focus-visible,a:focus-visible{outline:3px solid #4289ad;outline-offset:2px}#supply-history{padding:8px 18px;scroll-margin-top:93px}#supply-history>summary{font-size:16px}#guide-atlas .jump a{display:inline-block;margin:0 18px 5px 0}nav{gap:10px 24px}header{padding:24px max(24px,calc((100% - 1060px)/2))}header h1{margin:4px 0}#guide-atlas .topline td:first-child{white-space:nowrap;color:#18375a}#guide-atlas .topline td:nth-child(2){font-weight:600}#guide-atlas .topline td:last-child{color:#1a626b;font-weight:600}
 @media(max-width:760px){nav{position:static;gap:6px 15px}#guide-atlas article{padding:18px 14px}#guide-atlas h2{font-size:20px}#guide-atlas :is(a[id],h2,h3,details,summary){scroll-margin-top:8px}#guide-atlas .topline :is(table,tbody,tr,td){display:block;min-width:0;width:auto;background:none;border:0;padding:0}#guide-atlas .topline thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}#guide-atlas .topline tr{padding:11px 0;border-top:1px solid #dae4ec}#guide-atlas .topline td:first-child{display:inline-block;font-size:16px;margin-right:10px}#guide-atlas .topline td:nth-child(2){display:inline;color:#80510b}#guide-atlas .topline td:last-child:before{content:'操作示意：';font-weight:400}#supply-history{padding:6px 2px}#guide-atlas .jump a{margin-right:10px}#guide-atlas .diagram{padding:6px}header{padding:16px 18px}}
 @media print{#guide-atlas article{padding:4px}#guide-atlas details::details-content{content-visibility:visible!important;display:block!important}#guide-atlas details:not([open])>*{display:block}#guide-atlas article :is(.diagram,.table-wrap){overflow:visible}#guide-atlas .diagram svg{width:100%!important;min-width:0!important;max-height:235mm}#guide-atlas table,#guide-atlas .work table{min-width:0}#guide-atlas :is(th,td),#guide-atlas .work tr td:nth-child(n){min-width:0;white-space:normal;font-size:10px;padding:5px}#guide-atlas summary{break-after:avoid}#guide-atlas tr{break-inside:avoid}nav,#supply-history{display:none}}
-</style></head><body><header><div class="badge">SUB2API　/　产品规划　·　2026-12-22</div><h1>上游经营与服务保障</h1><p>产品看供给，站点看报价，账号管维护。这里是离线方案，不会改动线上服务。</p></header>
-<nav aria-label="图册目录"><a href="#supply-plan">日常经营</a><a href="#account-links">账号与工具</a><a href="#supply-rules">检查与切换</a><a href="#supply-snapshot">生产观察</a><a href="#supply-tasks">任务清单</a><a href="#supply-acceptance">验收与回退</a><a href="#experience">历史对照</a></nav>
+</style></head><body><header><div class="badge">SUB2API　/　产品规划　·　2026-12-24</div><h1>上游经营与服务保障</h1><p>先看哪款模型受影响，再看谁能接替。离线图册，不连接生产。</p></header>
+<nav aria-label="图册目录"><a href="#supply-plan">经营概览</a><a href="#model-desk">模型与表单</a><a href="#supply-snapshot">生产流程</a><a href="#supply-rules">检测与接替</a><a href="#supply-tasks">任务清单</a><a href="#supply-acceptance">验收与回退</a><a href="#supply-brief">提示词</a></nav>
 <main><div id="guide-atlas">
 <article id="supply-plan"><h2>先看哪些产品需要处理</h2>
-<p class="note">首页文案示意 · 根据 12 月观察整理，非实时面板。操作仅作示意。</p>
+<p class="note">2026 年 12 月 21 日生产观察 · 非实时。原 28 项完成 20 项，8 项进行中；R3 单列。进度以 <a href="STATE.md">项目状态</a> 为准。</p>
 <div class="topline"><div class="table-wrap" tabindex="0" role="region" aria-label="明细表，窄屏可横向滚动"><table>
 <thead>
 <tr>
@@ -48,28 +57,227 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </thead>
 <tbody>
 <tr>
-<td>Gemini</td>
+<td>Gemini · G3</td>
 <td>没有来源</td>
-<td>已发放访问凭据，未关联账号</td>
-<td>选择上游</td>
+<td>已发放访问凭据，关联 0 个账号</td>
+<td><a href="#source-list">选择上游</a></td>
 </tr>
 <tr>
-<td>OpenAI</td>
-<td>保障待核</td>
-<td>主力模型缺检查 · 另有价格风险</td>
-<td>查看影响</td>
+<td>OpenAI · G2</td>
+<td>模型甲待核</td>
+<td>7 天 1,807 次使用，未见匹配的答题计划；按示例保护条件会排除 3 个开启账号</td>
+<td><a href="#supply-delta">看哪项不符</a></td>
 </tr>
 <tr>
-<td>Claude</td>
-<td>缺少备用</td>
-<td>只有一个关联账号，报价待核</td>
-<td>查找备用</td>
+<td>Claude · G1</td>
+<td>备用未证实</td>
+<td>仅 1 个关联账号，报价待核</td>
+<td><a href="#quote-formula">核对报价</a></td>
 </tr>
 </tbody>
 </table></div></div>
-<p><strong>经营人员管产品，系统在批准范围内选来源。</strong> 客户买的是一个稳定售价、明确模型和能力的产品，不是某站的某个号。团队平时看产品，接入时看上游，维护时看账号。一次决定只在一个地方保存。</p>
-<p>点 OpenAI → 主力模型，先看到 <strong>“3 个账号开启调度，主力模型缺少质量检查。”</strong> 点“查看影响”再看哪个账号缺模型、哪里判题受阻、哪笔报价超限。每行一条首因，其他问题用数量展开；价格、暂停、付费和不可撤销的后果不折叠。查看不启动检测。</p>
-<details class=""><summary>五个常用入口，各管什么？</summary>
+<h4>一次只看一款模型</h4>
+<p>来源站点 → 固定组 → 账号 → 实际出站模型和用法。历史读取只查本地保存且线路相符的结果；糖果、动画、指纹各占一行，不汇成智商总分。业务请求和报价是另外两类证据。</p>
+<figure id="model-performance-panel" class="diagram" role="region" tabindex="0" aria-label="单模型表现与检测流程图；窄屏可横向滚动" aria-labelledby="model-flow-caption">
+<svg id="model-performance-flow" width="1080" height="248" viewBox="0 0 1080 248" role="img" aria-labelledby="model-flow-title model-flow-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="model-flow-title">单模型表现与可选检测流程</title><desc id="model-flow-desc">选择上游账号和实际模型用法，读取匹配的既有检测。需要主动检测时打开默认暂停的原计划表单，复用现有预算和检测器，保存后读回确认。业务流量与采购报价保持独立。</desc>
+<defs><marker id="model-flow-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0 0L9 4.5L0 9Z" fill="#66849a"/></marker></defs>
+<g font-family="system-ui, sans-serif" text-anchor="middle" fill="#18375a" stroke="#c8d8e4" stroke-width="2">
+<g transform="translate(14 26)"><rect width="166" height="76" rx="12" fill="#edf5fa"/><text x="83" y="32" stroke="none" font-size="15" font-weight="650">站点 / 固定组</text><text x="83" y="55" stroke="none" font-size="13">选择账号</text></g>
+<g transform="translate(232 26)"><rect width="166" height="76" rx="12" fill="#edf5fa"/><text x="83" y="32" stroke="none" font-size="15" font-weight="650">实际模型</text><text x="83" y="55" stroke="none" font-size="13">映射与请求用法</text></g>
+<g transform="translate(450 26)"><rect width="166" height="76" rx="12" fill="#edf5fa"/><text x="83" y="32" stroke="none" font-size="15" font-weight="650">读取已有历史</text><text x="83" y="55" stroke="none" font-size="13">不产生上游请求</text></g>
+<g transform="translate(668 26)"><rect width="166" height="76" rx="12" fill="#e8f4ef"/><text x="83" y="32" stroke="none" font-size="15" font-weight="650">三类结果分开看</text><text x="83" y="55" stroke="none" font-size="13">过 / 不符 / 错 / 未知</text></g>
+<g transform="translate(886 26)"><rect width="178" height="76" rx="12" fill="#fff5e5"/><text x="89" y="32" stroke="none" font-size="15" font-weight="650">可选打开原计划</text><text x="89" y="55" stroke="none" font-size="13">默认暂停，显示费用</text></g>
+</g>
+<g fill="none" stroke="#66849a" stroke-width="2.5" marker-end="url(#model-flow-arrow)"><path d="M180 64H222"/><path d="M398 64H440"/><path d="M616 64H658"/><path d="M834 64H876"/><path d="M975 102V143H541V111"/></g>
+<g font-family="system-ui, sans-serif" text-anchor="middle"><rect x="375" y="154" width="332" height="69" rx="12" fill="#f1f4f8" stroke="#c8d8e4" stroke-width="2"/><text x="541" y="181" fill="#18375a" font-size="14" font-weight="650">复用已有预算与检测器 · 保存后读回</text><text x="541" y="204" fill="#46586e" font-size="13">计划只针对当前账号、模型和选定类型</text></g>
+</svg>
+<figcaption id="model-flow-caption">客户请求统计按字段覆盖展示；采购倍率显示有效上游报价，不代表供应商实扣。</figcaption>
+</figure>
+<h3 id="model-desk">产品看模型，上游看分组</h3>
+<p>提案：常用入口只显示「产品」「上游」。待处理是筛选，点产品看明细，点账号回原编辑。</p>
+<p class="jump"><a href="#try-supply">试一次停供</a><a href="#form-example">看三步表单</a><a href="#source-list">上游分组</a><a href="#account-links">账号与工具</a></p>
+<details open id="model-comparison"><summary>产品 · 哪些来源能接？</summary>
+<p class="note">虚构样例 · OpenAI 轻量 · 固定售价 0.08×。同站两个组可以互补，但不是两个独立站点。</p>
+<div class="table-wrap matrix" role="region" aria-label="普通和快速档的供货组对照" tabindex="0"><table>
+<thead>
+<tr>
+<th>客户要用</th>
+<th>A · 经济 0.050×</th>
+<th>A · 经济二 0.055×</th>
+<th>B · 轻量 0.060×</th>
+<th>客户影响</th>
+<th>主动作</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>a · 普通</td>
+<td data-name="A · 经济 0.050×">a 请求失败</td>
+<td data-name="A · 经济二 0.055×">可用</td>
+<td data-name="B · 轻量 0.060×">可用</td>
+<td data-name="客户影响">2 组可接，站点不同</td>
+<td data-name="主动作">查 A 的 a</td>
+</tr>
+<tr>
+<td>b · 普通</td>
+<td data-name="A · 经济 0.050×">可用</td>
+<td data-name="A · 经济二 0.055×">可用</td>
+<td data-name="B · 轻量 0.060×">表现异常，复核中</td>
+<td data-name="客户影响">只剩 A 站</td>
+<td data-name="主动作">补跨站备用</td>
+</tr>
+<tr>
+<td>a · 快速</td>
+<td data-name="A · 经济 0.050×">快速价待核</td>
+<td data-name="A · 经济二 0.055×">未测</td>
+<td data-name="B · 轻量 0.060×">不支持</td>
+<td data-name="客户影响">已证实可接 0 组</td>
+<td data-name="主动作">核对快速价</td>
+</tr>
+</tbody></table></div>
+<a id="try-supply"></a>
+<fieldset class="trial"><legend>这组停了，谁能接？</legend>
+<label><input type="radio" id="case-now" name="scenario" checked>现在</label>
+<label><input type="radio" id="case-group" name="scenario">A 经济二停供</label>
+<label><input type="radio" id="case-site" name="scenario">A 整站故障</label>
+<label><input type="radio" id="case-wallet" name="scenario">假设共用钱包耗尽</label>
+<div aria-live="polite" aria-atomic="true">
+<div class="outcome now"><strong>现在 · b 缺跨站备用</strong><span>a 普通：A 经济二、B 轻量</span><span>b 普通：A 经济、A 经济二</span></div>
+<div class="outcome group"><strong>A 经济二停供 · 两款仍能接，核对剩余容量</strong><span>a 普通：仅 B 轻量</span><span>b 普通：仅 A 经济</span></div>
+<div class="outcome site hold"><strong>A 整站故障 · 优先给 b 补独立备用</strong><span>a 普通：仅 B 轻量</span><span>b 普通：无来源</span></div>
+<div class="outcome wallet hold"><strong>三组共用钱包耗尽 · 换独立额度</strong><span>a 普通：无来源</span><span>b 普通：无来源</span></div>
+</div></fieldset>
+<p class="note">以上只比较新请求。a 快速档始终缺少合格来源。未核实共用关系前，跨站也不算已证实的独立备用。</p>
+<details id="model-cell"><summary>看一格 · B 轻量的 b 为什么还在复核？</summary>
+<p class="note">演示数据。服务记录属于过去 24 小时，当前复核尚未完成。</p>
+<div class="table-wrap" role="region" tabindex="0" aria-label="结论，窄屏可横向滚动"><table>
+<thead>
+<tr>
+<th>结论</th>
+<th>人员看到的依据</th>
+<th>操作</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>表现待复核</td>
+<td>近期 1 次格式不符；同版本独立对照待完成。a 未受影响</td>
+<td>查看复核计划</td>
+</tr>
+<tr>
+<td>身份已核 · 普通文字</td>
+<td>示例假设已有可追溯的版本回执，工具、快速档不在本次内</td>
+<td>展开凭据来源、有效期和用法，不露密钥</td>
+</tr>
+<tr>
+<td>本档预计能覆盖</td>
+<td>假定同基价、无附加费。售价 0.080×，10% 毛利和 5% 预留，上限 0.068×，报价 0.060×</td>
+<td>核对各项和临期时间；不以余量证明实付利润</td>
+</tr>
+<tr>
+<td>近 24 小时 · 历史表现</td>
+<td>受理 100 次，完整 97 次，中断 2 次，结果未知 1 次；首字 P95 为 3 秒（97 次有记录）</td>
+<td>展开客户等待和每次尝试</td>
+</tr>
+<tr>
+<td>缓存报告不足</td>
+<td>可比报告 30/100，读到缓存 24/30；读取 6 万 / 可比输入 10 万</td>
+<td>不给「全量命中 80%」结论</td>
+</tr>
+</tbody></table></div>
+</details>
+<details id="pool-options"><summary>为什么不按倍率手工建池，或一款模型建一个销售组？</summary>
+<p><strong>什么时候另卖一款产品？</strong> 只换采购价、站点或账号，客户约定相同，就在原产品下加来源。对外售价、模型、能力或承诺有实际差别才考虑分售。采购更贵不代表质量更好。</p>
+<p><strong>哪些线路可以并行？</strong> 看「正在接单、合格待命、暂不可用」。新会话分散，健康会话留在原来源。要承诺抗整站故障，先移除最大站点做预演，看剩余独立容量是否仍够高峰使用。</p>
+<div class="table-wrap" role="region" tabindex="0" aria-label="选择依据，窄屏可横向滚动"><table>
+<thead>
+<tr>
+<th>选择依据</th>
+<th>手工建倍率池</th>
+<th>每个模型再建销售组</th>
+<th>推荐：固定产品下按模型算可用来源</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>a 不可用、b 正常</td>
+<td>停整组误伤 b，继续用可能把 a 发给坏来源</td>
+<td>能隔离，但定价和授权要反复维护</td>
+<td>只排除受影响的 a，b 不动</td>
+</tr>
+<tr>
+<td>同站多组、同时服务多产品</td>
+<td>复制后容易重复算容量</td>
+<td>每个组要重新处理共享限制</td>
+<td>登记一次，按产品分别核价授权，共算实际额度</td>
+</tr>
+<tr>
+<td>涨价或证据过期</td>
+<td>人工移池，可能改动老会话</td>
+<td>多处追改</td>
+<td>重算受影响部分，保留原产品和历史账</td>
+</tr>
+</tbody></table></div>
+<p><strong>不要把 100 站铺成 100 列。</strong> 默认每个模型一行，显示「可用组 / 可用站 / 已证实独立备用」「最近完成」「客户等待」「费用风险」和一个动作。仅比较时选 2–4 个组并排；手机按模型纵排。点单元格看判定依据、有效期、影响产品及下一步。上游表反向按厂商、倍率区间、模型、用法、产品或问题筛选，按站点折叠。未选产品只列报价与实测，不打「可卖」标签。</p>
+</details>
+</details>
+<details id="product-form"><summary>三步表单 · 卖什么 → 谁能供 → 看影响</summary>
+<a id="form-example"></a>
+<p class="note">只读表单样例 · 已登记 A、B 站。新增账号在原账号管理，调整售价在原销售分组。</p>
+<div class="form-view">
+<dl><dt>1　卖什么</dt><dd><b>产品</b>OpenAI 轻量</dd><dd><b>服务范围</b>a、b · 普通文字</dd><dd><b>售价与保护（假设同基价）</b>0.08× · 毛利 10% · 预留 5%<br>采购上限 0.068×</dd></dl>
+<dl><dt>2　允许谁供</dt><dd><b>已选 2 站 3 组</b>A 经济　0.050×<br>A 经济二　0.055×<br>B 轻量　0.060×</dd><dd><b>未纳入</b>A 标准　0.10× · 超上限<br>A 高倍率　0.20× · 超上限</dd></dl>
+<dl><dt>3　看影响</dt><dd><b>现在 → 去掉 A 经济二</b>a 普通　2 组 → 1 组<br>b 普通　2 组 → 1 组</dd><dd><b>处理建议</b>先不移除，给 b 补跨站备用。</dd><dd><b>仅预览</b>无新增检测，未改成员。</dd></dl>
+</div>
+<p><strong>保存范围、启动付费检查、开启自动维护分别确认。</strong> 超出所选范围、将失去最后来源或数据过期时，先复核。</p>
+<details id="form-fields"><summary>接入、补检查和处理例外，各需要填什么？</summary>
+<div class="table-wrap" role="region" tabindex="0" aria-label="所在步骤，窄屏可横向滚动"><table>
+<thead>
+<tr>
+<th>所在步骤</th>
+<th>运营填写或选择</th>
+<th>系统直接显示</th>
+<th>主动作与保护</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>接上游</td>
+<td>站点 A、厂商、供应商固定组、已有账号</td>
+<td>账号绑定、本人报价及期限、共用额度、组名冲突</td>
+<td>登记；未确认固定组仅保留待核，不自动上架</td>
+</tr>
+<tr>
+<td>1 卖什么</td>
+<td>原产品、模型勾选、普通/快速/工具、固定售价、最低毛利与预留</td>
+<td>有效价、折扣下限、采购上限；改价回原分组</td>
+<td>核算；不保存假设</td>
+</tr>
+<tr>
+<td>2 允许谁供</td>
+<td>勾选具体站点与固定组，核对所选模型和用法</td>
+<td>可复用检查、缺项、过期、预计调用和支出、共用额度</td>
+<td>看影响；额外纳入未选组则阻止提交</td>
+</tr>
+<tr>
+<td>3 会改变什么</td>
+<td>默认只预览；另选一次调整、只维护已核账号或允许已批来源接纳新账号</td>
+<td>按模型列可接前后、最后备用、受影响产品、人工限制</td>
+<td>确认本次范围并重读；失去最后供给时停止新接管</td>
+</tr>
+<tr>
+<td>补检查</td>
+<td>单独确认范围、费用预算、独立判题与有效期</td>
+<td>列全部实际被测对象，含暂停和未入池账号；有空档给时长</td>
+<td>只启动批准的检查，不顺带开自动维护</td>
+</tr>
+<tr>
+<td>处置例外</td>
+<td>选中一项异常</td>
+<td>原因、已采取动作、影响模型、下次复查、人工限制</td>
+<td>只复查受影响项，返回原行核实；未解决不消失</td>
+</tr>
+</tbody></table></div>
+</details>
+</details>
+<details><summary>原有五个去向，各管什么？</summary>
 <div class="table-wrap" tabindex="0" role="region" aria-label="明细表，窄屏可横向滚动"><table>
 <thead>
 <tr>
@@ -112,7 +320,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </tr>
 </tbody>
 </table></div>
-<p><strong>这是供应业务的五个常用入口，不是全站只留五项。</strong> 经营概览不替换原全站仪表盘；页内只显示当前位置、返回和相关动作，不再横排所有工具。新手只见“可用来源、备用、价格待核、需要处理”；“池、线路、资格门、指纹、倍率字段、执行版本”留在查看依据里。</p>
+<p><strong>上表是原有五个去向的责任划分，不是五个并排的新菜单。</strong> 经营概览不替换全站仪表盘。原书签、角色权限、15 项工具偏好保留。运行明细、渠道配置和完整视图放在「更多」。</p>
 </details>
 <details class=""><summary>第一次接入、准备产品、处理故障</summary>
 <p><strong>三个日常流程</strong></p>
@@ -123,8 +331,9 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </ol>
 <p><strong>100 站点如何起步。</strong> 不要求逐站重填。复用账号管理原有的导入、搜索和批量选择，从“待认领”开始；同址只是建议，按站点确认后再匹配厂商、固定组和账号。能确定的预填，只让人处理冲突、缺价和权限问题。先看“本次选中 / 可登记 / 需核对 / 已登记”；明确选本页还是全部筛选结果，跨页选择绑定预览的对象与版本，筛选变化不扩大选中范围。提交前展示影响，按账号分别回读，失败项保留选择；结果未知先重查，不把整个批次重做。导入账号不代表已登记，更不代表已上架。</p>
 </details>
-<details class=""><summary>上游分组怎样打包成销售产品？</summary>
-<p><strong>上游清册展开示意</strong>（虚构数据，用于验收）：</p>
+<details id="source-products"><summary>上游 · 从同一批固定组反查产品</summary>
+<a id="source-list"></a>
+<p class="note">虚构样例 · 轻量产品批准两站三个组。a、b 普通请求各有两个合格组，组合不同。提价或改组须重新核对。</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="明细表，窄屏可横向滚动"><table>
 <thead>
 <tr>
@@ -135,38 +344,37 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <th>服务产品或动作</th>
 </tr>
 </thead>
-<tbody>
-<tr>
-<td>A · OpenAI · 经济组</td>
-<td>2 个账号 · 模型甲普通</td>
-<td>0.05×</td>
-<td>该档合格；工具未测</td>
-<td>OpenAI 轻量 · 查看账号</td>
+<tbody><tr>
+<td>A · OpenAI · 经济</td>
+<td>2 个账号 · 普通</td>
+<td>0.050×</td>
+<td>a 不通，b 可用</td>
+<td>OpenAI 轻量 · 查 a</td>
 </tr>
 <tr>
-<td>A · OpenAI · 经济二组</td>
-<td>1 个账号 · 模型甲普通</td>
+<td>A · OpenAI · 经济二</td>
+<td>1 个账号 · 普通</td>
 <td>0.055×</td>
-<td>该档合格；与经济组共站</td>
-<td>OpenAI 轻量 · 同站备选</td>
+<td>a、b 可用；与经济组共站</td>
+<td>OpenAI 轻量 · 看共用额度</td>
 </tr>
 <tr>
-<td>B · OpenAI · 标准一组</td>
-<td>1 个账号 · 模型甲普通</td>
-<td>0.06×</td>
-<td>该档合格；独立性另核</td>
-<td>OpenAI 轻量 · 跨站备选</td>
+<td>B · OpenAI · 轻量</td>
+<td>1 个账号 · 普通</td>
+<td>0.060×</td>
+<td>a 可用，b 待复核</td>
+<td>OpenAI 轻量 · 查看复核</td>
 </tr>
 <tr>
-<td>A · OpenAI · 标准组</td>
-<td>1 个账号 · 模型甲普通</td>
+<td>A · OpenAI · 标准</td>
+<td>1 个账号 · a 普通</td>
 <td>0.10×</td>
 <td>通过标准档要求</td>
 <td>OpenAI 标准</td>
 </tr>
 <tr>
-<td>A · OpenAI · 高倍率组</td>
-<td>1 个账号 · 模型甲快速</td>
+<td>A · OpenAI · 高倍率</td>
+<td>1 个账号 · a 快速</td>
 <td>0.20×</td>
 <td>快速档计费缺项</td>
 <td>核对价格</td>
@@ -178,8 +386,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <td>不与 OpenAI 混用</td>
 <td>查看对应厂商产品</td>
 </tr>
-</tbody>
-</table></div>
+</tbody></table></div>
 <p>同一站点显示一次，未登记的旧账号集中在“待认领”，不虚构站点。矩阵直接筛厂商、模型、倍率区间、问题和已供产品；点开任一模型行，看到身份依据、质量、可用性、价格、近况、缓存、检查时间与原始记录。没有产品上下文时只给事实，不显示泛化的“可加入”或“不赚钱”。</p>
 <div class="diagram" id="figure-1" tabindex="0" role="region" aria-label="图 1 · 多站点、多倍率与固定售价，窄屏可横向滚动"><svg aria-roledescription="flowchart-v2" role="img" viewBox="-8 -8 683.9765625 406" style="width:684px;min-width:684px" xmlns="http://www.w3.org/2000/svg" width="100%" id="opsflow1" aria-labelledby="opsflow1-label opsflow1-desc"><title id="opsflow1-label">图 1 · 多站点、多倍率与固定售价</title><desc id="opsflow1-desc">A 站两组和 B 站一组向轻量产品供给，标准组独立，快速档费用待核。</desc><style>#opsflow1{font-family:Microsoft YaHei,sans-serif;font-size:16px;fill:#17344f;}#opsflow1 .error-icon{fill:#fff7e8;}#opsflow1 .error-text{fill:#000817;stroke:#000817;}#opsflow1 .edge-thickness-normal{stroke-width:2px;}#opsflow1 .edge-thickness-thick{stroke-width:3.5px;}#opsflow1 .edge-pattern-solid{stroke-dasharray:0;}#opsflow1 .edge-pattern-dashed{stroke-dasharray:3;}#opsflow1 .edge-pattern-dotted{stroke-dasharray:2;}#opsflow1 .marker{fill:#526d86;stroke:#526d86;}#opsflow1 .marker.cross{stroke:#526d86;}#opsflow1 svg{font-family:Microsoft YaHei,sans-serif;font-size:16px;}#opsflow1 .label{font-family:Microsoft YaHei,sans-serif;color:#17344f;}#opsflow1 .cluster-label text{fill:#000817;}#opsflow1 .cluster-label span,#opsflow1 p{color:#000817;}#opsflow1 .label text,#opsflow1 span,#opsflow1 p{fill:#17344f;color:#17344f;}#opsflow1 .node rect,#opsflow1 .node circle,#opsflow1 .node ellipse,#opsflow1 .node polygon,#opsflow1 .node path{fill:#e9f2ff;stroke:#7fa2c9;stroke-width:1px;}#opsflow1 .flowchart-label text{text-anchor:middle;}#opsflow1 .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#opsflow1 .node .label{text-align:center;}#opsflow1 .node.clickable{cursor:pointer;}#opsflow1 .arrowheadPath{fill:#0b0b0b;}#opsflow1 .edgePath .path{stroke:#526d86;stroke-width:2.0px;}#opsflow1 .flowchart-link{stroke:#526d86;fill:none;}#opsflow1 .edgeLabel{background-color:#f5f9fd;text-align:center;}#opsflow1 .edgeLabel rect{opacity:0.5;background-color:#f5f9fd;fill:#f5f9fd;}#opsflow1 .labelBkg{background-color:rgba(245, 249, 253, 0.5);}#opsflow1 .cluster rect{fill:#fff7e8;stroke:hsl(39.1304347826, 60%, 85.4901960784%);stroke-width:1px;}#opsflow1 .cluster text{fill:#000817;}#opsflow1 .cluster span,#opsflow1 p{color:#000817;}#opsflow1 div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:Microsoft YaHei,sans-serif;font-size:12px;background:#fff7e8;border:1px solid hsl(39.1304347826, 60%, 85.4901960784%);border-radius:2px;pointer-events:none;z-index:100;}#opsflow1 .flowchartTitleText{text-anchor:middle;font-size:18px;fill:#17344f;}#opsflow1 :root{--mermaid-font-family:"trebuchet ms",verdana,arial,sans-serif;}</style><g><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="6" viewBox="0 0 10 10" class="marker flowchart" id="opsflow1_flowchart-pointEnd"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 0 L 10 5 L 0 10 z"></path></marker><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="4.5" viewBox="0 0 10 10" class="marker flowchart" id="opsflow1_flowchart-pointStart"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 5 L 10 10 L 10 0 z"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="11" viewBox="0 0 10 10" class="marker flowchart" id="opsflow1_flowchart-circleEnd"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="-1" viewBox="0 0 10 10" class="marker flowchart" id="opsflow1_flowchart-circleStart"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="12" viewBox="0 0 11 11" class="marker cross flowchart" id="opsflow1_flowchart-crossEnd"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="-1" viewBox="0 0 11 11" class="marker cross flowchart" id="opsflow1_flowchart-crossStart"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><g class="root"><g class="clusters"></g><g class="edgePaths"><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-A LE-L" id="opsflow1-L-A-L-0" d="M398.152,29.799L375.393,34.332C352.633,38.866,307.113,47.933,284.354,55.083C261.594,62.233,261.594,67.467,261.594,70.083L261.594,72.7"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-B LE-M" id="opsflow1-L-B-M-0" d="M58.625,36L58.625,39.5C58.625,43,58.625,50,58.625,56.117C58.625,62.233,58.625,67.467,58.625,70.083L58.625,72.7"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-A LE-N" id="opsflow1-L-A-N-0" d="M460.699,36L461.343,39.5C461.987,43,463.275,50,463.919,56.117C464.563,62.233,464.563,67.467,464.563,70.083L464.563,72.7"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-A LE-X" id="opsflow1-L-A-X-0" d="M516.621,32.925L532.546,36.937C548.471,40.95,580.322,48.975,596.247,55.604C612.172,62.233,612.172,67.467,612.172,70.083L612.172,72.7"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-L LE-V" id="opsflow1-L-L-V-0" d="M261.594,114L261.594,117.5C261.594,121,261.594,128,269.241,134.662C276.888,141.325,292.183,147.65,299.83,150.812L307.478,153.975"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-M LE-V" id="opsflow1-L-M-V-0" d="M58.625,114L58.625,117.5C58.625,121,58.625,128,88.712,135.447C118.799,142.894,178.973,150.789,209.06,154.736L239.147,158.683"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-N LE-V" id="opsflow1-L-N-V-0" d="M464.563,114L464.563,117.5C464.563,121,464.563,128,455.642,134.702C446.722,141.403,428.882,147.806,419.962,151.008L411.042,154.21"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-X LE-V" id="opsflow1-L-X-V-0" d="M612.172,114L612.172,117.5C612.172,121,612.172,128,588.917,135.039C565.662,142.078,519.152,149.156,495.897,152.695L472.642,156.234"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-V LE-P" id="opsflow1-L-V-P-0" d="M296.897,192L279.687,197.25C262.477,202.5,228.057,213,210.847,222.617C193.637,232.233,193.637,240.967,193.637,245.333L193.637,249.7"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-V LE-Q" id="opsflow1-L-V-Q-0" d="M361.232,192L362.786,197.25C364.341,202.5,367.45,213,369.004,222.617C370.559,232.233,370.559,240.967,370.559,245.333L370.559,249.7"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-V LE-W" id="opsflow1-L-V-W-0" d="M420.127,192L438.859,197.25C457.591,202.5,495.055,213,513.787,224.367C532.52,235.733,532.52,247.967,532.52,254.083L532.52,260.2"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-P LE-D" id="opsflow1-L-P-D-0" d="M193.637,312L193.637,315.5C193.637,319,193.637,326,200.767,332.644C207.898,339.287,222.159,345.575,229.289,348.718L236.42,351.862"></path><path marker-end="url(#opsflow1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-Q LE-D" id="opsflow1-L-Q-D-0" d="M370.559,312L370.559,315.5C370.559,319,370.559,326,363.428,332.644C356.298,339.287,342.036,345.575,334.906,348.718L327.775,351.862"></path></g><g class="edgeLabels"><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g transform="translate(193.63671875, 223.5)" class="edgeLabel"><g transform="translate(-64, -10.5)" class="label"><foreignObject height="21" width="128"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">已批准且逐项合格</span></div></foreignObject></g></g><g transform="translate(370.55859375, 223.5)" class="edgeLabel"><g transform="translate(-64, -10.5)" class="label"><foreignObject height="21" width="128"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">已批准且逐项合格</span></div></foreignObject></g></g><g transform="translate(532.51953125, 223.5)" class="edgeLabel"><g transform="translate(-56, -10.5)" class="label"><foreignObject height="21" width="112"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">快速档费用待核</span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g></g><g class="nodes"><g transform="translate(457.38671875, 18)" data-id="A" data-node="true" id="opsflow1-flowchart-A-0" class="node default default flowchart-label"><rect height="36" width="118.46875" y="-18" x="-59.234375" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-51.734375, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="103.46875"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">A 站 · OpenAI</span></div></foreignObject></g></g><g transform="translate(261.59375, 96)" data-id="L" data-node="true" id="opsflow1-flowchart-L-1" class="node default default flowchart-label"><rect height="36" width="222.328125" y="-18" x="-111.1640625" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-103.6640625, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="207.328125"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">0.05× 与 0.055× 两个固定组</span></div></foreignObject></g></g><g transform="translate(58.625, 18)" data-id="B" data-node="true" id="opsflow1-flowchart-B-2" class="node default default flowchart-label"><rect height="36" width="117.25" y="-18" x="-58.625" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-51.125, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="102.25"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">B 站 · OpenAI</span></div></foreignObject></g></g><g transform="translate(58.625, 96)" data-id="M" data-node="true" id="opsflow1-flowchart-M-3" class="node default default flowchart-label"><rect height="36" width="111.609375" y="-18" x="-55.8046875" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-48.3046875, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="96.609375"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">0.06× 固定组</span></div></foreignObject></g></g><g transform="translate(464.5625, 96)" data-id="N" data-node="true" id="opsflow1-flowchart-N-5" class="node default default flowchart-label"><rect height="36" width="111.609375" y="-18" x="-55.8046875" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-48.3046875, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="96.609375"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">0.10× 固定组</span></div></foreignObject></g></g><g transform="translate(612.171875, 96)" data-id="X" data-node="true" id="opsflow1-flowchart-X-7" class="node default default flowchart-label"><rect height="36" width="111.609375" y="-18" x="-55.8046875" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-48.3046875, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="96.609375"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">0.20× 固定组</span></div></foreignObject></g></g><g transform="translate(355.90234375, 174)" data-id="V" data-node="true" id="opsflow1-flowchart-V-9" class="node default default flowchart-label"><rect height="36" width="223" y="-18" x="-111.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-104, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="208"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">按来源、模型与档位分别核验</span></div></foreignObject></g></g><g transform="translate(193.63671875, 283.5)" data-id="P" data-node="true" id="opsflow1-flowchart-P-17" class="node default default flowchart-label"><rect height="57" width="140.921875" y="-28.5" x="-70.4609375" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-62.9609375, -21)" style="" class="label"><rect></rect><foreignObject height="42" width="125.921875"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">轻量 · 售价 0.08×<br>两站三个组</span></div></foreignObject></g></g><g transform="translate(370.55859375, 283.5)" data-id="Q" data-node="true" id="opsflow1-flowchart-Q-19" class="node default default flowchart-label"><rect height="57" width="140.921875" y="-28.5" x="-70.4609375" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-62.9609375, -21)" style="" class="label"><rect></rect><foreignObject height="42" width="125.921875"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">标准 · 售价 0.15×<br>另一个产品</span></div></foreignObject></g></g><g transform="translate(532.51953125, 283.5)" data-id="W" data-node="true" id="opsflow1-flowchart-W-21" class="node default default flowchart-label"><rect height="36" width="111" y="-18" x="-55.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-48, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="96"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">只暂停该范围</span></div></foreignObject></g></g><g transform="translate(282.09765625, 372)" data-id="D" data-node="true" id="opsflow1-flowchart-D-23" class="node default default flowchart-label"><rect height="36" width="207" y="-18" x="-103.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-96, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="192"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">客户使用原产品和访问凭据</span></div></foreignObject></g></g></g></g></g></svg></div>
 
@@ -413,6 +620,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </details>
 </article>
 <article id="supply-rules"><h2>核对来源、保护价格、安全接替</h2>
+<p class="jump"><a href="#model-evidence">限制哪款模型</a><a href="#quote-formula">会不会亏</a><a href="#fixed-source-failover">能不能换号</a><a href="#compare-magpie">Magpie 对照</a></p>
 <p><strong>先把这五个事实分开：</strong> 已登记 ≠ 已批准 ≠ 该模型已合格 ≠ 此刻有空位 ≠ 客户已经收到完整结果。检查和监测提供依据，批准范围由运营决定，发送前由原网关最后核对。目标是浏览这些结论时不产生任何上游请求。</p>
 <ul>
 <li><strong>监测</strong>看客户实际用得怎样。没流量就写“暂无使用记录”，不推断稳定或故障。</li>
@@ -460,8 +668,73 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </tbody>
 </table></div>
 </details>
+<details id="model-checks"><summary>一组多个模型，怎样只停出问题的那一个？</summary>
+<a id="model-evidence"></a>
+<figure class="trace" id="figure-10">
+<figcaption>目标流程 · 同一来源内，a 和 b 分开核对</figcaption>
+<div class="step"><strong>产品承诺的模型 ＋ 实际使用的模型</strong>对应站点、采购组、账号、实际发送的型号与用法</div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="fork">
+<div class="hold"><strong>身份缺证</strong>标「待核对」，不进入承诺真实型号的产品。</div>
+<div class="hold"><strong>确认错模</strong>立即停该来源的对应模型，核对映射。</div>
+<div class="go"><strong>身份相符 → 继续</strong>看连接、能力、答案和独立参考。</div>
+</div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="fork">
+<div class="hold"><strong>判题故障或预算用完</strong>不判错、不续期。修复依赖，过期仍缺证则待核。</div>
+<div class="hold"><strong>a 不通或持续退化</strong>只限制受影响的 a，保留 b；按授权复测。</div>
+<div class="go"><strong>符合要求 → 核价</strong>同模型、同档位核分项价与缓存要求。缺项或超限不接。</div>
+</div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="step"><strong>通过的范围：核对授权、实际成员和空位 → 发送前复核</strong>记录客户是否收到完整结果、缓存、等待和费用。</div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="step"><strong>异常、恢复或即将过期 → 返回同一模型复查</strong>只撤销本次规则造成的限制。旧线路的迟到结果不恢复新线路。</div>
+</figure>
+<div class="table-wrap" role="region" tabindex="0" aria-label="每种检查该落在哪里"><table>
+<thead>
+<tr>
+<th>检查</th>
+<th>证据最小归属</th>
+<th>能确定什么</th>
+<th>不应触发什么</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>钱包、登录、共用额度</td>
+<td>站点钱包或确切凭据</td>
+<td>失效影响哪些账号、还可并发多少</td>
+<td>不按模型重复查余额，不把余额失败算模型降级</td>
+</tr>
+<tr>
+<td>组和报价</td>
+<td>供应商固定组、账号、适用价目及版本</td>
+<td>声明、实际选组、费用回执各自是否匹配</td>
+<td>不用本地同号组或余额成功代替固定组确认</td>
+</tr>
+<tr>
+<td>连接、可用性</td>
+<td>具体线路与实际出站模型、协议和用法</td>
+<td>a 不通时 b 仍能接；快速档不代表普通档</td>
+<td>不以一个 503 停站，不把连接通写成能力通过</td>
+</tr>
+<tr>
+<td>身份、行为、能力</td>
+<td>固定组、账号线路版本、出站模型、用法、检测模板</td>
+<td>身份依据；对照是否异常；函数调用和返回是否可用</td>
+<td>不把自报名、相似输出、单次答对当认证；不借文字结果放行工具</td>
+</tr>
+<tr>
+<td>服务体验</td>
+<td>客户产品、模型、用法、时间窗，关联每次真实尝试</td>
+<td>客户是否完成、何处变慢、是否接替、成本和缓存</td>
+<td>不拿探测冒充客户流量，不拿最后一个账号替代全部尝试</td>
+</tr>
+</tbody></table></div>
+<p><strong>同一组 a、b 都通但 a 表现下降时</strong>：冻结版本和用法，比较同模板、同上下文档、同推理设置的多题结果与独立参考。分开记录正确性、格式遵循、工具参数与往返；保留样本数、基线版本和判题来源。单样本偏差标「待复核」，先按产品风险暂停新增分配并做授权复测；判题故障不触发劣化处置。达到经批准的样本量和连续失败标准才判持续下降，复测达恢复线再小量接新会话。明确错模立即排除。参考组须与被测来源和处置范围独立；排除本账号还不够。</p>
+<p><strong>防止误伤。</strong> <a href="../../backend/internal/repository/account_quality_isolation.go">原模型隔离</a>按映射后的模型归并别名，已有整组移出规则也会影响正常模型。把「某产品的 a 快速档不能接」交给原产品逐请求限制；仅确认整款实际模型有问题且处置范围相同时才用模型隔离。共用账号的另一产品、b、普通档逐项验证；缺少足够细的限制能力先阻止该范围新接管，不自动把 17 条旧规则改成新动作。原规则仍持有限制时先核归属，恢复只撤自己造成的限制。</p>
+</details>
 <details class=""><summary>模型是不是真的？检查怎么安排、谁付费？</summary>
-<p><strong>验真分两步。</strong> 先排除错模型、能力缺失、不可比较的映射，再展示可验证的身份依据、有效期、参考行为和异常变化。现有严格资格检查包括价格、账号控制、答案、可用性、分项价格、模型行为、登记、来源组、缓存九项，<code>ModelIdentity</code> 仍为 <code>unknown</code>。因此即使全部通过也不叫“原厂已认证”。真实身份是目标产品的独立要求，不能把现有行为检测改名当作完成。参考来源需可追溯、与被测来源独立，且不会被同批处置清空；无合适参考时保留待核，不将全组判为答错。</p>
+<p><strong>身份与表现是两道不同的判断。</strong> <a href="../../backend/internal/service/procurement_qualification.go">现有严格资格</a>包括价格、账号控制、答案、可用性、分项价格、模型行为、登记、来源组、缓存九项；<a href="../../backend/internal/service/procurement_quality.go">行为读取</a>明确按 <code>ModelIdentity=unknown</code> 处理。九项通过也不等于原厂认证。U12 要增加独立身份证据判断，保留原行为语义，不能只改字段文字。按来源记录可追溯的厂商或获认可的供应链证明、可核对的请求与模型版本、有效期及撤销条件。身份依据由运营与接入方约定，普通中转自报只标「上游声明」。没有可信依据，不以真实型号出售该范围。</p>
 <p><strong>现在从哪里查？</strong> 经营概览或待处理 → 查看详情 → 看缺口靠前的模型。近 7 天用量前 20 与明确承诺合并，低频承诺也按实际用量显示。最多展示 100 项，超出时标资料不全。暂无支持账号 → 核对来源；未安排答题 → 点账号名核对计划；计划待核 → 先刷新。查看不会发起测试，已安排不等于通过。</p>
 <p><strong>检查安排。</strong> 从产品承诺模型清单和真实流量并集发现漏检，高用量未覆盖、唯一供给、即将过期和故障恢复优先，也为低频范围保留轮次。先核对已有证据和廉价元数据，再排连接、可用性、质量与独立判题，按需要测行为、缓存冷暖和工具往返。每种证据单独设适用范围、来源、时间和失效条件；测试请求不替代客户完成。接入变更、价格变更、证据将过期、实际异常都会触发受影响范围重算，不为每个产品重复跑同一测试。</p>
 <ul>
@@ -479,7 +752,8 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <li>额度恢复 → 原计划再检测 → 按新结果处理。刷新只读，不会重发。用量未知要单独核对，不能当零。</li>
 </ol>
 </details>
-<details class=""><summary>怎样知道售价能不能覆盖成本？</summary>
+<details id="quote-guide"><summary>怎样知道售价能不能覆盖成本？</summary>
+<a id="quote-formula"></a>
 <p><strong>价格的两道核对，复用同一套计费规则。</strong> 第一层沿用现有倍率条件 <code>尝试时准入倍率 ≤ 请求时有效售价倍率 × (1 − 最低毛利率 − 预留率)</code>，还须处在批准采购区间。准入值、上游报价、报表估算分列；自动同步要求有效单组并保守取值。第二层用同一模型、档位、计费单位和版本核对真实可收取单价与预计成本。服务中换来源不能改变用户适用单价，但总费用仍按实际用量计算。</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="明细表，窄屏可横向滚动"><table>
 <thead>
@@ -508,7 +782,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <details class=""><summary>什么时候换账号、换组或换站？</summary>
 <div class="diagram" id="figure-4" tabindex="0" role="region" aria-label="图 4 · 有边界的故障接替，窄屏可横向滚动"><svg aria-roledescription="flowchart-v2" role="img" viewBox="-8 -8 825 1606" style="width:825px;min-width:825px" xmlns="http://www.w3.org/2000/svg" width="100%" id="opsflow4" aria-labelledby="opsflow4-label opsflow4-desc"><title id="opsflow4-label">图 4 · 有边界的故障接替</title><desc id="opsflow4-desc">优先健康原会话；可安全重试再选同产品合格账号，已输出或提交不明不重放。</desc><style>#opsflow4{font-family:Microsoft YaHei,sans-serif;font-size:16px;fill:#17344f;}#opsflow4 .error-icon{fill:#fff7e8;}#opsflow4 .error-text{fill:#000817;stroke:#000817;}#opsflow4 .edge-thickness-normal{stroke-width:2px;}#opsflow4 .edge-thickness-thick{stroke-width:3.5px;}#opsflow4 .edge-pattern-solid{stroke-dasharray:0;}#opsflow4 .edge-pattern-dashed{stroke-dasharray:3;}#opsflow4 .edge-pattern-dotted{stroke-dasharray:2;}#opsflow4 .marker{fill:#526d86;stroke:#526d86;}#opsflow4 .marker.cross{stroke:#526d86;}#opsflow4 svg{font-family:Microsoft YaHei,sans-serif;font-size:16px;}#opsflow4 .label{font-family:Microsoft YaHei,sans-serif;color:#17344f;}#opsflow4 .cluster-label text{fill:#000817;}#opsflow4 .cluster-label span,#opsflow4 p{color:#000817;}#opsflow4 .label text,#opsflow4 span,#opsflow4 p{fill:#17344f;color:#17344f;}#opsflow4 .node rect,#opsflow4 .node circle,#opsflow4 .node ellipse,#opsflow4 .node polygon,#opsflow4 .node path{fill:#e9f2ff;stroke:#7fa2c9;stroke-width:1px;}#opsflow4 .flowchart-label text{text-anchor:middle;}#opsflow4 .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#opsflow4 .node .label{text-align:center;}#opsflow4 .node.clickable{cursor:pointer;}#opsflow4 .arrowheadPath{fill:#0b0b0b;}#opsflow4 .edgePath .path{stroke:#526d86;stroke-width:2.0px;}#opsflow4 .flowchart-link{stroke:#526d86;fill:none;}#opsflow4 .edgeLabel{background-color:#f5f9fd;text-align:center;}#opsflow4 .edgeLabel rect{opacity:0.5;background-color:#f5f9fd;fill:#f5f9fd;}#opsflow4 .labelBkg{background-color:rgba(245, 249, 253, 0.5);}#opsflow4 .cluster rect{fill:#fff7e8;stroke:hsl(39.1304347826, 60%, 85.4901960784%);stroke-width:1px;}#opsflow4 .cluster text{fill:#000817;}#opsflow4 .cluster span,#opsflow4 p{color:#000817;}#opsflow4 div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:Microsoft YaHei,sans-serif;font-size:12px;background:#fff7e8;border:1px solid hsl(39.1304347826, 60%, 85.4901960784%);border-radius:2px;pointer-events:none;z-index:100;}#opsflow4 .flowchartTitleText{text-anchor:middle;font-size:18px;fill:#17344f;}#opsflow4 :root{--mermaid-font-family:"trebuchet ms",verdana,arial,sans-serif;}</style><g><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="6" viewBox="0 0 10 10" class="marker flowchart" id="opsflow4_flowchart-pointEnd"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 0 L 10 5 L 0 10 z"></path></marker><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="4.5" viewBox="0 0 10 10" class="marker flowchart" id="opsflow4_flowchart-pointStart"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 5 L 10 10 L 10 0 z"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="11" viewBox="0 0 10 10" class="marker flowchart" id="opsflow4_flowchart-circleEnd"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="-1" viewBox="0 0 10 10" class="marker flowchart" id="opsflow4_flowchart-circleStart"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="12" viewBox="0 0 11 11" class="marker cross flowchart" id="opsflow4_flowchart-crossEnd"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="-1" viewBox="0 0 11 11" class="marker cross flowchart" id="opsflow4_flowchart-crossStart"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><g class="root"><g class="clusters"></g><g class="edgePaths"><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-R LE-V" id="opsflow4-L-R-V-0" d="M531.75,36L531.75,39.5C531.75,43,531.75,50,531.813,56.2C531.876,62.4,532.001,67.801,532.064,70.501L532.127,73.201"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-V LE-K" id="opsflow4-L-V-K-0" d="M474.255,231.505L455.963,246.338C437.67,261.17,401.085,290.835,382.793,310.034C364.5,329.233,364.5,337.967,364.5,342.333L364.5,346.7"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-V LE-C" id="opsflow4-L-V-C-0" d="M594.508,227.242L616.924,242.785C639.339,258.328,684.169,289.414,706.585,313.207C729,337,729,353.5,729,368.25C729,383,729,396,729,409C729,422,729,435,729,449.75C729,464.5,729,481,729,497.5C729,514,729,530.5,729,547C729,563.5,729,580,729,608.417C729,636.833,729,677.167,729,717.5C729,757.833,729,798.167,729,841.167C729,884.167,729,929.833,729,975.5C729,1021.167,729,1066.833,723.816,1094.326C718.633,1121.819,708.265,1131.138,703.082,1135.797L697.898,1140.457"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-C LE-F" id="opsflow4-L-C-F-0" d="M662.25,1201L662.25,1206.25C662.25,1211.5,662.25,1222,640.073,1243.132C617.896,1264.264,573.541,1296.028,551.364,1311.91L529.187,1327.792"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-F LE-X" id="opsflow4-L-F-X-0" d="M458.5,1491.5L458.417,1496.667C458.333,1501.833,458.167,1512.167,451.303,1522.077C444.44,1531.987,430.88,1541.474,424.1,1546.218L417.32,1550.962"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-F LE-G" id="opsflow4-L-F-G-0" d="M384.561,1338.439L351.634,1320.782C318.708,1303.126,252.854,1267.813,219.927,1240.156C187,1212.5,187,1192.5,187,1172.5C187,1152.5,187,1132.5,187,1099.667C187,1066.833,187,1021.167,187,975.5C187,929.833,187,884.167,187,841.167C187,798.167,187,757.833,187,717.5C187,677.167,187,636.833,187,608.417C187,580,187,563.5,187,547C187,530.5,187,514,204.975,500.737C222.95,487.475,258.9,477.449,276.874,472.436L294.849,467.424"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-K LE-G" id="opsflow4-L-K-G-0" d="M364.5,388L364.5,391.5C364.5,395,364.5,402,364.5,408.117C364.5,414.233,364.5,419.467,364.5,422.083L364.5,424.7"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-G LE-B" id="opsflow4-L-G-B-0" d="M454.591,466L480.867,471.25C507.144,476.5,559.697,487,585.973,500.5C612.25,514,612.25,530.5,612.25,547C612.25,563.5,612.25,580,612.25,608.417C612.25,636.833,612.25,677.167,612.25,717.5C612.25,757.833,612.25,798.167,611.553,824.704C610.857,851.242,609.463,863.983,608.766,870.354L608.07,876.725"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-G LE-H" id="opsflow4-L-G-H-0" d="M356.136,466L353.697,471.25C351.258,476.5,346.379,487,343.939,496.617C341.5,506.233,341.5,514.967,341.5,519.333L341.5,523.7"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-H LE-Z" id="opsflow4-L-H-Z-0" d="M286,557.486L251.583,563.988C217.167,570.49,148.333,583.495,113.917,604.531C79.5,625.567,79.5,654.633,79.5,669.167L79.5,683.7"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-H LE-T" id="opsflow4-L-H-T-0" d="M341.5,565L341.5,570.25C341.5,575.5,341.5,586,341.57,595.7C341.639,605.4,341.778,614.3,341.848,618.751L341.917,623.201"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-T LE-Y" id="opsflow4-L-T-Y-0" d="M337.105,802.605L336.671,808.588C336.237,814.57,335.368,826.535,334.934,851.468C334.5,876.4,334.5,914.3,334.5,933.25L334.5,952.2"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-T LE-B" id="opsflow4-L-T-B-0" d="M392.048,757.452L409.207,770.96C426.366,784.468,460.683,811.484,486.711,837.054C512.739,862.624,530.478,886.749,539.348,898.811L548.217,910.873"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-B LE-C" id="opsflow4-L-B-C-0" d="M596,1081.5L595.917,1086.667C595.833,1091.833,595.667,1102.167,600.767,1111.993C605.867,1121.819,616.235,1131.138,621.418,1135.797L626.602,1140.457"></path><path marker-end="url(#opsflow4_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-B LE-X" id="opsflow4-L-B-X-0" d="M512.626,998.126L440.396,1017.188C368.167,1036.25,223.709,1074.375,151.479,1103.438C79.25,1132.5,79.25,1152.5,79.25,1172.5C79.25,1192.5,79.25,1212.5,79.25,1246.667C79.25,1280.833,79.25,1329.167,79.25,1377.5C79.25,1425.833,79.25,1474.167,111.128,1503.457C143.006,1532.746,206.761,1542.993,238.639,1548.116L270.517,1553.239"></path></g><g class="edgeLabels"><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g transform="translate(364.5, 320.5)" class="edgeLabel"><g transform="translate(-8, -10.5)" class="label"><foreignObject height="21" width="16"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">是</span></div></foreignObject></g></g><g transform="translate(729, 547)" class="edgeLabel"><g transform="translate(-80, -10.5)" class="label"><foreignObject height="21" width="160"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">新会话或原来源不适用</span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g transform="translate(458, 1522.5)" class="edgeLabel"><g transform="translate(-8, -10.5)" class="label"><foreignObject height="21" width="16"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">否</span></div></foreignObject></g></g><g transform="translate(187, 838.5)" class="edgeLabel"><g transform="translate(-8, -10.5)" class="label"><foreignObject height="21" width="16"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">是</span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g transform="translate(612.25, 596.5)" class="edgeLabel"><g transform="translate(-24, -10.5)" class="label"><foreignObject height="21" width="48"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">未通过</span></div></foreignObject></g></g><g transform="translate(341.5, 497.5)" class="edgeLabel"><g transform="translate(-16, -10.5)" class="label"><foreignObject height="21" width="32"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">通过</span></div></foreignObject></g></g><g transform="translate(79.5, 596.5)" class="edgeLabel"><g transform="translate(-32, -10.5)" class="label"><foreignObject height="21" width="64"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">完整成功</span></div></foreignObject></g></g><g transform="translate(341.5, 596.5)" class="edgeLabel"><g transform="translate(-16, -10.5)" class="label"><foreignObject height="21" width="32"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">失败</span></div></foreignObject></g></g><g transform="translate(334.5, 838.5)" class="edgeLabel"><g transform="translate(-32, -10.5)" class="label"><foreignObject height="21" width="64"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">否或未知</span></div></foreignObject></g></g><g transform="translate(495, 838.5)" class="edgeLabel"><g transform="translate(-8, -10.5)" class="label"><foreignObject height="21" width="16"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">是</span></div></foreignObject></g></g><g transform="translate(595.5, 1112.5)" class="edgeLabel"><g transform="translate(-8, -10.5)" class="label"><foreignObject height="21" width="16"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">是</span></div></foreignObject></g></g><g transform="translate(79.25, 1232.5)" class="edgeLabel"><g transform="translate(-8, -10.5)" class="label"><foreignObject height="21" width="16"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel">否</span></div></foreignObject></g></g></g><g class="nodes"><g transform="translate(531.75, 18)" data-id="R" data-node="true" id="opsflow4-flowchart-R-84" class="node default default flowchart-label"><rect height="36" width="332.328125" y="-18" x="-166.1640625" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-158.6640625, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="317.328125"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">客户请求 · 固定产品、模型、能力与售价规则</span></div></foreignObject></g></g><g transform="translate(531.75, 183.5)" data-id="V" data-node="true" id="opsflow4-flowchart-V-85" class="node default default flowchart-label"><polygon style="" transform="translate(-105.5,105.5)" class="label-container" points="105.5,0 211,-105.5 105.5,-211 0,-105.5"></polygon><g transform="translate(-80, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="160"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">老会话仍健康且合格？</span></div></foreignObject></g></g><g transform="translate(364.5, 370)" data-id="K" data-node="true" id="opsflow4-flowchart-K-87" class="node default default flowchart-label"><rect height="36" width="175" y="-18" x="-87.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-80, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="160"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">沿用原来源，保护缓存</span></div></foreignObject></g></g><g transform="translate(662.25, 1172.5)" data-id="C" data-node="true" id="opsflow4-flowchart-C-89" class="node default default flowchart-label"><rect height="57" width="159" y="-28.5" x="-79.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-72, -21)" style="" class="label"><rect></rect><foreignObject height="42" width="144"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">同产品内筛合格来源<br>排除已失败的范围</span></div></foreignObject></g></g><g transform="translate(458, 1377.5)" data-id="F" data-node="true" id="opsflow4-flowchart-F-91" class="node default default flowchart-label"><polygon style="" transform="translate(-113.5,113.5)" class="label-container" points="113.5,0 227,-113.5 113.5,-227 0,-113.5"></polygon><g transform="translate(-88, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="176"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">有可用候选且会话兼容？</span></div></foreignObject></g></g><g transform="translate(387.25, 1572)" data-id="X" data-node="true" id="opsflow4-flowchart-X-93" class="node default default flowchart-label"><rect height="36" width="223" y="-18" x="-111.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-104, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="208"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">明确暂不可用，不越价不串单</span></div></foreignObject></g></g><g transform="translate(364.5, 448)" data-id="G" data-node="true" id="opsflow4-flowchart-G-95" class="node default default flowchart-label"><rect height="36" width="303" y="-18" x="-151.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-144, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="288"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">取共享容量并复核报价、资格、人工限制</span></div></foreignObject></g></g><g transform="translate(595.5, 975.5)" data-id="B" data-node="true" id="opsflow4-flowchart-B-99" class="node default default flowchart-label"><polygon style="" transform="translate(-105.5,105.5)" class="label-container" points="105.5,0 211,-105.5 105.5,-211 0,-105.5"></polygon><g transform="translate(-80, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="160"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">允许重选且仍有预算？</span></div></foreignObject></g></g><g transform="translate(341.5, 547)" data-id="H" data-node="true" id="opsflow4-flowchart-H-101" class="node default default flowchart-label"><rect height="36" width="111" y="-18" x="-55.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-48, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="96"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">发往具体账号</span></div></foreignObject></g></g><g transform="translate(79.5, 717.5)" data-id="Z" data-node="true" id="opsflow4-flowchart-Z-103" class="node default default flowchart-label"><rect height="57" width="159" y="-28.5" x="-79.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-72, -21)" style="" class="label"><rect></rect><foreignObject height="42" width="144"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">按原规则结算一次<br>成功后更新会话归属</span></div></foreignObject></g></g><g transform="translate(341.5, 717.5)" data-id="T" data-node="true" id="opsflow4-flowchart-T-105" class="node default default flowchart-label"><polygon style="" transform="translate(-89.5,89.5)" class="label-container" points="89.5,0 179,-89.5 89.5,-179 0,-89.5"></polygon><g transform="translate(-64, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="128"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">确认可安全重试？</span></div></foreignObject></g></g><g transform="translate(334.5, 975.5)" data-id="Y" data-node="true" id="opsflow4-flowchart-Y-107" class="node default default flowchart-label"><rect height="36" width="239" y="-18" x="-119.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-112, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="224"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">停止重放，保留执行和计费证据</span></div></foreignObject></g></g></g></g></g></svg></div>
 
-<p><strong>先处理现有收费差异。</strong> 当前 OpenAI 的特定响应头超时路径允许后续重试，成功账单可能包含重试附加费（<a href="production-observation-flow.md#request-path">现有请求路径</a>）。一条用量记录不等于只收了原来的一份钱。提案：对承诺无感接替的产品，平台承担安全接替的额外尝试成本，按最坏可接受成本预留，不能覆盖就停止重试。上游是否已执行不明时直接停止，不把额外费用或重复操作转给客户。原产品维持原约定；新承诺须在试用前核准、逐笔验证，不能靠文案先行。</p>
+<p><strong>先分清两种收费路径。</strong> <a href="#request-path">观察版及兼容路径</a>在特定响应头超时后可能重试并加收；一条用量不等于一份钱。本地 <code>8171b29ae</code> 在<a href="../../backend/internal/service/openai_profit_control.go">固定来源条件</a>成立时，对 OpenAI HTTP 已提交后执行不明的请求<a href="../../backend/internal/service/openai_http_phase_guard.go">阻止重放</a>。仅配置账号、设置开关或客户端尚未看到文字都不证明适用。对承诺无感接替的产品，提议平台承担安全接替的额外尝试成本，按最坏可接受成本预留，无法覆盖则停止；不自动更改旧客户合同。按<a href="#fixed-source-failover">固定来源验收</a>逐协议核对后再承诺。</p>
 <p><strong>按故障影响范围选，不按固定顺序盲试。</strong> 例：原请求由 A 站经济组账号一承接。仅当协议、会话、预算允许时，按下表处理。业务错误不自动扩大隔离，故障域指可能一起失效的一批来源。</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="明细表，窄屏可横向滚动"><table>
 <thead>
@@ -553,6 +827,22 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </table></div>
 <p>重试必须同时满足：协议确认未发送或明确安全可重试、未提交业务内容或终态、无未知执行或副作用、工具和历史归属可迁移、剩余时间和尝试/费用预算足够。每次释放旧占用、排除失败对象并重新核对，不重复结算；断流仍按真实用量处理。跨账号缓存复用须有同范围证据，缺证按冷启动对待；健康会话不因其他账号突然变快而迁移。新会话先看完整成功与余量，再权衡首响应、持续输出、缓存和价格。恢复来源先复检，再小量接新会话，不抢回健康会话。</p>
 </details>
+<details><summary>固定来源验收 · 这一次换号会不会重复执行或收费？</summary>
+<a id="fixed-source-failover"></a>
+<figure class="trace" id="figure-13">
+<figcaption>U17 本地示例 · OpenAI 文字产品已开利润保护且指定来源组。A、B 为隔离测试端。</figcaption>
+<div class="step"><strong>客户选择产品和型号 → 复核获批来源、当轮成本和容量</strong>没有合格账号则停止。有则发送，例如 A 站 42 组。</div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="fork">
+<div><strong>明确未发出或执行前限流</strong>没有输出且会话兼容、预算足够才重选。排除失败范围，回到上一步核对同组、同站其他组或跨站备用。</div>
+<div class="go"><strong>完整成功</strong>交付一份结果，按原规则结算并更新会话。只有握手、拿到空位或发出半段均不算成功。</div>
+<div class="hold"><strong>提交不明、已输出或已取消</strong>停止重发，不拼接第二份结果。旧回复或工具历史有归属要求时，不擅自换组。</div>
+</div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="step"><strong>长连接失败时，核对这一轮的用量</strong>未报或空对象：不造零元账单。明确为零：保留用量，无钱包扣款回执。有实际用量：按原规则结算一次，另核供应商费用。</div>
+</figure>
+<p>例如 A/42 和 A/43 共用并已耗尽额度：两组都不发送生成请求。仅 B/42 获批且合格时可接替。<a href="monitor-driven-scheduling-design.md#fixed-source-failover">逐协议验收依据</a></p>
+</details>
 <details class=""><summary>同一问题只提醒一次，缓存和速度分开看</summary>
 <ul>
 <li><strong>一件事一个入口。</strong> 以已确认的共同原因、受影响对象、证据版本和未恢复时段归并；例如同一参考故障影响 17 条计划只出一项，展开看全部产品和记录。没证实同因的余额、503 与判题失败不合并。问题数、影响产品数、失败次数分列。</li>
@@ -581,7 +871,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </tr>
 <tr>
 <td>缓存表现</td>
-<td>先看有几次报告，再看命中了几次、读了多少。<a href="#cache-readings">用 4 次请求算一遍</a></td>
+<td>先看有几次报告，再看命中了几次、读了多少。<a href="#cache-example">用 4 次请求算一遍</a></td>
 </tr>
 <tr>
 <td>价格与接替</td>
@@ -592,6 +882,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <p>所有指标带时间窗、更新时间、样本分母、未知数和适用范围。默认只见结论，展开才见明细。禁止用综合分掩盖硬失败；客户查询限定本人凭据与可见产品，不含站点、账号、内部映射、检测原文或采购价。只读角色仍按原权限，不从管理员聚合推导越权数据。</p>
 </details>
 <details id="cache-readings"><summary>4 次请求，为什么命中 50%，却只读了 10%？</summary>
+<a id="cache-example"></a>
 <p class="note">本地页面示例 · 非生产数据。点「怎么算？」展开每个数字的说明。</p>
 <p><strong>先选看谁</strong>　运行明细 → 最终请求的缓存（已记用量，按最终账号和线路）或每次尝试（包含重试和失败）；客户 → 使用记录（仅本人同一筛选）。三处不相加。</p>
 <blockquote>
@@ -601,6 +892,76 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </blockquote>
 <p><strong>再看首段正文等了多久。</strong>耗时用自己的样本。没有分母或报告矛盾时，不把未知当零；查询失败先刷新。即便读取比例高，也不证明快、跨账号共享或模型真实。</p>
 </details>
+<details id="supply-reference"><summary>Magpie 的取舍与三家厂商的缓存口径</summary>
+<a id="compare-magpie"></a>
+<p><strong>外部对照：Magpie 的哪些做法适合销售产品？</strong> 按指定仓库 <code>yetone/magpie</code> 核对公开源码快照 <code>f081db3e3</code>（项目检索：AIGC Radar · aigcnews.cn）。这里只比较行为，不引入依赖。本站要兑现明确的模型和价格承诺。</p>
+<div class="table-wrap" role="region" tabindex="0" aria-label="可比较的机制，窄屏可横向滚动"><table>
+<thead>
+<tr>
+<th>可比较的机制</th>
+<th>用到这里的建议</th>
+<th>反例和验收</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><a href="https://github.com/yetone/magpie/blob/f081db3e3182bb0e40ccbd374a53e2be1eaf756e/docs/subsystems/gateway-routing.md#where-requests-would-go-now">改规则前先看请求会去哪</a></td>
+<td>U15 在第三步内加「这组停了，谁能接？」；只用已核的请求条件和快照，列一个首选、备选、被排除的理由和时间</td>
+<td>切换单组、整站、共享额度时结果不同。无客户正文、无真实发送、无扣费；结果不是席位预订，不替代出站复核</td>
+</tr>
+<tr>
+<td><a href="https://github.com/yetone/magpie/blob/f081db3e3182bb0e40ccbd374a53e2be1eaf756e/internal/gateway/affinity.go">会话沿用回答它的账号</a></td>
+<td>函数往返优先原账号；首轮建立缓存、次轮才可能读取。新会话才分散负载</td>
+<td>首轮读取 0 不主动迁移。即使原账号有缓存，撤权、错模、价格超限也须拒发</td>
+</tr>
+<tr>
+<td><a href="https://github.com/yetone/magpie/blob/f081db3e3182bb0e40ccbd374a53e2be1eaf756e/internal/gateway/routing.go">按故障原因暂避</a></td>
+<td>区分短时限流、额度耗尽、单模型故障；采信可验证的恢复时间，复查成功再逐步恢复</td>
+<td>同一站点组合失效不反复试；模型 a 被限流不直接禁用 b。未知不能算已恢复</td>
+</tr>
+<tr>
+<td><a href="https://github.com/yetone/magpie/blob/f081db3e3182bb0e40ccbd374a53e2be1eaf756e/internal/gateway/fallback.go">多账号候选与回退</a></td>
+<td>在原产品合格范围内重选，优先避开同一故障；底层仍用原网关</td>
+<td>不照搬跨模型回退。未输出也可能已执行，不重放未知提交或有副作用的工具</td>
+</tr>
+<tr>
+<td><a href="https://github.com/yetone/magpie/blob/f081db3e3182bb0e40ccbd374a53e2be1eaf756e/docs/subsystems/gateway-routing.md">路由记录与调用者视角</a></td>
+<td>管理员单行看「原来源 → 原因 → 接替结果 → 收费」，展开看时间线</td>
+<td>顾客只见产品、模型、本人实际用量及恢复提示；不暴露供应商，不以改写返回名掩盖替模</td>
+</tr>
+</tbody></table></div>
+<p><strong>缓存不要统一猜。</strong> <a href="https://developers.openai.com/api/docs/guides/prompt-caching">OpenAI</a> 按实际接口读取 <code>cached_tokens</code>，有 <code>cache_write_tokens</code> 时与分时长明细避免重复计费；<a href="https://platform.claude.com/docs/en/build-with-claude/prompt-caching">Claude</a> 的总输入要合计普通、写入和读取；<a href="https://ai.google.dev/gemini-api/docs/caching">Gemini</a> 按具体型号和接口区分隐式与显式缓存，核对用量。三者不能套同一保存时长、共享范围或折扣。中转是否保留这些字段，仍逐来源验证。</p>
+<p><strong>可复用的价目切换用例</strong>：假设某供应商从下个计费周期开始另收缓存写入费。U13 在生效前后分别核价，区分适用模型、批量例外与中转合同。首轮未命中且产生写费的请求仍须覆盖成本。过期价目不沿用，旧账按发生时保存值解释。此例不代表 G3 已有采购报价。</p>
+<p><strong>可比较的实验与结果表（U14、U17、U20）</strong>：在相同协议、模型版本、上下文长度和时间段下，用获准的合成前缀，依次对照首次、原账号复用、同组异账号、同站异组、跨站和改变前缀的对照组。随机化组间次序，前缀分批隔离；记录可用样本、缺失、间隔及首字等待。没有共享证据就按冷启动决策，不把推测写进客户账单。真实业务仅用授权的汇总指标，不把客户内容拿去重放。</p>
+<div class="table-wrap" role="region" tabindex="0" aria-label="详情指标，窄屏可横向滚动"><table>
+<thead>
+<tr>
+<th>详情指标</th>
+<th>分子 / 分母或取值</th>
+<th>保护条件</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>客户完成率 / 接替完成率</td>
+<td>完整终态请求 / 同口径有效请求；接替后完整完成 / 实际发起接替的原请求</td>
+<td>按原请求去重；另列取消、未尝试接替、执行未知、被拦截和断流，避免只看成功日志</td>
+</tr>
+<tr>
+<td>等多久 / 输出多快</td>
+<td>客户首个有效内容 P50、P95；有效生成时段输出速率</td>
+<td>同时看排队、上游首响、超时和截断，不用保活当首字；小样本不给优劣排名</td>
+</tr>
+<tr>
+<td>缓存报告覆盖 / 请求命中 / Token 读取</td>
+<td>有可比报告的请求数 / 应报告数；读取大于零的请求数 / 有效报告数；读取量合计 / 同批可比总输入量</td>
+<td>附有效样本和缺失，零分母显示待核；物理尝试与最终成功分开，不平均各站的百分比</td>
+</tr>
+<tr>
+<td>费用是否安全</td>
+<td>分项成本上界对生效销售单价；另列所有可能收费尝试的成本、客户实扣及缺回执数</td>
+<td>每次重选重新核算；未知费不当零，核准的本次销售规则不随换号上涨</td>
+</tr>
+</tbody></table></div>
+</details>
 <details class=""><summary>实施参考 · 现有源码与需要补齐的地方</summary>
 <div class="table-wrap" tabindex="0" role="region" aria-label="明细表，窄屏可横向滚动"><table>
 <thead>
@@ -609,14 +970,17 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <th>直接复用与需要补齐的部分</th>
 </tr>
 </thead>
-<tbody>
-<tr>
+<tbody><tr>
 <td><a href="../../frontend/src/views/admin/GroupsView.vue">销售组</a>、<a href="../../backend/internal/service/supply_overview_service.go">供给摘要</a>、<a href="../../backend/internal/service/supply_line.go">派生线路</a></td>
 <td>从既有销售使用关系（有效下游凭据、订阅等）与产品策略找产品，独立列待确认的无销售依据组。仅作采购来源的组不算缺货产品；双重用途在两处各显其角色。不以全量 <code>ListActive</code> 直接代替现有筛选，也不给所有组逐一做重预演。现有概览拒绝受限身份，不能先取全量再到前端裁剪</td>
 </tr>
 <tr>
 <td><a href="../../frontend/src/constants/smartOpsMenu.ts">导航</a>、<a href="../../frontend/src/components/layout/AppSidebar.vue">侧栏</a>、<a href="../../frontend/src/components/admin/operations/SmartOpsNav.vue">页内工具</a>、<a href="../../frontend/src/router/upstreamWorkbench.ts">路由</a>、<a href="../../backend/internal/service/setting_smart_ops_sidebar.go">偏好</a></td>
-<td>已共享 15 项清单，但页内过滤与侧栏不同。默认 <code>all</code> 和 <a href="../../frontend/src/components/admin/operations/UpstreamAnalytics.vue">总览加载</a> 会联带读报表；按页面需要加载。<a href="../smart-ops-sidebar.md">旧侧栏说明</a>的 11 项、<a href="../smart-ops-retirement.md">退役说明</a>所述两工具已移除与本分支路由不一致，发布按实际版本核实</td>
+<td>现有 <a href="../../frontend/src/components/admin/operations/UpstreamAnalytics.vue">总览</a> 在正式工作台默认 <code>overview</code>，<code>all</code> 仍可显式打开。五个日常去向与三个附加视图见<a href="../smart-ops-sidebar.md">说明</a>。提议调整分层，保留深链、功能开关和 15 项偏好，按对象加载明细</td>
+</tr>
+<tr>
+<td><a href="../../backend/internal/service/availability_scope.go">模型范围</a>、<a href="../../backend/internal/service/procurement_source_evidence.go">来源证据</a>、<a href="../../frontend/src/components/admin/operations/ProcurementSourceInventory.vue">清册</a>、<a href="../../frontend/src/components/admin/operations/ProcurementProductImpact.vue">产品核对</a></td>
+<td>用已存的产品与来源审核范围组织两个方向的表。账号、公开模型、出站模型、档位、协议、线路和有效期限必须一致；产品证据不可跨产品复制。复用 <a href="../../backend/internal/service/procurement_quality.go">质量</a>、<a href="../../backend/internal/service/procurement_availability.go">可用性</a>、<a href="../../backend/internal/service/procurement_cache.go">缓存</a> 分别判定，不新增客户端评分器</td>
 </tr>
 <tr>
 <td><a href="../../frontend/src/views/admin/AccountsView.vue">账号页</a>、<a href="../../frontend/src/components/account/EditAccountModal.vue">账号编辑</a>、<a href="../../frontend/src/views/admin/AccountQualityView.vue">质量页</a>、<a href="../../frontend/src/components/admin/operations/channelConfigScope.ts">渠道筛选</a></td>
@@ -646,13 +1010,12 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <td><a href="../../backend/internal/repository/upstream_operations.go">请求归属</a>、<a href="../../backend/internal/repository/upstream_raw_cache.go">缓存</a>、<a href="../../backend/migrations/409_provider_profit_upstream_group.sql">费用回执</a></td>
 <td>原 <code>/upstream-operations/snapshot</code> 与用户本人用量继续隔离。区分当次有效回执、缺失、冲突，旧记录保留未知；不让报表慢查询阻塞在线请求</td>
 </tr>
-</tbody>
-</table></div>
+</tbody></table></div>
 <p><strong>接口变化按需向后兼容。</strong> 首屏只读投影区分产品身份依据、管理模式、模型范围、已关联/合格/独立备用/容量、首因、其他问题数、检查时刻与是否完整；未知用空值加原因，不把新字段缺失解释成成功。点击后再读同一对象的依据。写入沿原版本与预览确认，超时先查结果，重复提交不能多收费或多建关系。若确需持久化新增人工意图等字段，先列出原数据兼容、迁移前后读写、老版本行为和回退测试，禁止新建平行调度、计费或账号体系。</p>
 </details>
 </article>
 <article id="supply-snapshot"><h2>生产观察 · 2026 年 12 月 21 日</h2>
-<p><strong>先查 OpenAI 主力模型的检测空白和报价差异；再补 Gemini 来源。不要直接开启价格保护。</strong> 本页只还原核查时点，目标操作见<a href="#supply-plan">产品方案</a> · <a href="#supply-tasks">任务清单</a> · <a href="production-observation-flow.md">观察原文</a>。</p>
+<p><strong>先查 OpenAI 主力模型的检测空白和报价差异；并行核实 Gemini 是否仍在售、Claude 有没有备用。</strong> 这是 .9 的历史观察，当时未开价格保护。<a href="#supply-delta">看 G2 预演</a> · <a href="production-observation-flow.md">观察原文</a></p>
 <details class=""><summary>客户能选的产品和目前关联的账号</summary>
 <div class="diagram" id="figure-5" tabindex="0" role="region" aria-label="生产图 1 · 客户能选的产品和目前关联的账号，窄屏可横向滚动"><svg aria-roledescription="flowchart-v2" role="img" viewBox="-8 -8 812.2109375 364" style="width:813px;min-width:813px" xmlns="http://www.w3.org/2000/svg" width="100%" id="opsflow5" aria-labelledby="opsflow5-label opsflow5-desc"><title id="opsflow5-label">生产图 1 · 客户能选的产品和目前关联的账号</title><desc id="opsflow5-desc">三组都有下游凭据；OpenAI 有三个账号开调度，Gemini 未关联，Claude 仅一条。</desc><style>#opsflow5{font-family:Microsoft YaHei,sans-serif;font-size:16px;fill:#17344f;}#opsflow5 .error-icon{fill:#fff7e8;}#opsflow5 .error-text{fill:#000817;stroke:#000817;}#opsflow5 .edge-thickness-normal{stroke-width:2px;}#opsflow5 .edge-thickness-thick{stroke-width:3.5px;}#opsflow5 .edge-pattern-solid{stroke-dasharray:0;}#opsflow5 .edge-pattern-dashed{stroke-dasharray:3;}#opsflow5 .edge-pattern-dotted{stroke-dasharray:2;}#opsflow5 .marker{fill:#526d86;stroke:#526d86;}#opsflow5 .marker.cross{stroke:#526d86;}#opsflow5 svg{font-family:Microsoft YaHei,sans-serif;font-size:16px;}#opsflow5 .label{font-family:Microsoft YaHei,sans-serif;color:#17344f;}#opsflow5 .cluster-label text{fill:#000817;}#opsflow5 .cluster-label span,#opsflow5 p{color:#000817;}#opsflow5 .label text,#opsflow5 span,#opsflow5 p{fill:#17344f;color:#17344f;}#opsflow5 .node rect,#opsflow5 .node circle,#opsflow5 .node ellipse,#opsflow5 .node polygon,#opsflow5 .node path{fill:#e9f2ff;stroke:#7fa2c9;stroke-width:1px;}#opsflow5 .flowchart-label text{text-anchor:middle;}#opsflow5 .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#opsflow5 .node .label{text-align:center;}#opsflow5 .node.clickable{cursor:pointer;}#opsflow5 .arrowheadPath{fill:#0b0b0b;}#opsflow5 .edgePath .path{stroke:#526d86;stroke-width:2.0px;}#opsflow5 .flowchart-link{stroke:#526d86;fill:none;}#opsflow5 .edgeLabel{background-color:#f5f9fd;text-align:center;}#opsflow5 .edgeLabel rect{opacity:0.5;background-color:#f5f9fd;fill:#f5f9fd;}#opsflow5 .labelBkg{background-color:rgba(245, 249, 253, 0.5);}#opsflow5 .cluster rect{fill:#fff7e8;stroke:hsl(39.1304347826, 60%, 85.4901960784%);stroke-width:1px;}#opsflow5 .cluster text{fill:#000817;}#opsflow5 .cluster span,#opsflow5 p{color:#000817;}#opsflow5 div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:Microsoft YaHei,sans-serif;font-size:12px;background:#fff7e8;border:1px solid hsl(39.1304347826, 60%, 85.4901960784%);border-radius:2px;pointer-events:none;z-index:100;}#opsflow5 .flowchartTitleText{text-anchor:middle;font-size:18px;fill:#17344f;}#opsflow5 :root{--mermaid-font-family:"trebuchet ms",verdana,arial,sans-serif;}</style><g><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="6" viewBox="0 0 10 10" class="marker flowchart" id="opsflow5_flowchart-pointEnd"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 0 L 10 5 L 0 10 z"></path></marker><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="4.5" viewBox="0 0 10 10" class="marker flowchart" id="opsflow5_flowchart-pointStart"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 5 L 10 10 L 10 0 z"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="11" viewBox="0 0 10 10" class="marker flowchart" id="opsflow5_flowchart-circleEnd"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="-1" viewBox="0 0 10 10" class="marker flowchart" id="opsflow5_flowchart-circleStart"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="12" viewBox="0 0 11 11" class="marker cross flowchart" id="opsflow5_flowchart-crossEnd"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="-1" viewBox="0 0 11 11" class="marker cross flowchart" id="opsflow5_flowchart-crossStart"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><g class="root"><g class="clusters"></g><g class="edgePaths"><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-K LE-C" id="opsflow5-L-K-C-0" d="M609.445,36L609.445,39.5C609.445,43,609.445,50,609.445,60C609.445,70,609.445,83,609.445,96C609.445,109,609.445,122,609.445,131.117C609.445,140.233,609.445,145.467,609.445,148.083L609.445,150.7"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-K LE-O" id="opsflow5-L-K-O-0" d="M481.859,32.018L443.965,36.182C406.07,40.346,330.281,48.673,292.387,55.453C254.492,62.233,254.492,67.467,254.492,70.083L254.492,72.7"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-K LE-G" id="opsflow5-L-K-G-0" d="M671.656,36L683.752,39.5C695.849,43,720.041,50,732.138,56.117C744.234,62.233,744.234,67.467,744.234,70.083L744.234,72.7"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-C LE-D" id="opsflow5-L-C-D-0" d="M609.445,192L609.445,195.5C609.445,199,609.445,206,609.445,212.117C609.445,218.233,609.445,223.467,609.445,226.083L609.445,228.7"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-O LE-P" id="opsflow5-L-O-P-0" d="M254.492,114L254.492,117.5C254.492,121,254.492,128,254.492,134.117C254.492,140.233,254.492,145.467,254.492,148.083L254.492,150.7"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-G LE-E" id="opsflow5-L-G-E-0" d="M744.234,114L744.234,117.5C744.234,121,744.234,128,744.234,134.117C744.234,140.233,744.234,145.467,744.234,148.083L744.234,150.7"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-P LE-A" id="opsflow5-L-P-A-0" d="M169.418,192L152.875,195.5C136.333,199,103.249,206,86.706,212.117C70.164,218.233,70.164,223.467,70.164,226.083L70.164,228.7"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-P LE-B" id="opsflow5-L-P-B-0" d="M254.492,192L254.492,195.5C254.492,199,254.492,206,254.492,212.117C254.492,218.233,254.492,223.467,254.492,226.083L254.492,228.7"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-P LE-H" id="opsflow5-L-P-H-0" d="M336.076,192L351.94,195.5C367.803,199,399.531,206,415.394,212.117C431.258,218.233,431.258,223.467,431.258,226.083L431.258,228.7"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;stroke-width:2px;stroke-dasharray:3;" class="edge-thickness-normal edge-pattern-dotted flowchart-link LS-A LE-X" id="opsflow5-L-A-X-0" d="M70.164,270L70.164,273.5C70.164,277,70.164,284,95.258,291.161C120.352,298.322,170.54,305.645,195.634,309.306L220.728,312.967"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;stroke-width:2px;stroke-dasharray:3;" class="edge-thickness-normal edge-pattern-dotted flowchart-link LS-B LE-X" id="opsflow5-L-B-X-0" d="M254.492,270L254.492,273.5C254.492,277,254.492,284,261.14,290.624C267.787,297.249,281.082,303.497,287.73,306.621L294.377,309.746"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;stroke-width:2px;stroke-dasharray:3;" class="edge-thickness-normal edge-pattern-dotted flowchart-link LS-H LE-X" id="opsflow5-L-H-X-0" d="M431.258,270L431.258,273.5C431.258,277,431.258,284,423.657,290.661C416.056,297.322,400.854,303.643,393.253,306.804L385.652,309.965"></path><path marker-end="url(#opsflow5_flowchart-pointEnd)" style="fill:none;stroke-width:2px;stroke-dasharray:3;" class="edge-thickness-normal edge-pattern-dotted flowchart-link LS-D LE-X" id="opsflow5-L-D-X-0" d="M609.445,270L609.445,273.5C609.445,277,609.445,284,583.574,291.21C557.703,298.42,505.961,305.839,480.09,309.549L454.219,313.259"></path></g><g class="edgeLabels"><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><foreignObject height="0" width="0"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="edgeLabel"></span></div></foreignObject></g></g></g><g class="nodes"><g transform="translate(609.4453125, 18)" data-id="K" data-node="true" id="opsflow5-flowchart-K-114" class="node default default flowchart-label"><rect height="36" width="255.171875" y="-18" x="-127.5859375" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-120.0859375, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="240.171875"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">下游访问凭据 · 各产品各 1 个有效</span></div></foreignObject></g></g><g transform="translate(609.4453125, 174)" data-id="C" data-node="true" id="opsflow5-flowchart-C-115" class="node default default flowchart-label"><rect height="36" width="102.578125" y="-18" x="-51.2890625" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-43.7890625, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="87.578125"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">Claude · G1</span></div></foreignObject></g></g><g transform="translate(254.4921875, 96)" data-id="O" data-node="true" id="opsflow5-flowchart-O-117" class="node default default flowchart-label"><rect height="36" width="107.765625" y="-18" x="-53.8828125" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-46.3828125, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="92.765625"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">OpenAI · G2</span></div></foreignObject></g></g><g transform="translate(744.234375, 96)" data-id="G" data-node="true" id="opsflow5-flowchart-G-119" class="node default default flowchart-label"><rect height="36" width="103.953125" y="-18" x="-51.9765625" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-44.4765625, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="88.953125"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">Gemini · G3</span></div></foreignObject></g></g><g transform="translate(609.4453125, 252)" data-id="D" data-node="true" id="opsflow5-flowchart-D-121" class="node default default flowchart-label"><rect height="36" width="159.171875" y="-18" x="-79.5859375" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-72.0859375, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="144.171875"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">关联 1 个 · 丁开调度</span></div></foreignObject></g></g><g transform="translate(254.4921875, 174)" data-id="P" data-node="true" id="opsflow5-flowchart-P-123" class="node default default flowchart-label"><rect height="36" width="203.40625" y="-18" x="-101.703125" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-94.203125, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="188.40625"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">关联 19 个 · 仅 3 个开调度</span></div></foreignObject></g></g><g transform="translate(744.234375, 174)" data-id="E" data-node="true" id="opsflow5-flowchart-E-125" class="node default default flowchart-label"><rect height="36" width="95" y="-18" x="-47.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-40, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="80"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">未关联账号</span></div></foreignObject></g></g><g transform="translate(70.1640625, 252)" data-id="A" data-node="true" id="opsflow5-flowchart-A-127" class="node default default flowchart-label"><rect height="36" width="140.328125" y="-18" x="-70.1640625" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-62.6640625, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="125.328125"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">甲 · 主力映射待查</span></div></foreignObject></g></g><g transform="translate(254.4921875, 252)" data-id="B" data-node="true" id="opsflow5-flowchart-B-129" class="node default default flowchart-label"><rect height="36" width="156.328125" y="-18" x="-78.1640625" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-70.6640625, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="141.328125"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">乙 · 检查报余额不足</span></div></foreignObject></g></g><g transform="translate(431.2578125, 252)" data-id="H" data-node="true" id="opsflow5-flowchart-H-131" class="node default default flowchart-label"><rect height="36" width="125.203125" y="-18" x="-62.6015625" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-55.1015625, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="110.203125"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">丙 · 检查报 503</span></div></foreignObject></g></g><g transform="translate(337.47265625, 330)" data-id="X" data-node="true" id="opsflow5-flowchart-X-133" class="node default default flowchart-label"><rect height="36" width="223" y="-18" x="-111.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(-104, -10.5)" style="" class="label"><rect></rect><foreignObject height="21" width="208"><div style="display: inline-block; white-space: nowrap;" xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">真实采购组及独立备用均待核</span></div></foreignObject></g></g></g></g></g></svg></div>
 
@@ -685,7 +1048,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <ul>
 <li>20 个 API Key 账号：13 个状态正常、7 个报错；<strong>4 个正常且开调度</strong>是前者的子集。按保存地址去重得 15 个入口，非 15 家独立供应商。没有证明 4 个账号都能承接上述模型或有实时空位。</li>
 <li>三个产品均未见采购策略、自动供应、利润保护、高峰加价、用户倍率覆盖或兜底组。统计渠道只绑定 1 个账号，定价渠道未配；站点、固定组及账号映射三表均为空。迁移 409 已有，七天内未见供应商费用记录。<strong>有账号、有用量，不等于已知哪家采购组实际供货。</strong></li>
-<li>现有 <code>SupplyOverview</code> 只取有采购策略或开启利润保护的活跃组，所以上述三组都可能不在该摘要内。空摘要不能写成“没有产品”，更不能通过批量开策略来让列表有数据。</li>
+<li>观察版 <code>.9</code> 的供给摘要只取有采购策略或利润保护的活跃组，可能漏掉上述三组。后续本地版已按当前销售关系或策略识别产品。</li>
 </ul>
 </details>
 <details class=""><summary>为什么很多检查做了，仍说不清能否接单</summary>
@@ -807,8 +1170,78 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <p>依据：上轮 12 月 21 日 02:03–03:19（UTC+8）多次只读观察的脱敏摘要，不是一次数据库快照，本文整理时未再查生产。运行版本 <code>2.25.5-ransub.9</code>（<code>6a1a140fa</code>）见<a href="DECISIONS.md">发布核验记录</a>；设计核对基线 <code>dab52f50e</code> 与该版业务源码相同。下文账号甲、乙、丙、丁及模型甲/乙是<strong>本节代号</strong>，非真实 ID、域名或可用于操作的标识；与 11 月图册的编号不互推。</p>
 </details>
 </article>
-<article id="supply-tasks"><h2>六个阶段 · 20 个工作包</h2>
-<p><strong>第一批演示的终点</strong>：用 12 月脱敏样本打开概览，三个销售产品都能找到；看到 G2 的主力模型未覆盖、示例保护条件将排除三个账号、判题依赖和成员冲突。点进账号不用重新搜索，返回仍在原来的问题。整个演示零改配置、零改成员、零外部检测。先交付 U01–U03 的只读结果，再串 U04–U06 的定位与影响预览；U07 起涉及写入的行为另验。</p>
+<article id="supply-delta"><h2>G2 · 为什么先核模型、暂不开保护？</h2>
+<p>观察配置：售价 0.20×，保护关闭。演算：毛利 10%、预留 5%，采购上限 0.17×。</p>
+<div class="table-wrap" role="region" aria-label="G2 三账号只读预演" tabindex="0"><table>
+<thead><tr><th>开启账号</th><th>保存值</th><th>观察报价</th><th>同步</th><th>只看示例倍率</th><th>先查什么</th></tr></thead>
+<tbody><tr><td>甲</td><td>0.20×</td><td>0.20×</td><td>开</td><td>排除</td><td>两款主力模型的映射</td></tr>
+<tr><td>乙</td><td>1.00×</td><td>0.04×</td><td>关</td><td>排除</td><td>固定组和余额</td></tr>
+<tr><td>丙</td><td>1.00×</td><td>0.75×</td><td>关</td><td>排除</td><td>503 与价格</td></tr></tbody>
+</table></div>
+<p><strong>3 个账号开调度，按示例 0 个通过。</strong> 乙的 0.04× 不是当前采用的 1.00×。不代表已经断供或发生现金亏损。</p>
+<details id="g2-evidence"><summary>下游、账号、质量规则与核价怎么连？</summary>
+<figure class="trace" id="figure-11">
+<figcaption>生产图 6 · 当前配置指 2026 年 12 月 21 日，左、右两批数据不按账号互推</figcaption>
+<div class="fork">
+<div><strong>配置 · 1 个有效下游凭据 → G2</strong>售价 0.20×，保护关闭。19 个关联账号 → 3 个开调度。<br>甲：保存 0.20 / 报价 0.20 / 同步开<br>乙：保存 1.00 / 报价 0.04 / 同步关<br>丙：保存 1.00 / 报价 0.75 / 同步关</div>
+<div><strong>历史 · 七天 2,515 条可识别网关用量</strong>模型甲 1,807 条 → 未见匹配答题计划。<br>模型乙 708 条 → 17 条质量规则均涉及。<br>G2 提供判题账号，明确答错也可能移出 G2。</div>
+</div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="fork">
+<div class="hold"><strong>待证 · 实际组和型号</strong>甲未见两款主力映射；乙、丙有映射但检查分别遇到余额问题和 503。</div>
+<div class="hold"><strong>假设 · 10% 毛利 ＋ 5% 预留</strong>采购上限 0.17× → 按保存值排除 3 个账号。先不启用。</div>
+<div class="hold"><strong>缺检查 · 参考有依赖</strong>先核模型甲的检查费用，为模型乙核独立判题。判题失败不算答错。</div>
+</div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="step"><strong>建议 · 回到产品逐模型核对</strong>取得同一请求的固定组、型号及费用回执，核实独立备用。图中没有已证实的供应商关系。</div>
+</figure>
+</details>
+<details id="version-delta"><summary>线上观察 .9 与本地 8171b29ae 有何差异？</summary>
+<div class="table-wrap" role="region" tabindex="0" aria-label="运营问题，窄屏可横向滚动"><table>
+<thead>
+<tr>
+<th>运营问题</th>
+<th><code>.9</code> 观察或同版逻辑</th>
+<th>本地 <code>8171b29ae</code> 代码及既有验证</th>
+<th>还需要什么才算交付</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>为什么有客户，概览却空？</td>
+<td>用策略或利润开关选组，三产品都可能漏掉</td>
+<td><a href="../../backend/internal/repository/supply_overview.go">产品名单</a>按有效销售关系或配置纳入，<a href="../../backend/internal/service/supply_overview_service.go">概览</a>只对已存审核范围做复核；单项限 3 秒、复核合计 12 秒</td>
+<td>公网管理员核对三个产品，慢项只标未查，不联动改配置</td>
+</tr>
+<tr>
+<td>做了多少检查？</td>
+<td>17 条答题、4 条连接、1 条可用性。可用性每半小时测一次，结果只保留 5 分钟效力</td>
+<td><a href="../../backend/internal/service/supply_overview.go">覆盖检查</a>列支持、计划和缺口；<a href="../../backend/internal/service/channel_monitor_v3.go">被动监测</a>与<a href="../../backend/internal/service/channel_monitor_v3_probe.go">空闲探测</a>分开。计划数不是通过数</td>
+<td>核实当前承诺与流量，补独立判题及身份凭证；25 分钟空档另计排队和重试</td>
+</tr>
+<tr>
+<td>便宜的组能接吗？</td>
+<td>来源登记三表空，七天没看到供应商收费记录</td>
+<td><a href="../../backend/internal/service/procurement_source_evidence.go">固定组证据</a>核对绑定和期限，<a href="../../backend/internal/service/procurement_component_price.go">分项成本</a>复用定价；余额与报价各自成立</td>
+<td>按每次实际发送核对组、模型及分项费用，采购成本不超上限且低于有效售价；现金对账仍另列</td>
+</tr>
+<tr>
+<td>账号超时会加收吗？</td>
+<td>旧路径可能按响应头超时重试次数加收</td>
+<td><a href="../../backend/internal/service/openai_profit_control.go">固定来源条件</a>生效时，<a href="../../backend/internal/service/openai_http_phase_guard.go">OpenAI HTTP</a>已提交后执行未知不重发；<a href="../../backend/internal/service/openai_gateway_usage.go">旧计费路径</a>仍在</td>
+<td>核实每一条实际协议及固定组选路，实测客户扣款、每次发送和费用回执，不能承诺全局无感</td>
+</tr>
+<tr>
+<td>哪些算备用？</td>
+<td>开调度不证明有空位，地址也不是独立供应商</td>
+<td><a href="../../backend/internal/service/procurement_qualification.go">资格与成员</a>和共享额度分开，<a href="../../backend/internal/service/openai_line_failover_order.go">同来源顺序</a>只重排已有候选</td>
+<td>分别模拟账号、固定组、站点和共享额度失效；无合格接替时不越界</td>
+</tr>
+</tbody></table></div>
+<p><strong>重新核实生产时的只读顺序</strong>：经授权确认实际运行版本与时间窗 → 当前客户产品、模型与适用售价 → 现有关联、独立额度和人工限制 → 当前规则、结果及过期情况 → 新的匿名请求、供应商回执与费用 → 对照产品预演及真实管理员操作。缺任一项标出对象和时间，禁止通过开策略、试发付费请求或补填旧账来消除空白。R3 仍按<a href="#supply-acceptance">两窗要求</a>单独核验。</p>
+</details>
+</article>
+<article id="supply-tasks"><h2>先证明一个模型，再扩大范围</h2>
+<p><strong>优先跑通一条真实路径。</strong> 以 G2 模型甲普通文字为首个候选，先重核当前在售范围、流量及授权；如已变化，选当前影响最大的在售模型，不照搬旧配置。G3 先查是否仍在售、补来源，G1 并行核价及补独立备用。原五入口、报价刷新、批量登记、覆盖检查、三步预览与接替已有本地基础，不从零重做。未核真实来源时，产品表留在只读，保持原产品现有方式。</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="明细表，窄屏可横向滚动"><table>
 <thead>
 <tr>
@@ -818,45 +1251,58 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <th>退出条件</th>
 </tr>
 </thead>
-<tbody>
-<tr>
-<td>一 · P0 看清现状</td>
-<td>看见未托管产品和真实风险</td>
-<td>U01–U03</td>
-<td>缺数据不显示正常，跨页问题数对得上，查看无副作用</td>
+<tbody><tr>
+<td>一 · P0 看懂一个模型</td>
+<td>用旧样本再现三个产品，比较产品表与站点表</td>
+<td>U01–U05、U08、U18</td>
+<td>对上 1,807 次漏检、17 条共用判题、示例 3→0；从问题定位原账号并返回，未改任何开关</td>
 </tr>
 <tr>
-<td>二 · P0 直接办事</td>
-<td>导航变少，账号和专项工具互通</td>
-<td>U04–U07</td>
-<td>原地定位、返回复核；人工停用与其他限制不误解除</td>
+<td>二 · P0 核实来源</td>
+<td>开始时即向接入方索取脱敏新回执；准备同站两个固定组及另站一个组</td>
+<td>U06、U08–U10</td>
+<td>每条按请求核对固定组、真实模型、报价及费用；漏项或冲突不进严格试用。另验共享额度，不把登记当备用</td>
 </tr>
 <tr>
-<td>三 · P1 整理上游</td>
-<td>一站多厂商、多采购组和真实请求归属</td>
-<td>U08–U10</td>
-<td>登记不误上架，三种归属可区分，账能追到对应组或说明未知</td>
+<td>三 · P0 证明可卖</td>
+<td>检测团队、计费方、网关分别补身份、核价、缓存；运营定人工停用边界</td>
+<td>U07、U11–U14</td>
+<td>a 失败或退化不伤 b；判题受阻无误移；缺价、过期、超价、错误映射零发送；未证明身份不宣称真实</td>
 </tr>
 <tr>
-<td>四 · P1 核验是否可卖</td>
-<td>知道测过什么，能否覆盖成本</td>
-<td>U11–U14</td>
-<td>检查预算、独立判题、身份、价格和缓存按实际范围验证</td>
-</tr>
-<tr>
-<td>五 · P1 安全接替</td>
-<td>产品按批准范围运行，出错时尽量无感</td>
+<td>四 · P1 验接替</td>
+<td>首次只核 G2 一款模型一种用法，先比对决策不发第二份，后演练同组、同站、跨站</td>
 <td>U15–U17</td>
-<td>无越权、越价、误恢复、重复执行或重复结算</td>
+<td>失去最后来源有预警；仅未提交或明确执行前拒绝才考虑接替，未知提交零重发；实扣、尝试、缓存可分别查证</td>
 </tr>
 <tr>
-<td>六 · P2 试用和验收</td>
-<td>证明 100 站点规模、真实体验和可回退</td>
-<td>U18–U20</td>
-<td>走完角色旅程、混版、生产样本与回退，未覆盖项继续开放</td>
+<td>五 · P1 验规模与操作</td>
+<td>运营盲测发现问题、接入、复核；验证百站权限、混版及性能</td>
+<td>U18、U19、R3</td>
+<td>45 产品跨页不漏；单产品超过限制明确拦截且记录缺口；两窗各七段及来源七桶验全，另验旧客户端长流</td>
 </tr>
-</tbody>
-</table></div>
+<tr>
+<td>六 · P2 授权试用</td>
+<td>只对已验产品、模型、用法启用小流量；按同条件对照，逐项扩至其他用法和厂商</td>
+<td>U20、D9、R3</td>
+<td>先确认对照期、最小样本和停止线；错模、越价、越权、误恢复或重复扣款任一例停止，回退后复验</td>
+</tr>
+</tbody></table></div>
+<details id="supply-order"><summary>先后顺序与试用前的确认项</summary>
+<figure class="trace" id="figure-12">
+<figcaption>实施依赖 · 先看一款模型，操作设计与供应商核实可以同时开始</figcaption>
+<div class="step"><strong>已有销售产品与上游清册</strong>保留原工作台、账号、检测、选路和计费。</div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="fork"><div><strong>运营与产品</strong>用两张表核对同一模型，准备真实操作脚本。</div><div><strong>接入方与后端</strong>核实固定组与新回执 → 分别验证身份和答题、分项价格与扣款、缓存与容量。</div></div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="step"><strong>产品预演 · 核对人工限制和最后备用</strong>先比对选择结果，不重发客户请求。再在隔离环境验证有边界的接替。</div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="fork"><div><strong>百站、多节点与混版</strong>核计数、共用额度、兼容及回退。</div><div><strong>生产专项需另获授权</strong>原窗与滚动窗逐段核对；复核公网管理员操作与旧长流。</div></div>
+<span class="arrow" aria-hidden="true">↓</span>
+<div class="step go"><strong>证据齐全并获准 → 单产品、单模型、单用法试用</strong>出现错模、越价、越权、误恢复或重复扣款，立即停止并回退受影响范围。</div>
+</figure>
+<p><strong>首批的核对单（建议，非操作授权）</strong>：接入方提供同一批可关联的新请求、组、实际模型版本及费用回执，另给独立部署或共享依赖说明。计费方确认客户最低适用售价与可比采购单价、毛利及重试上限。运营明确可接受的身份证据、独立参考、预算和人工关闭优先级。发布方确认只读复核窗口、真实管理员旅程与回退授权。以上未齐不接管，但两张表、模拟错模、共享故障、计费与性能回归可先做。</p>
+</details>
 <details class="work"><summary>完整任务清单 · 负责人、前置条件与完成标准</summary>
 <p><strong>工作包与验收。</strong> 负责人是工作角色，不预设人名。“依赖”为完成该包所需的直接输入，不妨碍提前检查源码、设计夹具或补独立缺口。涉及实施须有实施授权，涉及生产写入、收费测试、发布须分别确认。阶段优先级表示新增体验的顺序，不降低原任务优先级。</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="明细表，窄屏可横向滚动"><table>
@@ -869,8 +1315,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <th>从哪里改、做到什么算过</th>
 </tr>
 </thead>
-<tbody>
-<tr>
+<tbody><tr>
 <td>U01</td>
 <td>D7.4-E/F · 找全产品</td>
 <td>后端</td>
@@ -896,7 +1341,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <td>D7.4-F3 · 导航收口</td>
 <td>前端</td>
 <td>U01</td>
-<td>修改原菜单、路由、设置及页内工具；五入口不重复。15 项逐一核实去向、默认隐藏、空数组、全隐藏、旧书签、角色和功能开关。旧工具独有能力未承接前不删</td>
+<td>保留已验五个去向，提案获准后比较「产品、上游」两个常显入口与原路径，问题筛选和详情能回原行。15 项逐一核实去向、默认隐藏、空数组、全隐藏、旧书签、角色和功能开关。旧工具独有能力未承接前不删</td>
 </tr>
 <tr>
 <td>U05</td>
@@ -924,7 +1369,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <td>D2/D7.4-A · 站点清册</td>
 <td>前端＋后端</td>
 <td>U01、U05</td>
-<td>复用已有映射和报价目录，站点分层分页及跨页汇总。单站单厂商三倍率保留三行，同址不同站不合并；原账号导入后可批量认领，跨页选择不扩大，待核、报价失效与不可比均有去处</td>
+<td>复用已有映射和报价目录，站点分层分页及跨页汇总；按站点→厂商/固定组→账号→实际模型看行。三倍率保留三行，同址不合并；批量认领、报价时效、不可比及模型切换隔离已有本地验收</td>
 </tr>
 <tr>
 <td>U09</td>
@@ -945,14 +1390,14 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <td>D3/D8 · 检查覆盖与费用</td>
 <td>检测后端</td>
 <td>U02、U08</td>
-<td>按承诺模型和近期流量补缺，检查时效空档、重复任务、参考依赖、预算与告警。模拟 30 分钟周期配 5 分钟有效期；限额、取消、重启、未知用量不误续证或多扣，移组后仍按授权复测</td>
+<td>按承诺模型和流量补缺并分开连接、答题与可用性时效/预算；本地复用糖果、动画、指纹历史并验证移组隔离、取消、重启、未知用量与单模型计划暂停保存后独立读回。真钱费与生产周期待外验</td>
 </tr>
 <tr>
 <td>U12</td>
 <td>D3/D7.4-C1 · 质量和身份</td>
 <td>检测＋供应商</td>
 <td>U09、U11、独立参考</td>
-<td>重演 17 规则同依赖，分开余额不足、503、无判题、明确不符和恢复受阻。按模型与档位验证身份、行为、工具往返、插件计量；错模型与身份证据缺失均不能标认证</td>
+<td>重演 17 规则；历史按账号、线路、映射模型和请求用法隔离，分开通过、不符、错误和未知。供应商身份、独立参考、工具及插件计量仍待外证；行为相似不标认证</td>
 </tr>
 <tr>
 <td>U13</td>
@@ -966,14 +1411,14 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <td>D5/D6 · 缓存与体验依据</td>
 <td>网关＋数据</td>
 <td>U08、U11、可比样本</td>
-<td>上游按最终来源，下游按本人用量；区分覆盖、命中、读取和耗时。验证文本、函数定义、真实工具往返、共享域和冷启动，不能从同址或高读取样本推断其他账号共享或提速</td>
+<td>单模型历史只纳当前登记与当前实际线路相符样本；流量按请求、尝试、首文本、输出速度和缓存字段覆盖分开显示。函数、工具、共享缓存域、冷启动及真实加速依旧待核，缺项不填零</td>
 </tr>
 <tr>
 <td>U15</td>
 <td>D7.4-B/C/E · 产品三步核准</td>
 <td>产品前端＋后端</td>
 <td>U07、U09、U11–U14</td>
-<td>在原产品入口完成承诺、选来源、看影响。预览列出增减、不可覆盖、空池、共享容量、付费计划及人工限制；草稿、撤销、预览过期、并发变更、重载读回全验。默认不接管。两个固定组共用本地来源组时，只选其一不得扩大到另一组</td>
+<td>在原产品入口完成承诺、选来源、看影响。预演单组、整站、共用额度失效，按模型列增减、最后备用、收费和人工限制。零真实发送，默认不接管。草稿、撤销、过期、并发变更、读回全验。两个固定组共用本地来源组时只选其一不得扩权</td>
 </tr>
 <tr>
 <td>U16</td>
@@ -994,7 +1439,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <td>D7.4-E/F · 真实操作旅程</td>
 <td>产品＋测试</td>
 <td>U03–U07、U15</td>
-<td>从初次接入、再次维护、故障恢复实走下表旅程；中英、键盘、桌面与窄屏、刷新、拒权和网络错误均验。记录错选、重复输入和返回成本；下游账号、错误和用量无内部信息</td>
+<td>本地中英/键盘/320、390、1440 已走读历史、选模、检测类型、预算提示、默认暂停、显式启用/取消、保存后读回；当前为模拟管理 API。公网角色旅程、实际客户用量和运营回退仍待验；下游不暴露内部来源</td>
 </tr>
 <tr>
 <td>U19</td>
@@ -1010,8 +1455,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <td>U10、U18、U19、明确授权</td>
 <td>先只读对照，再单一产品和模型审核，小范围启用后核对客户完成、价格、缓存、切换和账单。按下方生产要求检查并演练回退，保留其他产品手工模式；不能把单个试点当全协议验收</td>
 </tr>
-</tbody>
-</table></div>
+</tbody></table></div>
 </details>
 <details class=""><summary>原 D2–D9 和 R3 怎样收尾？</summary>
 <p><strong>原有验收如何收尾。</strong> 这里只列原能力与交付条件；不是新增验收项目，也不将已完成子项改回未做。</p>
@@ -1077,7 +1521,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </article>
 <article id="supply-acceptance"><h2>怎样算做好了？</h2>
 <p><strong>低学习成本的可观察目标（提案，不是已达成数据）。</strong> 首屏每行只保留一个主动作；从待处理到准确对象不超过两次选择，返回不重输任何筛选，第二次新增同站组不重复填写已核站点信息。320/390/1440 像素下主结论和动作不需横向找，详细矩阵允许局部滚动；键盘能进入、退出并返回焦点。加载、无记录、无权、超时、取消、提交结果未知与重试有不同反馈。记录与现有路径同任务的耗时、跳页、输错对象和求助，不把脚本跑通当作真人易用性证明。</p>
-<details class=""><summary>10 个验收场景</summary>
+<details id="acceptance-cases"><summary>12 个验收场景</summary>
 <div class="table-wrap" tabindex="0" role="region" aria-label="明细表，窄屏可横向滚动"><table>
 <thead>
 <tr>
@@ -1087,8 +1531,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <th>对应工作包</th>
 </tr>
 </thead>
-<tbody>
-<tr>
+<tbody><tr>
 <td>初次使用</td>
 <td>仅给“找到缺来源的产品”这一目标，进入概览</td>
 <td>不用打开说明或填编号就找到缺货原因和操作；重新进入保留可复用范围</td>
@@ -1099,6 +1542,18 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <td>以 0.20× 售价和三账号预演，临时更改客户折扣再取消</td>
 <td>看见全排除或最低售价风险；撤销后原成员、价格、计划与账单不变</td>
 <td>U02、U13、U15</td>
+</tr>
+<tr>
+<td>同组不同模型</td>
+<td>在示例中分别模拟 a 不通、仅 a 快速档缺价、b 单次偏差和持续退化；再让独立判题服务失败</td>
+<td>正反两张表结论一致，受影响范围外不减供；明确错模立即拦截，判题失败不误移；旧结果过期不续</td>
+<td>U08、U11–U13、U16</td>
+</tr>
+<tr>
+<td>这组停了谁能接</td>
+<td>只读预演单组、整站和共用钱包停供，随后模拟报价变更</td>
+<td>a、b 普通档剩余可用组数依次为 1/1、1/0、0/0；没有实际发送、预约、扣款或写入，变更后旧预览不可提交</td>
+<td>U14、U15、U17、U18</td>
 </tr>
 <tr>
 <td>从问题找到账号</td>
@@ -1148,8 +1603,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <td>角色与功能开关优先于导航，隐藏不等于撤权，不能借缓存、深链、错误或导出泄露内部信息</td>
 <td>U04、U05、U18–U20</td>
 </tr>
-</tbody>
-</table></div>
+</tbody></table></div>
 </details>
 <details class=""><summary>100 个站点 · 900 个采购组 · 7,200 个待核组合</summary>
 <p><strong>100 站点规模样本（合成）</strong>：100 站 × 3 厂商 × 每厂商 3 组 × 每组 2 个账号 × 2 个模型 × 2 档，得到 900 个固定组、1,800 个账号和 7,200 个待核组合，另构造共享凭据及同站故障。不等于 7,200 份独立容量，不向真实上游发出 7,200 次检测。用 45 个产品覆盖多页和重复来源，对照全量计算，筛选、计数、导出（若有）不漏不重；首页不得按每个账号单独拉一份完整报表。对比同环境相同数据下首个可操作结果的时间、请求数和慢查询；退化需定位，不能删数据降耗。</p>
@@ -1167,14 +1621,16 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <li><strong>回退</strong>：只读入口出错，退回原入口仍可定位；写入或调度异常，先停止受影响产品的自动写入和新增试用，保护在途与账单。按原模式和变更归属撤回本次调整，保留手工关系、人工停用、价格硬限制、核对证据和历史用量。若原模式不能安全接单，暂停对应范围而非解除保护。回读设置、重验相同客户路径和单次结算后再放量。旧版混跑未证实则排空切换，不顺带清数据或强制迁移。</li>
 </ol>
 </details>
-<a id="supply-brief"></a>
-<details class=""><summary>可复用的需求提示词</summary>
+<h3 id="supply-brief">可复用的需求提示词</h3>
 <blockquote>
-<p>基于当前 sub2api 源码、STATE 与本文 §12.2、§13.4，围绕“客户买到真实、稳定、快速且按约定计费的模型服务，运营只需处理例外”开展已授权范围的工作。先核对现有数据与权限，不从旧截图推断线上状态。沿用销售分组、账号、固定组登记、质量规则、原调度与计费；日常只呈现经营概览、产品管理、上游站点、账号管理、待处理。每个问题先给结果、主要原因、影响和一个动作，能直接定位账号或工具，返回原产品复核。用 100 站点、多厂商、多倍率、多模型验证统一管理；按模型能力、身份、报价、服务质量和当前容量筛选，缺证不冒充通过。保护健康会话，只在同产品合格来源之间安全接替，不重复执行或扣费，不以高缓存换低质量，不越价，不覆盖人工停用。按依赖提交可验证的增量，列出失败和回退结果；区分规划、本地已验和生产已验。未授权不运行付费测试、不改线上配置、不发布。</p>
+<p>请基于当前 sub2api 源码、STATE、DECISIONS、既有测试和最近可核实的脱敏生产观察，完整梳理上游供货与下游服务。明确分开：源码能做什么、本地验证了什么、线上快照在何时证明什么、仍有哪些未知。不得把本地代码、计划表、账号倍率或单次样本写成生产可用或厂商保证。保留原 28 项分母、R3 单列及 U01–U20 编号；状态只在现有 STATE 更新。</p>
+<p>按销售产品 → 厂商/模型/请求能力 → 站点/固定组 → 账号与实际路由说明对象关系。复用当前产品、来源清册、账号、采购报价、判定、调度、重试和计费实现；指出真实缺口。为管理员用表格、每行一个动作和流程图解释接入、核对、运行、故障和恢复，保留原权限与入口。</p>
+<p>把模型作为表现页选择单位：明确来源、账号、销售模型、映射后的实际模型、协议、档位、推理强度、流式及能力。复用现有糖果推理、动画创作和模型指纹，三类历史分开显示通过、不符、错误、未测/未知，不建新检测器、不合成“智商分”。说明记录筛选、时效、线路归属、上限和模型切换后的清理。</p>
+<p>分别展示原客户请求的首文本等待、输出速度、缓存和结果，以及请求数、物理尝试和字段覆盖；缺少的值保留未知。采购报价、销售倍率、分项成本与供应商实际扣款/现金成本分开，不以倍率或价格目录证明真实利润。需要额外检测时明确复用原计划表单、预算和检测器，默认暂停；显示目标和潜在费用，只有管理员明确启用。保存后独立读回核对。</p>
+<p>画出管理检测流与客户真实供给流，分别说明API、表/配置、触发人、归属条件、失败、时效、取消、重试和恢复。覆盖同组不同模型、一模型错档/降智、判题故障、撤组、涨价、共享额度耗尽、部分输出与发送状态不明；只在同一产品合格、可安全重放时切换。缓存共享须有同scope证据。按 U01–U20 原编号更新依赖、落点、验收和外部等待；对 Magpie 仅按已核实原始机制说明复用与自研边界。生产、付费请求、试用和发布分别需要明确授权。</p>
 </blockquote>
-</details>
 </article>
-<article id="sources"><h2>原始文档</h2><p class="jump"><a href="monitor-driven-scheduling-design.md#supply-plan">主设计 §12.2</a><a href="monitor-driven-scheduling-design.md#supply-tasks">实施清单 §13.4</a><a href="production-observation-flow.md">生产观察与图源</a><a href="STATE.md">项目进度</a><a href="DECISIONS.md">历史依据</a></p><p class="note">此图册是上述文档的离线阅读视图。新图 10 张，图形已内联；设计与清单以主设计为准，进度只在 STATE 维护。</p></article>
+<article id="sources"><h2>原始文档</h2><p class="jump"><a href="monitor-driven-scheduling-design.md#supply-plan">主设计 §12.2</a><a href="monitor-driven-scheduling-design.md#supply-tasks">实施清单 §13.4</a><a href="production-observation-flow.md">生产观察与图源</a><a href="STATE.md">项目进度</a><a href="DECISIONS.md">历史依据</a><a href="#supply-history">历史对照</a></p><p class="note">此图册是离线阅读视图。图形已内联；设计与清单以主设计为准，进度只在 STATE 维护。</p></article>
 </div><details id="supply-history"><summary>历史对照 · 2026-11-28 的四视图演示及 12 张旧图</summary><p class="note">以下“当前”均指当时的 .2 版本。保留旧交互供比较，不作为 12 月数据或新设计。<a href="#supply-plan">返回本次方案</a></p>
 <article>
 <section id="experience" class="experience" aria-label="离线产品体验草图">

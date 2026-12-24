@@ -199,6 +199,36 @@ func TestToUserErrorRequestDetail_PreservesRequestErrorBody(t *testing.T) {
 	}
 }
 
+func TestToUserErrorRequestDetail_ClientProjectionRequiresAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		phase, owner, source, kind string
+		project                    bool
+	}{
+		{"request", "client", "client_request", "invalid_request_error", true},
+		{"request", "client", "client_request", "model_not_found", true},
+		{"request", "provider", "client_request", "invalid_request_error", false},
+		{"request", "client", "upstream_http", "invalid_request_error", false},
+		{"upstream", "client", "client_request", "invalid_request_error", false},
+		{"request", "client", "client_request", "private-type", false},
+	} {
+		for _, raw := range []string{"", "private-body", `{"error":{"message":"private-body"}}`} {
+			out := ToUserErrorRequestDetail(&OpsErrorLogDetail{OpsErrorLog: OpsErrorLog{
+				Phase: tc.phase, Owner: tc.owner, Source: tc.source, Type: tc.kind, Message: "private-message",
+			}, ErrorBody: raw})
+			if tc.project {
+				var payload struct {
+					Error map[string]string `json:"error"`
+				}
+				if json.Unmarshal([]byte(out.ErrorBody), &payload) != nil || len(payload.Error) != 2 || payload.Error["type"] != tc.kind || payload.Error["message"] != out.Message || strings.Contains(out.ErrorBody, "private") {
+					t.Fatalf("expected only the safe type and message, got %q", out.ErrorBody)
+				}
+			} else if out.ErrorBody != "" {
+				t.Fatalf("unexpected projection for %+v: %q", tc, out.ErrorBody)
+			}
+		}
+	}
+}
+
 func TestToUserErrorRequestDetail_HidesUnknownErrorBody(t *testing.T) {
 	src := &OpsErrorLogDetail{
 		OpsErrorLog: OpsErrorLog{Phase: "unknown", Type: "api_error", Message: "internal diagnostic"},

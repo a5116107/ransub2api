@@ -177,10 +177,25 @@ func ToUserErrorRequestDetail(e *OpsErrorLogDetail) *UserErrorRequestDetail {
 		body, _ := json.Marshal(map[string]any{"error": fields})
 		return &UserErrorRequestDetail{UserErrorRequest: *base, ErrorBody: string(body), ResetReason: reason}
 	}
+	if e.Phase == "request" && e.Owner == "client" && e.Source == "client_request" {
+		return &UserErrorRequestDetail{UserErrorRequest: *base, ErrorBody: safeUserClientRequestErrorBody(e.Type, base.Message)}
+	}
 	return &UserErrorRequestDetail{
 		UserErrorRequest: *base,
 		ErrorBody:        safeUserUpstreamErrorBody(e.ErrorBody),
 	}
+}
+
+func safeUserClientRequestErrorBody(errorType, message string) string {
+	errorType = safeUserErrorToken(errorType, userVisibleErrorTypes)
+	if errorType == "" {
+		return ""
+	}
+	body, err := json.Marshal(map[string]any{"error": map[string]string{"type": errorType, "message": message}})
+	if err != nil {
+		return ""
+	}
+	return string(body)
 }
 
 func safeUserUpstreamErrorBody(raw string) string {
