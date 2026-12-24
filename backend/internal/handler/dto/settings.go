@@ -78,6 +78,7 @@ type SystemSettings struct {
 	TurnstileEnabled                       bool     `json:"turnstile_enabled"`
 	TurnstileSiteKey                       string   `json:"turnstile_site_key"`
 	TurnstileSecretKeyConfigured           bool     `json:"turnstile_secret_key_configured"`
+	TurnstileLoginExemptThreshold          float64  `json:"turnstile_login_exempt_threshold"`
 	TencentCaptchaEnabled                  bool     `json:"tencent_captcha_enabled"`
 	TencentCaptchaAppID                    string   `json:"tencent_captcha_app_id"`
 	TencentCaptchaAppSecretKeyConfigured   bool     `json:"tencent_captcha_app_secret_key_configured"`
@@ -312,6 +313,8 @@ type SystemSettings struct {
 	PaymentBalanceRechargeMultiplier float64  `json:"payment_balance_recharge_multiplier"`
 	PaymentSubscriptionUSDToCNYRate  float64  `json:"payment_subscription_usd_to_cny_rate"`
 	PaymentRechargeFeeRate           float64  `json:"payment_recharge_fee_rate"`
+	PaymentRechargeFeeWaiverMin      float64  `json:"payment_recharge_fee_waiver_min"`
+	PaymentUSDTRechargeFeeWaiverMin  float64  `json:"payment_usdt_recharge_fee_waiver_min"`
 	// 充值赠送阶梯与活动文案
 	PaymentRechargeBonusTiers  []RechargeBonusTier `json:"payment_recharge_bonus_tiers"`
 	PaymentRechargeBonusMode   string              `json:"payment_recharge_bonus_mode"`

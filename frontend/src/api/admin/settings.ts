@@ -164,8 +164,10 @@ export type PaymentVisibleMethodSource =
   | ""
   | "official_alipay"
   | "easypay_alipay"
+  | "qufu_alipay"
   | "official_wxpay"
-  | "easypay_wxpay";
+  | "easypay_wxpay"
+  | "qufu_wxpay";
 export type WeChatConnectMode = "open" | "mp" | "mobile";
 
 export interface PaymentVisibleMethodSourceOption {
@@ -207,6 +209,11 @@ const PAYMENT_VISIBLE_METHOD_SOURCE_OPTIONS: Record<
       labelZh: "易支付支付宝",
       labelEn: "EasyPay Alipay",
     },
+    {
+      value: "qufu_alipay",
+      labelZh: "玩付宝支付宝",
+      labelEn: "Wanfubao Alipay",
+    },
   ],
   wxpay: [
     { value: "", labelZh: "未配置", labelEn: "Not configured" },
@@ -219,6 +226,11 @@ const PAYMENT_VISIBLE_METHOD_SOURCE_OPTIONS: Record<
       value: "easypay_wxpay",
       labelZh: "易支付微信",
       labelEn: "EasyPay WeChat Pay",
+    },
+    {
+      value: "qufu_wxpay",
+      labelZh: "玩付宝微信",
+      labelEn: "Wanfubao WeChat Pay",
     },
   ],
 };
@@ -233,6 +245,8 @@ const PAYMENT_VISIBLE_METHOD_SOURCE_ALIASES: Record<
     official: "official_alipay",
     easypay_alipay: "easypay_alipay",
     easypay: "easypay_alipay",
+    qufu_alipay: "qufu_alipay",
+    qufu: "qufu_alipay",
   },
   wxpay: {
     official_wxpay: "official_wxpay",
@@ -242,6 +256,8 @@ const PAYMENT_VISIBLE_METHOD_SOURCE_ALIASES: Record<
     official: "official_wxpay",
     easypay_wxpay: "easypay_wxpay",
     easypay: "easypay_wxpay",
+    qufu_wxpay: "qufu_wxpay",
+    qufu: "qufu_wxpay",
   },
 };
 const WECHAT_CONNECT_MODE_OPTIONS: WeChatConnectModeOption[] = [
@@ -564,6 +580,7 @@ export interface SystemSettings {
   turnstile_enabled: boolean;
   turnstile_site_key: string;
   turnstile_secret_key_configured: boolean;
+  turnstile_login_exempt_threshold: number;
   tencent_captcha_enabled: boolean;
   tencent_captcha_app_id: string;
   tencent_captcha_app_secret_key_configured: boolean;
@@ -759,6 +776,8 @@ export interface SystemSettings {
   payment_balance_recharge_multiplier: number;
   payment_subscription_usd_to_cny_rate: number;
   payment_recharge_fee_rate: number;
+  payment_recharge_fee_waiver_min: number;
+  payment_usdt_recharge_fee_waiver_min: number;
   payment_recharge_bonus_tiers?: RechargeBonusTier[];
   payment_recharge_bonus_mode?: string;
   payment_recharge_bonus_notice?: string;
@@ -992,6 +1011,7 @@ export interface UpdateSettingsRequest {
   turnstile_enabled?: boolean;
   turnstile_site_key?: string;
   turnstile_secret_key?: string;
+  turnstile_login_exempt_threshold?: number;
   tencent_captcha_enabled?: boolean;
   tencent_captcha_app_id?: string;
   tencent_captcha_app_secret_key?: string;
@@ -1158,6 +1178,8 @@ export interface UpdateSettingsRequest {
   payment_balance_recharge_multiplier?: number;
   payment_subscription_usd_to_cny_rate?: number;
   payment_recharge_fee_rate?: number;
+  payment_recharge_fee_waiver_min?: number;
+  payment_usdt_recharge_fee_waiver_min?: number;
   payment_recharge_bonus_tiers?: RechargeBonusTier[];
   payment_recharge_bonus_mode?: string;
   payment_recharge_bonus_notice?: string;
@@ -1638,6 +1660,30 @@ export async function updateOpenAIResponseHeaderTimeoutSettings(
   return data;
 }
 
+export type OpenAIWebSocketIngressMode = "auto" | "enabled" | "disabled";
+
+export interface OpenAIWebSocketIngressSettings {
+  mode: OpenAIWebSocketIngressMode;
+  enabled: boolean;
+}
+
+export async function getOpenAIWebSocketIngressSettings(): Promise<OpenAIWebSocketIngressSettings> {
+  const { data } = await apiClient.get<OpenAIWebSocketIngressSettings>(
+    "/admin/settings/openai-websocket-ingress",
+  );
+  return data;
+}
+
+export async function updateOpenAIWebSocketIngressSettings(
+  settings: { mode: OpenAIWebSocketIngressMode },
+): Promise<OpenAIWebSocketIngressSettings> {
+  const { data } = await apiClient.put<OpenAIWebSocketIngressSettings>(
+    "/admin/settings/openai-websocket-ingress",
+    settings,
+  );
+  return data;
+}
+
 export interface AccountPerformanceSettings {
   window_minutes: number;
 }
@@ -1855,6 +1901,8 @@ export const settingsAPI = {
   updateStreamTimeoutSettings,
   getOpenAIResponseHeaderTimeoutSettings,
   updateOpenAIResponseHeaderTimeoutSettings,
+  getOpenAIWebSocketIngressSettings,
+  updateOpenAIWebSocketIngressSettings,
   getAccountPerformanceSettings,
   updateAccountPerformanceSettings,
   getRectifierSettings,

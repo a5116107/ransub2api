@@ -373,7 +373,9 @@ export default {
         siteKeyHint: '从 Cloudflare Dashboard 获取',
         cloudflareDashboard: 'Cloudflare Dashboard',
         secretKeyHint: '服务端验证密钥（请保密）',
-        secretKeyConfiguredHint: '密钥已配置，留空以保留当前值。'
+        secretKeyConfiguredHint: '密钥已配置，留空以保留当前值。',
+        loginExemptThreshold: '登录累计充值豁免阈值',
+        loginExemptThresholdHint: '累计充值超过该金额的账号登录时免 Turnstile 验证（部分用户网络无法加载 Cloudflare 验证组件时不被卡在登录页）；0 表示关闭豁免，所有人照常验证。'
       },
       captcha: {
         title: '人机验证',
@@ -957,6 +959,10 @@ export default {
           'CNY 支付通道下，套餐每 1 USD 价格收取多少 CNY（如 7.15）。0 或留空 = 不换算，订阅按 price 数值直接收款。启用后所有套餐 price 必须按 USD 定价',
         subscriptionUsdToCnyRateDisabled: '未启用（按 price 直付）',
         rechargeFeeRate: '充值手续费率',
+        waiverTitle: '免手续费门槛',
+        waiverRegular: '普通充值',
+        waiverUSDT: 'USDT 充值',
+        waiverHint: '按订单计价币种填写。输入金额达到门槛（含）即免本站手续费，先于折扣和赠送判断。0 关闭。USDT 包含链上 USDT 和币安、欧易 UID。订阅及链上费用不受影响。',
         rechargeFeeRateHint: '充值和订阅支付的全站默认手续费百分比，0 表示不收取；服务商及其支付方式的自定义费率优先',
         providerFeeTitle: '服务商手续费',
         providerFeeHint: '支付方式自定义费率优先于服务商默认费率，服务商默认费率优先于全站设置。0 表示免手续费；选择继承可清除覆盖。禁用方式保留费率，删除自定义方式则清除其费率。适用于充值和订阅支付。',
@@ -1032,6 +1038,16 @@ export default {
         helpImagePlaceholder: '上传或输入图片链接',
         helpTextPlaceholder: '输入帮助说明文本...',
         providerEasypay: '易支付',
+        providerQufu: '玩付宝',
+        qufuHint: '玩付宝按商户后台绑定的分账户自动分账，不支持在线退款。扫码与 H5 通道需分别开通。',
+        qufuApiBaseHint: '请从玩付宝商户后台复制 HTTPS 网关地址，可填写网关域名或完整的 /pay/gateway 地址。',
+        qufuAlipayChannelHint: '支付宝扫码请选择 10（QR）。使用支付宝 H5 请选择 20，请先在玩付宝后台确认通道已开通。',
+        qufuWxpayChannelHint: '微信扫码请选择 11（QR）。使用微信 H5 请选择 21，请先在玩付宝后台确认通道已开通。',
+        field_ipv6Compatibility: 'IPv6 兼容方式',
+        qufuIPv6CompatibilityHint: '默认保留原始 IPv6。网关拒绝 IPv6 时可选择 IPv6 → IPv4，仅向玩付宝发送按原地址生成的合成兼容地址；订单和安全记录保留真实 IPv6。合成地址不能用于真实定位或身份判断，平台风控如何处理需另行核对。',
+        field_merchantKey: '商户通信密钥',
+        field_alipayChannel: '支付宝通道',
+        field_wxpayChannel: '微信通道',
         providerAlipay: '支付宝官方',
         providerWxpay: '微信官方',
         providerStripe: 'Stripe',
@@ -1090,12 +1106,13 @@ export default {
         ratesHint: '每个币种和计价币种可选择汇率通道或手动锁定；仅影响新订单，已有订单保持原汇率。',
         rateChannel: '汇率通道',
         binanceC2C: '币安 C2C',
+        c2cDual: 'C2C 双源（欧易+币安）',
         lockedRate: '手动锁定汇率',
         lockedRateHint: '保存后持续使用此汇率，自动同步与重启不会覆盖，也不叠加调整值。',
-        c2cDirection: '币安 C2C 报价方向',
+        c2cDirection: 'C2C 报价方向',
         c2cSell: '卖出加密货币（收取法币）',
         c2cBuy: '买入加密货币（支付法币）',
-        c2cHint: '使用币安 C2C 参考报价，不使用 USD 外汇牌价。保存后点击同步获取报价；不支持的币种、地区限制或取价失败会报错，不自动切换通道。',
+        c2cHint: '使用 C2C 参考报价，不使用 USD 外汇牌价。保存后点击同步获取报价；不支持的币种、地区限制或取价失败会报错，不自动切换通道。',
         rateAdjustment: '汇率调整值',
         rateAdjustmentHint: '在通道原始报价上加减固定数值，不是百分比。例如 6.65 + (-0.05) = 6.60。调整后必须大于 0。',
         savedRate: '已保存的汇率配置',
@@ -1423,6 +1440,29 @@ export default {
         saveFailed: '保存 OpenAI 响应头超时设置失败',
         loadFailed: '无法加载已保存的超时设置，请重新加载后编辑。'
       },
+      openaiWebSocketIngress: {
+        title: 'OpenAI WebSocket 入站路由',
+        description: '控制 Responses WebSocket 入站握手，并在可用性变化时自适应桥接到 HTTP。',
+        modes: {
+          auto: {
+            title: '自适应无损路由（推荐）',
+            description: '按分组账号能力决定是否放行握手。无可用 WebSocket 账号时在握手前引导客户端使用 HTTP，混合号池或上游拒绝时自动桥接并记录冷却。'
+          },
+          enabled: {
+            title: '始终允许 WebSocket 入站',
+            description: '始终接受 Responses WebSocket 升级握手。混合号池或上游握手被拒时仍自动桥接回 HTTP。'
+          },
+          disabled: {
+            title: '关闭 WebSocket 入站',
+            description: '在 101 握手前统一返回 HTTP 426，引导兼容客户端使用 HTTP POST /v1/responses，不影响已建立连接与普通 HTTP 请求。'
+          }
+        },
+        saved: 'OpenAI WebSocket 入站设置保存成功',
+        loadFailed: '无法加载 OpenAI WebSocket 入站设置，请重试。',
+        saveFailed: '保存 OpenAI WebSocket 入站设置失败。',
+        verifyFailed: '无法校验保存后的 OpenAI WebSocket 入站设置。',
+        mismatch: '服务端回读值与提交值不一致，请检查后端配置。'
+      },
       rectifier: {
         title: '请求整流器',
         description: '当上游返回特定错误时，自动修正请求参数并重试，提高请求成功率',
@@ -1596,7 +1636,7 @@ export default {
         methodLabel: '{title} 可见方式',
         methodHint: '控制前台结算页是否展示该方式，以及展示时使用的来源键。',
         sourceLabel: '支付来源',
-        sourceHint: '启用后必须明确选择一个来源；未配置状态不会对外展示该支付方式。',
+        sourceHint: '支付方式是否可用由已启用的服务商决定。仅有一个服务商时可自动选择；多个服务商共用此方式时，请明确选择来源。新增服务商不会自动切换。',
         sourceRequiredError: '{title} 已启用，请先选择支付来源。'
       },
       openaiExperimentalScheduler: {
