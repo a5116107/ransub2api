@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-12-25 PR19；生产d89860475；候选已推origin。
-自有候选→production；不部署。
+12-25 PR19 merged；production 0aa9b61cf；本地已同步。
+自有production已对齐；未部署。
 U19 race169；双审；162包双平台编译过。
-本地四测、托管三项过；退休红测基线修复待重跑。
+PR19专用矩阵四项通过并已合入。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
@@ -77,7 +77,7 @@ U19 race169；双审；162包双平台编译过。
 | R2.cleanup | done | 12/19远端12.22GiB；副本容量待运维补足 |
 | R3 | in_progress | .9原窗尝试/滚动质量缺；运维验副本回退、公网管理、两窗7/7及来源7桶 |
 | R3 同包演练/资金回退 | done | 786643228 双史13项拦截、回退复升过 |
-| PR19 | partial | 162包双平台编译、本地四测过；托管三项过，退休红测修复待复跑；review=0 |
+| PR19 | done | 162包双平台编译、本地PG/双Redis 4/4、专用托管矩阵4/4；已合入 |
 
 - 唯一 integration/upstream-stable 树，禁推上游；[使用说明](../smart-ops-sidebar.md)。
 ## 外部等待与清理
