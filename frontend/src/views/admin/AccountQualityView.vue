@@ -942,7 +942,7 @@ function isJudgeInconclusive(result: ScheduledTestResult) {
   return result.quality_judgment?.verdict === 'unknown' || result.status !== 'success' && !!result.error_message?.startsWith('judge_')
 }
 function rateLimitLabel(n: number) {
-  return n >= 3 ? t('qualityOps.rateLimitDegraded') : t('qualityOps.rateLimitPending', { n })
+  return n >= 3 ? t('qualityOps.rateLimitConfirmed') : t('qualityOps.rateLimitPending', { n })
 }
 // 探针「无法判断」不是账号问题，用中性色，避免和降智混在一起。
 function resultTextClass(result: ScheduledTestResult) {

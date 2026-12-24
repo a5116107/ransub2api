@@ -48,14 +48,15 @@ type QualityBatchEvidence struct {
 
 type QualityBatchRun struct {
 	// Safe round classification survives removal of provider error bodies.
-	OAuth401   *QualityOAuth401Round  `json:"oauth_401,omitempty"`
-	Apply      bool                   `json:"apply"`
-	Plan       *ScheduledTestPlan     `json:"plan"`
-	Until      time.Time              `json:"until"`
-	Episode    int64                  `json:"episode"`
-	Trigger    string                 `json:"trigger"`
-	ObservedAt *time.Time             `json:"observed_at,omitempty"`
-	Results    []*ScheduledTestResult `json:"results,omitempty"`
+	OAuth401    *QualityOAuth401Round  `json:"oauth_401,omitempty"`
+	Apply       bool                   `json:"apply"`
+	StaleSignal bool                   `json:"stale_signal,omitempty"`
+	Plan        *ScheduledTestPlan     `json:"plan"`
+	Until       time.Time              `json:"until"`
+	Episode     int64                  `json:"episode"`
+	Trigger     string                 `json:"trigger"`
+	ObservedAt  *time.Time             `json:"observed_at,omitempty"`
+	Results     []*ScheduledTestResult `json:"results,omitempty"`
 }
 
 // The persistent repository stages answers and finalizes actions/history in

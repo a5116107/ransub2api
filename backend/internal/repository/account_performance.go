@@ -87,32 +87,37 @@ WITH source AS (
  COUNT(*) FILTER(WHERE input_tokens>=0 AND cache_read_tokens>=0 AND cache_creation_tokens>=0
   AND input_tokens::numeric+cache_read_tokens+cache_creation_tokens>0) AS cache_n
  FROM successful GROUP BY account_id
-), rounds AS (
- SELECT p.account_id,p.id,r.quality_round_id,
- bool_or(` + degradedQualitySampleSQL + `) AS failed,
- bool_and(COALESCE(r.quality_judgment->>'verdict'='correct' AND r.status='success'
-    AND (COALESCE(r.pelican_config->>'question_kind','')<>'random_reasoning'
-      OR r.pelican_config->'quality_batch'->>'decision'='passed'),false)) AS passed
+), probe_samples AS (
+ SELECT p.account_id,r.id,r.plan_id,r.status,r.created_at,r.started_at,r.finished_at,r.quality_round_id,
+ r.quality_action,r.quality_judgment,r.error_message,` + qualityRuleEpochSQL + ` AS rule_epoch,
+ -- Legacy single probes predate the parallel setting. Keep explicit invalid
+ -- values unknown and leave the stricter per-model history unchanged.
+ CASE WHEN NOT (r.pelican_config ? 'parallel_count') AND r.pelican_config#>'{model_ids,1}' IS NULL
+ THEN r.pelican_config || '{"parallel_count":1}'::jsonb ELSE r.pelican_config END AS pelican_config,
+ ` + qualityMeasuredModel + ` AS measured_model
  FROM scheduled_test_plans p JOIN scheduled_test_results r ON r.plan_id=p.id
  WHERE p.account_id=ANY($1) AND p.enabled AND jsonb_typeof(p.pelican_config->'quality')='object'
  -- Probe records are created after execution. The indexed completion-time
- -- lower bound preserves the entire round (event-time HAVING below is final).
+ -- lower bound preserves the entire round. Any ineligible member vetoes it.
  AND r.created_at >= $2
  AND r.quality_round_id<>''
- GROUP BY p.account_id,p.id,r.quality_round_id
- HAVING MIN(r.started_at)>=$2 AND MAX(r.finished_at)<=$3 AND extract(epoch FROM MIN(r.started_at))>=MAX(` + qualityRuleEpochSQL + `)
+), in_window AS (
+ SELECT plan_id,quality_round_id FROM probe_samples r GROUP BY plan_id,quality_round_id
+ HAVING MIN(r.started_at)>=$2 AND MAX(r.finished_at)<=$3 AND extract(epoch FROM MIN(r.started_at))>=MAX(r.rule_epoch)
  AND bool_and(r.finished_at IS NOT NULL AND r.finished_at>=r.started_at)
- AND bool_and(r.quality_action NOT IN ('','stale_run','comparison_pending'))
- AND bool_and(COALESCE(r.pelican_config->>'parallel_count','1') ~ '^[1-8]$')
- AND bool_and(r.pelican_config->'model_ids' IS NULL OR
-  (jsonb_typeof(r.pelican_config->'model_ids')='array'
-   AND jsonb_array_length(CASE WHEN jsonb_typeof(r.pelican_config->'model_ids')='array' THEN r.pelican_config->'model_ids' ELSE '[]'::jsonb END)<=50))
- AND COUNT(*)=MAX(CASE WHEN COALESCE(r.pelican_config->>'parallel_count','1') ~ '^[1-8]$'
-  THEN COALESCE(r.pelican_config->>'parallel_count','1')::int *
-   GREATEST(1,jsonb_array_length(CASE WHEN jsonb_typeof(r.pelican_config->'model_ids')='array' THEN r.pelican_config->'model_ids' ELSE '[]'::jsonb END)) END)
+), scoped AS (
+ SELECT r.* FROM probe_samples r JOIN in_window USING(plan_id,quality_round_id)
+` + qualityRoundClassification + `, performance_rounds AS (
+ SELECT account_id,plan_id,round_key,bool_or(degraded) AS failed,bool_and(passed) AS passed
+ FROM quality_classified GROUP BY account_id,plan_id,round_key
+ HAVING bool_and(finalized) AND (bool_and(round_complete) OR
+  -- Before per-sample model IDs, only a fully anonymous round with one
+  -- consistent frozen target set could be scored, never attributed to a model.
+  (count(*)=1 AND bool_and(anonymous AND valid_count AND valid_models
+   AND model_set_min=model_set_max AND probes=expected*expected_model_count)))
  ), quality AS (
  SELECT account_id,100.0*COUNT(*) FILTER(WHERE failed)/NULLIF(COUNT(*) FILTER(WHERE passed OR failed),0) AS degraded,
- COUNT(*) FILTER(WHERE passed OR failed) AS quality_n FROM rounds GROUP BY account_id
+ COUNT(*) FILTER(WHERE passed OR failed) AS quality_n FROM performance_rounds GROUP BY account_id
 )
 SELECT ids.id,u.tps,COALESCE(u.tps_n,0),u.ttft,COALESCE(u.ttft_n,0),q.degraded,COALESCE(q.quality_n,0),
  COALESCE(m.config,'{}'),COALESCE(m.revision,0),COALESCE(m.paused,false),COALESCE(m.pause_generation,0),m.paused_at,COALESCE(m.reason,''),u.cache_percent,COALESCE(u.cache_n,0)

@@ -201,3 +201,73 @@ func TestQuality429ModelIsolationAndRuleChanges(t *testing.T) {
 	require.NoError(t, err)
 	run(false, 1, 1)
 }
+
+func TestQuality429RandomHistoryNeedsAllParallelControls(t *testing.T) {
+	db := repository.ChannelOperationsTestDatabase()
+	var account, plan int64
+	require.NoError(t, db.QueryRow(`INSERT INTO accounts(name,platform,type) VALUES('control history','openai','apikey') RETURNING id`).Scan(&account))
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM accounts WHERE id=$1`, account) })
+	require.NoError(t, db.QueryRow(`INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled,pelican_config) VALUES($1,'a','*/30 * * * *',true,'{"quality":{}}') RETURNING id`, account).Scan(&plan))
+	for _, action := range []string{"stale_run", "comparison_pending"} {
+		_, err := db.Exec(`INSERT INTO scheduled_test_results(plan_id,status,started_at,finished_at,pelican_config,quality_round_id,quality_action,quality_judgment,error_message)
+ SELECT $1,'failed',now(),now(),'{"quality":{},"model_ids":["a","b"],"parallel_count":1}'::jsonb||jsonb_build_object('model_id',m),$2,CASE WHEN m='a' THEN 'observed' ELSE $2 END,'{"verdict":"incorrect"}','answer_mismatch' FROM unnest(ARRAY['a','b']) m`, plan, action)
+		require.NoError(t, err)
+	}
+	for _, round := range []string{"missing", "partial", "outside", "malformed", "valid"} {
+		for i := range 2 {
+			batch := map[string]any{"decision": "inconclusive", "peer_passed": 1}
+			if i == 0 {
+				switch round {
+				case "missing":
+					batch = nil
+				case "partial":
+					batch["peer_passed"] = 0
+				case "outside":
+					batch["decision"] = "outside_window"
+				case "malformed":
+					batch["peer_passed"] = "1"
+				}
+			}
+			raw, err := json.Marshal(batch)
+			require.NoError(t, err)
+			_, err = db.Exec(`INSERT INTO scheduled_test_results(plan_id,status,started_at,finished_at,pelican_config,quality_round_id,quality_action) VALUES($1,'failed',now(),now(),'{"quality":{},"model_id":"a","question_kind":"random_reasoning","parallel_count":2,"quality_429_streak":3,"quality_http_status":429}'::jsonb||jsonb_build_object('quality_batch',$2::jsonb),$3,'observed')`, plan, string(raw), round)
+			require.NoError(t, err)
+		}
+	}
+	h := admin.NewChannelHandler(service.NewChannelService(repository.NewChannelRepository(db), nil, nil, nil, nil), nil, nil)
+	router := gin.New()
+	router.GET("/channels/operations/snapshot", h.OperationsSnapshot)
+	router.GET("/upstream-operations/snapshot", h.UpstreamOperations)
+	router.GET("/profit-operations/snapshot", h.ProfitOperations)
+	now := time.Now().UTC()
+	for _, endpoint := range []string{"channels/operations", "upstream-operations", "profit-operations"} {
+		t.Run(endpoint, func(t *testing.T) {
+			path := fmt.Sprintf("/%s/snapshot?account_id=%d&from=%s&until=%s&model_scope=upstream&model=a", endpoint, account, now.Add(-time.Hour).Format(time.RFC3339), now.Add(time.Second).Format(time.RFC3339Nano))
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+			require.Equal(t, 200, w.Code)
+			var body struct {
+				Data struct {
+					Quality service.ChannelOperationsSection
+				}
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			require.Equal(t, "ready", body.Data.Quality.Status)
+			var data struct {
+				Rows []struct {
+					Outcome string
+					Streak  int `json:"quality_429_streak"`
+				}
+			}
+			require.NoError(t, json.Unmarshal(body.Data.Quality.Data, &data))
+			require.Len(t, data.Rows, 7)
+			require.Equal(t, "degraded", data.Rows[0].Outcome)
+			for i, row := range data.Rows[1:] {
+				if i < 4 {
+					require.Equal(t, 3, row.Streak)
+				}
+				require.Equal(t, "inconclusive", row.Outcome)
+			}
+		})
+	}
+}

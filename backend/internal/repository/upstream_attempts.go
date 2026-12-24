@@ -170,19 +170,27 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
  AND started_at >= statement_timestamp()-interval '30 days'
  AND ($6::bigint=0 OR group_id=$6) AND ($7='' OR $8<>'public' OR model=$7) AND $8::text IS NOT NULL
  UNION ALL
- SELECT d.trace_id,min(d.created_at),min(u.account_id),min(COALESCE(NULLIF(u.requested_model,''),u.model)),
- bool_or(u.stream),(array_agg(d.detail))[1]
- FROM request_timing_details d JOIN usage_logs u ON u.id=d.usage_log_id
+ -- Only a unique retained timing detail can stand in for a connection.
+ -- Check the trace before joining usage: even an orphan or a copy outside
+ -- the reporting window makes attribution ambiguous. Keep the point lookup
+ -- correlated so a narrow time slice does not hash the entire retention set.
+ SELECT d.trace_id,d.created_at,u.account_id,u.public_model,u.stream,d.detail
+ FROM request_timing_details d CROSS JOIN LATERAL (
+  SELECT min(account_id) AS account_id,min(group_id) AS group_id,bool_or(stream) AS stream,
+   min(COALESCE(NULLIF(requested_model,''),model)) AS public_model
+  FROM usage_logs WHERE id=d.usage_log_id HAVING count(*)=1
+ ) u
  WHERE d.created_at >= $1 AND d.created_at < $2 AND d.created_at >= statement_timestamp()-interval '30 days'
  AND NOT EXISTS (SELECT 1 FROM request_connection_traces n WHERE n.trace_id=d.trace_id)
- GROUP BY d.trace_id HAVING count(*)=1
- AND ($6::bigint=0 OR min(u.group_id)=$6)
- AND ($7='' OR $8<>'public' OR min(COALESCE(NULLIF(u.requested_model,''),u.model))=$7)
+ AND NOT EXISTS (SELECT 1 FROM request_timing_details other
+  WHERE other.trace_id=d.trace_id AND other.usage_log_id<>d.usage_log_id OFFSET 0)
+ AND ($6::bigint=0 OR u.group_id=$6)
+ AND ($7='' OR $8<>'public' OR u.public_model=$7)
 ), traces AS (
  SELECT r.trace_id,r.started_at,r.account_id,r.public_model,r.stream,
  j.attempts AS detail_attempts,j.latency AS detail_latency,j.total_ms AS detail_total_ms,j.truncated AS detail_truncated,j.ttft_mode AS detail_ttft_mode,j.status AS detail_status,j.final_response_attempt AS detail_final_response_attempt,
  r.detail ? 'truncated' AS detail_has_truncated,j.physical_upstream projection,` + upstreamTrafficSource + ` AS traffic_source,
- COALESCE(j.version#>>'{}'='1' AND j.physical_upstream->>'version'='1'
+ COALESCE(j.version='1'::jsonb AND j.physical_upstream->'version'='1'::jsonb
   AND CASE WHEN jsonb_typeof(j.physical_upstream->'attempts')='array'
    THEN jsonb_array_length(j.physical_upstream->'attempts')<=32 ELSE false END
   AND jsonb_typeof(j.physical_upstream->'complete')='boolean',false) capture_known
@@ -193,21 +201,26 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
 ), expanded AS (
  -- Retained trace IDs are unique across both inputs. Count duplicates in
  -- each bounded array before filtering accounts, without sorting all traces.
- -- Keep one coverage row even when no physical attempt matches. Only the
- -- narrow evaluated columns need to be shared with the coverage aggregate.
- SELECT t.trace_id,t.capture_known AND t.projection->>'complete'='true' AS capture_complete,
+ -- Invalid entries carry coverage only. A complete empty projection is
+ -- distinct from one whose entries were all rejected or filtered out.
+ SELECT t.trace_id,t.capture_known AND t.projection->>'complete'='true'
+  AND (NOT t.detail_has_truncated OR t.detail_truncated IS NOT DISTINCT FROM 'false'::jsonb)
+  AND COALESCE(items_valid,true) AS capture_complete,
  t.started_at,t.public_model,t.stream,t.traffic_source,t.detail_attempts,t.detail_latency,
  t.detail_total_ms,t.detail_truncated,t.detail_has_truncated,t.detail_ttft_mode,t.detail_status,t.detail_final_response_attempt,
- item,physical_account_id
+ CASE WHEN valid THEN item END AS item,CASE WHEN valid THEN physical_account_id END AS physical_account_id
  FROM traces t LEFT JOIN LATERAL (
-  SELECT item,count(*) OVER (PARTITION BY item->>'number') AS number_count,
-  CASE WHEN item->>'account_id' ~ '^[1-9][0-9]{0,17}$' THEN (item->>'account_id')::bigint ELSE 0 END physical_account_id
-  FROM jsonb_array_elements(CASE WHEN t.capture_known THEN t.projection->'attempts' ELSE '[]'::jsonb END) item
-  WHERE item->>'transport' IN ('http','ws_turn') AND item->>'number' ~ '^([1-9]|[12][0-9]|3[0-2])$'
-  AND jsonb_typeof(item->'number')='number'
- ) per_trace ON number_count=1 AND ($5::bigint=0 OR physical_account_id=$5)
- AND ($4='' OR physical_account_id IN (SELECT id FROM cohort))
- WHERE item IS NOT NULL OR (($5::bigint=0 OR t.account_id=$5) AND ($4='' OR t.account_id IN (SELECT id FROM cohort)))
+  SELECT checked.*,bool_and(valid) OVER () AS items_valid FROM (
+   SELECT item,COALESCE(count(*) OVER (PARTITION BY CASE WHEN jsonb_typeof(item->'number')='number'
+      THEN trim_scale((item->>'number')::numeric)::text ELSE item->>'number' END)=1
+    AND item->>'transport' IN ('http','ws_turn') AND item->>'number' ~ '^([1-9]|[12][0-9]|3[0-2])$'
+    AND jsonb_typeof(item->'number')='number',false) AS valid,
+   CASE WHEN item->>'account_id' ~ '^[1-9][0-9]{0,17}$' THEN (item->>'account_id')::bigint ELSE 0 END physical_account_id
+   FROM jsonb_array_elements(CASE WHEN t.capture_known THEN t.projection->'attempts' ELSE '[]'::jsonb END) item
+  ) checked
+ ) per_trace ON NOT valid OR (($5::bigint=0 OR physical_account_id=$5)
+ AND ($4='' OR physical_account_id IN (SELECT id FROM cohort)))
+ WHERE valid OR (($5::bigint=0 OR t.account_id=$5) AND ($4='' OR t.account_id IN (SELECT id FROM cohort)))
 ), identities AS (
  SELECT *,item->'upstream_request' AS request_scope,
  CASE WHEN item->>'outcome' IN ('succeeded','failed','interrupted') THEN item->>'outcome' ELSE 'unknown' END outcome,

@@ -289,3 +289,74 @@ func TestIssue817ConnectivitySaveFailureDoesNotCompleteOrRecover(t *testing.T) {
 		})
 	}
 }
+
+// A completion timestamp from the older event would silently consume the
+// newer one on the next worker tick, even though Redis preserved its score.
+func TestQuality5xxSupersededSignalIsNotCoveredByOldResult(t *testing.T) {
+	for _, kind := range []string{"candy", service.QualityRandomQuestionKind} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			f := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{Action: "disable_scheduling", TriggerOnUpstream5xx: true, OAuth401MaxRounds: 3})
+			prior := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+			require.NoError(t, f.plans.FinishPelican(ctx, f.plan.ID, f.until, prior))
+			f.plan.PelicanConfig.QuestionKind = kind
+			f.plan.PelicanConfig.ModelIDs = []string{f.plan.ModelID, "gpt-6-sol"}
+			if kind == "candy" {
+				f.plan.PelicanConfig.Prompt = service.CandyPrompt
+				f.plan.PelicanConfig.Quality.ExpectedAnswer = "21"
+			}
+			_, err := f.plans.Update(ctx, f.plan)
+			require.NoError(t, err)
+			server := miniredis.RunT(t)
+			client := queuetest.NewClient(server.Addr())
+			t.Cleanup(func() { _ = client.Close() })
+			queue := qualityqueue.NewRedis(client)
+			t.Cleanup(func() { _ = queue.Close() })
+			signal := qualityqueue.Signal{AccountID: f.account, ObservedAt: time.Now().Add(-time.Second).Truncate(time.Millisecond)}
+			require.NoError(t, queue.Enqueue(ctx, signal.AccountID, signal.ObservedAt))
+			var calls atomic.Int32
+			execute := func(ctx context.Context, _ int64, _ string, cfg *service.PelicanTestConfig) (*service.ScheduledTestResult, error) {
+				if calls.Add(1) == 1 {
+					if err := queue.Enqueue(ctx, signal.AccountID, signal.ObservedAt); err != nil {
+						return nil, err
+					}
+				}
+				return &service.ScheduledTestResult{Status: "failed", StartedAt: time.Now(), FinishedAt: time.Now(), PelicanConfig: cfg, ErrorMessage: "answer_mismatch", QualityJudgment: &service.QualityJudgment{Verdict: "incorrect"}}, nil
+			}
+			results := NewScheduledTestResultRepository(integrationDB)
+			runner := service.NewQuotaTriggerRunnerForTesting(service.ProvideScheduledTestService(f.plans, results, nil, nil), NewAccountRepository(integrationEntClient, integrationDB, nil), queue, f.plan.PelicanConfig.ModelIDs, execute)
+			require.Error(t, runner.RunQualityTriggerForTesting(ctx, signal))
+			require.EqualValues(t, 2, calls.Load())
+			if kind == service.QualityRandomQuestionKind {
+				var batch string
+				require.NoError(t, integrationDB.QueryRow(`UPDATE quality_probe_batches SET started_at=clock_timestamp()-interval '2 minutes',start_deadline=clock_timestamp()-interval '1 second' WHERE id=(SELECT batch_id FROM quality_probe_batch_runs WHERE plan_id=$1) RETURNING id`, f.plan.ID).Scan(&batch))
+				t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM quality_probe_batches WHERE id=$1`, batch) })
+				require.NoError(t, testassert.Type[service.QualitySharedBatchRepository](t, f.plans).FinalizeQualityBatches(ctx))
+			}
+			history, err := results.ListByPlanID(ctx, f.plan.ID, 5)
+			require.NoError(t, err)
+			require.Len(t, history, 2)
+			for _, sample := range history {
+				require.Equal(t, "stale_run", sample.QualityAction)
+				require.Equal(t, "answer_mismatch", sample.ErrorMessage)
+			}
+			stored, err := f.plans.GetByID(ctx, f.plan.ID)
+			require.NoError(t, err)
+			require.Nil(t, stored.RunningUntil)
+			require.NotNil(t, stored.LastRunAt)
+			require.True(t, prior.Equal(*stored.LastRunAt))
+			var paused bool
+			require.NoError(t, integrationDB.QueryRow(`SELECT NOT schedulable FROM accounts WHERE id=$1`, f.account).Scan(&paused))
+			require.False(t, paused)
+			pending, err := queue.Pending(ctx, prior)
+			require.NoError(t, err)
+			require.Len(t, pending, 1)
+			require.True(t, pending[0].ObservedAt.After(signal.ObservedAt))
+			stored.TriggerSource, stored.TriggerObservedAt = "upstream_5xx", &pending[0].ObservedAt
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			claimed, err := f.plans.ClaimPelican(ctx, stored, now, now.Add(time.Minute), *stored.NextRunAt)
+			require.NoError(t, err)
+			require.True(t, claimed, "the new signal is still eligible for a real claim")
+		})
+	}
+}

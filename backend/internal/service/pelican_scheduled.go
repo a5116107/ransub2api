@@ -376,10 +376,11 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	// Persist timeout failures with a fresh context even after the request deadline.
 	saveCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
-	if runCtx.Err() != nil {
+	freshSignal := s.qualitySignalCurrent(plan)
+	if runCtx.Err() != nil || !freshSignal {
 		plan.AvailabilityCoverageStop = true
 	}
-	if plan.PelicanConfig.Availability != nil && runCtx.Err() == nil {
+	if plan.PelicanConfig.Availability != nil && runCtx.Err() == nil && freshSignal {
 		outcomes := availabilityRoundOutcomes(plan, results)
 		for _, result := range results {
 			if result != nil && result.PelicanConfig != nil && result.PelicanConfig.AvailabilityResult != nil {
@@ -402,16 +403,16 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 			logger.LegacyPrintf("service.scheduled_test_runner", "availability plan=%d stale result retained only in history", plan.ID)
 		}
 	}
+	if plan.PelicanConfig.Availability != nil && freshSignal {
+		freshSignal = s.qualitySignalCurrent(plan)
+	}
 	if sharedBatch != nil && randomQuestionErr == nil {
 		for _, result := range results {
 			result.PlanID = plan.ID
 			result.QualityAction = "comparison_pending"
 		}
-		applyBatch := applyTriggeredQuality && runCtx.Err() == nil
-		if plan.TriggerSource == quality5xxSource && plan.TriggerObservedAt != nil && s.qualityTrigger != nil {
-			applyBatch = applyBatch && s.qualityTrigger.signalIsCurrent(plan.AccountID, *plan.TriggerObservedAt)
-		}
-		run := &QualityBatchRun{Apply: applyBatch, Plan: plan, Until: until, Results: results, Episode: plan.Quality5xxEpisode,
+		run := &QualityBatchRun{Apply: applyTriggeredQuality && runCtx.Err() == nil && freshSignal, StaleSignal: !freshSignal,
+			Plan: plan, Until: until, Results: results, Episode: plan.Quality5xxEpisode,
 			Trigger: plan.TriggerSource, ObservedAt: plan.TriggerObservedAt}
 		if err := s.sharedQualityBatchRepo().CollectQualityBatch(saveCtx, run); err != nil {
 			logQualityBatchFailure()
@@ -419,7 +420,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		}
 		// Release worker/concurrency slots before waiting for other accounts.
 		// A later tick finalizes this durable run using the original lease/version.
-		return true
+		return freshSignal
 	}
 	if plan.PelicanConfig.Quality != nil && !coverageOnly && plan.PelicanConfig.Quality.UsesModelResults() {
 		plan.QualityModelOutcomes = qualityPlanModelOutcomes(plan, results)
@@ -428,11 +429,9 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	roundSaved := false
 	if plan.PelicanConfig.Quality != nil && !coverageOnly {
 		qualityAction = "inconclusive"
-		freshSignal := true
-		if plan.TriggerSource == quality5xxSource && plan.TriggerObservedAt != nil && s.qualityTrigger != nil {
-			freshSignal = s.qualityTrigger.signalIsCurrent(plan.AccountID, *plan.TriggerObservedAt)
-		}
-		if runCtx.Err() == nil && applyTriggeredQuality && freshSignal && (qualityRoundHasResults(results) || plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission) {
+		if !freshSignal {
+			qualityAction = "stale_run"
+		} else if runCtx.Err() == nil && applyTriggeredQuality && (qualityRoundHasResults(results) || plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission) {
 			var actionErr error
 			outcome := qualityRoundOutcome(results)
 			if store, ok := s.planRepo.(Quality429Repository); ok && len(Quality429Models(plan, results)) > 0 {
@@ -504,9 +503,10 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		// Persistence-only recovery after lease expiry needs a durable continuation.
 		return false
 	}
-	if cleanup, ok := s.planRepo.(QualityOAuth401Repository); ok {
+	freshSignal = freshSignal && qualityAction != "stale_run" && s.qualitySignalCurrent(plan)
+	if cleanup, ok := s.planRepo.(QualityOAuth401Repository); ok && freshSignal {
 		evidence := &QualityOAuth401Round{}
-		if allSaved && runCtx.Err() == nil {
+		if runCtx.Err() == nil {
 			evidence = QualityOAuth401Evidence(plan, results)
 		}
 		deleted, cleanupErr := cleanup.CompleteQualityOAuth401Round(saveCtx, plan, until, evidence)
@@ -520,21 +520,24 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	if runCtx.Err() == nil && succeeded && plan.AutoRecover && plan.PelicanConfig.Quality == nil && plan.PelicanConfig.Availability == nil && !isBuiltinCandyPlan(plan.PelicanConfig) && !isOpenAICodexStateProbePlan(plan.PelicanConfig) && !isToolCallPlan(plan.PelicanConfig) && !isUpstreamCachePlan(plan.PelicanConfig) && !isModelTracePlan(plan.PelicanConfig) {
 		s.tryRecoverAccount(saveCtx, plan.AccountID, plan.ID)
 	}
-	if plan.PelicanConfig.Quality != nil && isBuiltinCandyPlan(plan.PelicanConfig) && applyTriggeredQuality &&
-		qualityAction != "stale_run" && qualityAction != "action_error" && qualityAction != "account_deleted" {
+	if plan.PelicanConfig.Quality != nil && isBuiltinCandyPlan(plan.PelicanConfig) && applyTriggeredQuality && freshSignal &&
+		qualityAction != "action_error" && qualityAction != "account_deleted" {
 		s.reviewDegradationCandyRound(runCtx, plan, until, results)
 	}
 	finishCtx, finishCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer finishCancel()
 	finished := time.Now()
-	if coverageOnly {
+	// A stale event must not advance last_run_at: both the worker and the SQL
+	// claim use that timestamp to decide whether a later signal is covered.
+	freshSignal = freshSignal && s.qualitySignalCurrent(plan)
+	if coverageOnly || !freshSignal {
 		finisher, ok := s.planRepo.(interface {
 			FinishAvailabilityCoverage(context.Context, *ScheduledTestPlan, time.Time) error
 		})
 		if !ok {
 			return false
 		}
-		err = finisher.FinishAvailabilityCoverage(saveCtx, plan, until)
+		err = finisher.FinishAvailabilityCoverage(finishCtx, plan, until)
 	} else if plan.TriggerSource == quality5xxSource {
 		// The stored rule was validated before claiming. The execution-only
 		// question may now be candy even for a state-probe BPS recovery rule.
@@ -550,7 +553,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		logger.LegacyPrintf("service.scheduled_test_runner", "pelican plan=%d finish failed: %v", plan.ID, err)
 		return false
 	}
-	return true
+	return freshSignal
 }
 
 // Each sample runs in its own goroutine, outside Gin recovery. Always return a

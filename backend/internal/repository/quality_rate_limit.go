@@ -75,7 +75,7 @@ func markQuality429Tx(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTe
 				continue
 			}
 			cfg.Quality429Streak = n
-			if cfg.QuestionKind == service.QualityRandomQuestionKind && (cfg.QualityBatch == nil || !plan.QualityBatchEvaluated || cfg.QualityBatch.PeerPassed == 0 || cfg.QualityBatch.Decision != "inconclusive") {
+			if cfg.QuestionKind == service.QualityRandomQuestionKind && (cfg.QualityBatch == nil || !plan.QualityBatchEvaluated || cfg.QualityBatch.PeerPassed <= 0 || cfg.QualityBatch.Decision != "inconclusive") {
 				allowAction = false
 			}
 		}

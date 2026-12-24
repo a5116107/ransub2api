@@ -231,3 +231,82 @@ func TestQuality5xxAPIKeySignalsAndExclusions(t *testing.T) {
 		})
 	}
 }
+
+type triggeredCandyAccounts struct{ candyReviewAccounts }
+
+func (r *triggeredCandyAccounts) GetByID(_ context.Context, id int64) (*Account, error) {
+	return &Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}, nil
+}
+
+type triggeredCleanupPlans struct {
+	qualityTriggerPlans
+	cleanup           int
+	expired, released bool
+}
+
+func (r *triggeredCleanupPlans) ApplyQualityOutcome(ctx context.Context, p *ScheduledTestPlan, until time.Time, outcome string) (string, error) {
+	if r.expired {
+		return "stale_run", nil
+	}
+	return r.qualityTriggerPlans.ApplyQualityOutcome(ctx, p, until, outcome)
+}
+
+func (r *triggeredCleanupPlans) FinishAvailabilityCoverage(context.Context, *ScheduledTestPlan, time.Time) error {
+	r.finished, r.released = true, true
+	return nil
+}
+
+func (r *triggeredCleanupPlans) CompleteQualityOAuth401Round(context.Context, *ScheduledTestPlan, time.Time, *QualityOAuth401Round) (bool, error) {
+	r.cleanup++
+	return false, nil
+}
+
+func TestQuality5xxSupersededCandyOnlyRetainsEvidence(t *testing.T) {
+	for _, tc := range []string{"new signal", "queue error", "expired action", "current"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx := t.Context()
+			server := miniredis.RunT(t)
+			client := queuetest.NewClient(server.Addr())
+			defer func() { _ = client.Close() }()
+			trigger := &quality5xxTrigger{queue: qualityqueue.NewRedis(client)}
+			t.Cleanup(func() { _ = trigger.queue.Close() })
+			observed := time.Now().UTC().Truncate(time.Millisecond)
+			plan := qualityAnswerRetryPlan()
+			plan.TriggerSource, plan.TriggerObservedAt = quality5xxSource, &observed
+			plan.PelicanConfig.Quality.TriggerOnUpstream5xx = true
+			require.NoError(t, trigger.queue.Enqueue(ctx, plan.AccountID, observed))
+			accounts := &triggeredCandyAccounts{}
+			plans := &triggeredCleanupPlans{expired: tc == "expired action"}
+			results := &pelicanResults{}
+			runner := &ScheduledTestRunnerService{qualityTrigger: trigger, planRepo: plans, accountTestSvc: &AccountTestService{accountRepo: accounts}, scheduledSvc: NewScheduledTestService(plans, results)}
+			runner.runPelican = func(ctx context.Context, _ int64, _ string, cfg *PelicanTestConfig) (*ScheduledTestResult, error) {
+				switch tc {
+				case "new signal":
+					require.NoError(t, trigger.queue.Enqueue(ctx, plan.AccountID, observed))
+				case "queue error":
+					server.SetError("ERR unavailable")
+				}
+				return &ScheduledTestResult{Status: "success", ResponseText: "20", PelicanConfig: cfg, StartedAt: observed, FinishedAt: time.Now()}, nil
+			}
+			runner.runOnePlan(ctx, plan)
+			require.True(t, plans.finished)
+			require.Len(t, results.results, 1)
+			sample := results.results[0]
+			require.True(t, wrongCandyAnswer(sample))
+			if tc == "current" {
+				require.Equal(t, "inconclusive", sample.QualityAction)
+				require.Equal(t, 1, plans.outcomes)
+				require.Len(t, accounts.requests, 1)
+				return
+			}
+			require.Equal(t, "stale_run", sample.QualityAction, "reviews=%d cleanup=%d", len(accounts.requests), plans.cleanup)
+			require.Zero(t, plans.outcomes)
+			require.Empty(t, accounts.requests)
+			require.Zero(t, plans.cleanup)
+			require.True(t, plans.released, "a rejected action must only release its lease")
+			if tc == "new signal" {
+				require.False(t, trigger.signalIsCurrent(plan.AccountID, observed))
+			}
+		})
+	}
+}

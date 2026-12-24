@@ -81,7 +81,7 @@ func completeQualityOAuth401RoundTx(ctx context.Context, tx *sql.Tx, plan *servi
 	var cfgRaw []byte
 	err := tx.QueryRowContext(ctx, `SELECT account_id,enabled,updated_at,
  COALESCE(running_until=$2 AND running_until>clock_timestamp(),false),pelican_config
- FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID, until).
+ FROM scheduled_test_plans WHERE id=$1 AND ($3::bigint IS NULL OR availability_fault_version=$3) FOR UPDATE`, plan.ID, until, plan.TriggerFaultVersion()).
 		Scan(&accountID, &enabled, &version, &liveLease, &cfgRaw)
 	if err == sql.ErrNoRows {
 		return false, nil

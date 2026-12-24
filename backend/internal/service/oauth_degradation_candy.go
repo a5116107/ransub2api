@@ -31,13 +31,16 @@ func (s *ScheduledTestRunnerService) reviewDegradationCandyRound(ctx context.Con
 		if !wrongCandyAnswer(result) && (result.PelicanConfig.Quality429Streak < 3 || plan.PelicanConfig.Quality.Action == QualityActionObserveOnly) {
 			continue
 		}
+		if !s.qualitySignalCurrent(plan) {
+			return
+		}
 		// One pair per claimed round, even when several models failed.
 		sample := *plan
 		cfg := *plan.PelicanConfig
 		cfg.QualityHTTPStatus, cfg.Quality429Streak = 0, 0
 		cfg.ModelID = result.PelicanConfig.ModelID
 		sample.ModelID, sample.PelicanConfig, sample.degradationRetest = cfg.ModelID, &cfg, true
-		review := OAuthDegradationCandyReview{PlanID: plan.ID, ModelID: sample.ModelID, LeaseUntil: until, PlanUpdatedAt: plan.UpdatedAt, StartedAt: result.StartedAt}
+		review := OAuthDegradationCandyReview{TriggerFaultVersion: plan.TriggerFaultVersion(), PlanID: plan.ID, ModelID: sample.ModelID, LeaseUntil: until, PlanUpdatedAt: plan.UpdatedAt, StartedAt: result.StartedAt}
 		revision, err := repo.ReviewOAuthDegradationCandy(ctx, plan.AccountID, review)
 		if err != nil {
 			slog.Error("oauth_degradation_candy_check", "account_id", plan.AccountID, "error", err)
@@ -48,7 +51,7 @@ func (s *ScheduledTestRunnerService) reviewDegradationCandyRound(ctx context.Con
 		}
 		review.Revision = revision
 		for range 2 {
-			if ctx.Err() != nil || !time.Now().Before(until) {
+			if ctx.Err() != nil || !time.Now().Before(until) || !s.qualitySignalCurrent(plan) {
 				return
 			}
 			retest := s.runPelicanSample(ctx, &sample)
@@ -58,7 +61,7 @@ func (s *ScheduledTestRunnerService) reviewDegradationCandyRound(ctx context.Con
 				review.RateLimited++
 			}
 		}
-		if review.Confirmed() {
+		if review.Confirmed() && s.qualitySignalCurrent(plan) {
 			if _, err := repo.ReviewOAuthDegradationCandy(ctx, plan.AccountID, review); err != nil {
 				slog.Error("oauth_degradation_candy_apply", "account_id", plan.AccountID, "error", err)
 			}

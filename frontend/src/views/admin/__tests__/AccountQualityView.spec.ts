@@ -2272,6 +2272,20 @@ describe('quality operations', () => {
     expect(wrapper.text()).not.toContain('qualityOps.wrongAnswer')
     wrapper.unmount()
   })
+  it('shows the 429 streak without claiming an uncalibrated round was scored', async () => {
+    const operation = { ...failedRound, quality_429_streak: 3, quality_action: 'inconclusive',
+      pelican_config: { ...failedRound.pelican_config, question_kind: 'random_reasoning', quality_429_streak: 3,
+        quality_http_status: 429, quality_batch: { decision: 'inconclusive', peer_passed: 0 } } }
+    vi.mocked(listQualityOperations).mockResolvedValueOnce({ items: [operation] as any, next_cursor: 0 })
+    vi.mocked(scheduledTests.getResult).mockResolvedValueOnce(operation as any)
+    const wrapper = mountView(); await flushPromises()
+    const row = wrapper.get('[data-operation-id="103"]')
+    expect(row.text()).toContain('qualityOps.rateLimitConfirmed')
+    await row.get('.detail-button').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe('qualityOps.rateLimitConfirmed')
+    expect(wrapper.text()).not.toContain('qualityOps.rateLimitDegraded')
+    wrapper.unmount()
+  })
   const dayLimit = { reason: 'token_limit', scope: 'global_day', retry_at: '2026-11-18T00:00:00Z' }
   const deferredAnswer = { verdict: 'unknown', reason: 'answer_budget_deferred', budget_deferral: dayLimit }
   const deferredGrading = { ...noGrader, reason: 'judge_budget_deferred', budget_deferral: dayLimit, dependency: {

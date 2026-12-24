@@ -318,3 +318,82 @@ func TestAccountPerformancePostgresCompletedQualityProbeRounds(t *testing.T) {
 	require.Nil(t, metrics[account.ID].DegradationPercent)
 	require.Zero(t, metrics[account.ID].QualitySamples)
 }
+
+func requireQualityPerformanceDecision(t *testing.T, id int64, now time.Time, want int) {
+	t.Helper()
+	ctx := t.Context()
+	repo := &accountPerformanceRepository{db: integrationDB}
+	threshold := 50.0
+	require.NoError(t, repo.Save(ctx, id, service.PerformanceConfig{Enabled: true, Degradation: service.PerformanceBounds{Max: &threshold}}, 0, 0))
+	require.NoError(t, repo.Evaluate(ctx, id, now))
+	metrics, err := repo.Read(ctx, []int64{id}, now)
+	require.NoError(t, err)
+	m := metrics[id]
+	events, err := repo.Events(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, want, m.QualitySamples, "paused=%v, events=%d", m.Paused, len(events))
+	require.Equal(t, want > 0, m.Paused)
+	if want == 0 {
+		require.Nil(t, m.DegradationPercent)
+		require.Len(t, events, 1, "configuration change only")
+	} else {
+		require.NotNil(t, m.DegradationPercent)
+		require.Equal(t, 100.0, *m.DegradationPercent)
+		require.Len(t, events, 2)
+		require.Equal(t, "pause", events[0].Action)
+	}
+}
+
+func TestAccountPerformancePostgresQualityFrozenModels(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		models   []string
+		parallel int
+		want     int
+	}{
+		{"duplicate", []string{"a", "a"}, 1, 0}, {"uneven", []string{"a", "a", "a", "b"}, 2, 0},
+		{"missing id", []string{"a", ""}, 1, 0}, {"foreign", []string{"a", "c"}, 1, 0},
+		{"different targets", []string{"a", "b"}, 1, 0}, {"different parallel", []string{"a", "a", "b", "b"}, 2, 0},
+		{"stale peer", []string{"a", "b"}, 1, 0}, {"pending peer", []string{"a", "b"}, 1, 0},
+		{"complete", []string{"a", "b"}, 1, 1}, {"complete parallel", []string{"a", "b", "a", "b"}, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			id := performanceCommittedAccount(t)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			var plan int64
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled,pelican_config,updated_at) VALUES($1,'a','*/30 * * * *',true,'{"quality":{}}',$2) RETURNING id`, id, now.Add(-time.Minute)).Scan(&plan))
+			for i, model := range tc.models {
+				cfg := service.PelicanTestConfig{ModelID: model, ModelIDs: []string{"a", "b"}, ParallelCount: tc.parallel, Quality: &service.QualityPolicy{}}
+				action := "observed"
+				if i == 1 {
+					switch tc.name {
+					case "different targets":
+						cfg.ModelIDs = []string{"b", "c"}
+					case "different parallel":
+						cfg.ParallelCount = 1
+					case "stale peer":
+						action = "stale_run"
+					case "pending peer":
+						action = "comparison_pending"
+					}
+				}
+				_, err := integrationDB.ExecContext(ctx, `INSERT INTO scheduled_test_results(plan_id,status,started_at,finished_at,pelican_config,quality_round_id,quality_action,quality_judgment,error_message) VALUES($1,'failed',$2,$2,$3,'frozen',$4,'{"verdict":"incorrect"}','answer_mismatch')`, plan, now, marshalPelicanConfig(&cfg), action)
+				require.NoError(t, err)
+			}
+			requireQualityPerformanceDecision(t, id, now, tc.want)
+		})
+	}
+}
+
+func TestAccountPerformancePostgresLegacySingleProbeDefaultsToOne(t *testing.T) {
+	id := performanceCommittedAccount(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	_, err := integrationDB.Exec(`WITH p AS (INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled,pelican_config,updated_at) VALUES($1,'a','*/30 * * * *',true,'{"quality":{}}',$2::timestamptz-interval '1 minute') RETURNING id)
+ INSERT INTO scheduled_test_results(plan_id,status,started_at,finished_at,pelican_config,quality_round_id,quality_action,quality_judgment,error_message)
+ SELECT id,'failed',$2,$2,cfg,round,'observed','{"verdict":"incorrect"}','answer_mismatch' FROM p CROSS JOIN (VALUES
+ ('anonymous','{"quality":{}}'::jsonb),('single','{"quality":{},"model_id":"a","model_ids":["a"]}'::jsonb),
+ ('missing peer','{"quality":{},"model_id":"a","model_ids":["a","b"]}'::jsonb),('explicit invalid','{"quality":{},"parallel_count":null}'::jsonb)) v(round,cfg)`, id, now)
+	require.NoError(t, err)
+	requireQualityPerformanceDecision(t, id, now, 2)
+}

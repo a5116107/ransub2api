@@ -129,14 +129,15 @@ func (c OAuthDegradationConfig) NeedsCandyRetest(m AccountPerformance) bool {
 
 // Only the scheduled runner supplies these observations under its claimed plan lease.
 type OAuthDegradationCandyReview struct {
-	PlanID        int64     `json:"plan_id"`
-	ModelID       string    `json:"model_id"`
-	LeaseUntil    time.Time `json:"round_lease_until"`
-	PlanUpdatedAt time.Time `json:"plan_updated_at"`
-	StartedAt     time.Time `json:"started_at"`
-	Incorrect     int       `json:"incorrect"`
-	RateLimited   int       `json:"rate_limited,omitempty"`
-	Revision      string    `json:"revision"`
+	TriggerFaultVersion *int64    `json:"-"`
+	PlanID              int64     `json:"plan_id"`
+	ModelID             string    `json:"model_id"`
+	LeaseUntil          time.Time `json:"round_lease_until"`
+	PlanUpdatedAt       time.Time `json:"plan_updated_at"`
+	StartedAt           time.Time `json:"started_at"`
+	Incorrect           int       `json:"incorrect"`
+	RateLimited         int       `json:"rate_limited,omitempty"`
+	Revision            string    `json:"revision"`
 }
 
 func (r OAuthDegradationCandyReview) Confirmed() bool {

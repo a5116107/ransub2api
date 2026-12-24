@@ -53,13 +53,14 @@ const operationsQualityClassification = qualityRoundClassification + `, classifi
  SELECT * FROM quality_classified WHERE ($7='' OR measured_model=$7)
 )`
 
-// Account and model views aggregate different rounds but must agree on which
-// failed probes count. A confirmed rate limit is not a judge's wrong answer.
-const degradedQualitySampleSQL = `r.status='failed' AND (
- r.pelican_config @> '{"quality_429_streak":3,"quality_http_status":429}' OR
- (r.quality_judgment->>'verdict'='incorrect' AND r.error_message IN ('answer_mismatch','state_degraded')
-  AND (COALESCE(r.pelican_config->>'question_kind','')<>'random_reasoning'
-   OR r.pelican_config->'quality_batch'->>'decision'='peer_passed')))`
+// A rate-limit streak records transport evidence, not a wrong answer. Each
+// parallel random question needs its own passing control, including backfills.
+const confirmedQualityRateLimitSQL = `r.status='failed'
+ AND r.pelican_config @> '{"quality_429_streak":3,"quality_http_status":429}'
+ AND (COALESCE(r.pelican_config->>'question_kind','')<>'random_reasoning' OR
+  (r.pelican_config#>>'{quality_batch,decision}'='inconclusive'
+   AND jsonb_typeof(r.pelican_config#>'{quality_batch,peer_passed}')='number'
+   AND r.pelican_config#>>'{quality_batch,peer_passed}' ~ '^[1-9][0-9]*$'))`
 
 const qualityRoundClassification = `), model_sets AS (
  SELECT scoped.*,
@@ -76,34 +77,36 @@ const qualityRoundClassification = `), model_sets AS (
  max(CASE pelican_config->>'quality_429_streak' WHEN '3' THEN 3 WHEN '2' THEN 2 WHEN '1' THEN 1 ELSE 0 END) AS quality_429_streak,
  count(*) FILTER(WHERE status='success' AND quality_judgment->>'verdict'='correct') AS passed_probes,
  count(*) FILTER(WHERE status='skipped') AS skipped_probes,
- bool_or(COALESCE(` + degradedQualitySampleSQL + `
- AND quality_action NOT IN ('','stale_run','comparison_pending') AND quality_round_id<>'',false)) AS degraded,
+ bool_and(COALESCE(quality_action NOT IN ('','stale_run','comparison_pending'),false)) AS finalized,
+ bool_or(COALESCE(status='failed' AND quality_judgment->>'verdict'='incorrect' AND error_message IN ('answer_mismatch','state_degraded')
+ AND (COALESCE(pelican_config->>'question_kind','')<>'random_reasoning' OR pelican_config#>>'{quality_batch,decision}'='peer_passed'),false)) OR bool_and(COALESCE(` + confirmedQualityRateLimitSQL + `,false)) AS degraded,
  bool_and(COALESCE(status='success' AND quality_judgment->>'verdict'='correct'
- AND (COALESCE(pelican_config->>'question_kind','')<>'random_reasoning' OR pelican_config->'quality_batch'->>'decision'='passed')
- AND quality_action NOT IN ('','stale_run','comparison_pending') AND quality_round_id<>'',false)) AS passed,
+ AND (COALESCE(pelican_config->>'question_kind','')<>'random_reasoning' OR pelican_config->'quality_batch'->>'decision'='passed'),false)) AS passed,
  bool_and(expected_probes IS NOT NULL) AND min(expected_probes)=max(expected_probes) AS valid_count,
  CASE WHEN bool_and(expected_probes IS NOT NULL) AND min(expected_probes)=max(expected_probes)
   THEN max(expected_probes) END AS expected,
  jsonb_agg(DISTINCT NULLIF(quality_action,'')) AS actions,
  bool_and(COALESCE(quality_round_id<>'',false)) AS valid_round,
- bool_and(COALESCE(expected_models ? measured_model,false) AND NOT EXISTS (
+ bool_and(NOT (pelican_config ? 'model_id')) AS anonymous,
+ bool_and(COALESCE(expected_models ? measured_model,false)) AS members,
+ bool_and(expected_models IS NOT NULL AND (NOT (pelican_config ? 'model_ids') OR (NOT EXISTS (
   SELECT 1 FROM jsonb_array_elements(COALESCE(expected_models,'[]'::jsonb)) m(value)
   WHERE jsonb_typeof(value)<>'string' OR (value#>>'{}') !~ '[^[:space:]]'
- ) AND jsonb_array_length(expected_models)=(SELECT count(DISTINCT value) FROM jsonb_array_elements(expected_models) m(value))) AS valid_models,
+ ) AND jsonb_array_length(expected_models)=(SELECT count(DISTINCT value) FROM jsonb_array_elements(expected_models) m(value))))) AS valid_models,
  min(expected_models::text) AS model_set_min,max(expected_models::text) AS model_set_max,
  max(jsonb_array_length(expected_models)) AS expected_model_count
  FROM model_sets r GROUP BY account_id,plan_id,COALESCE(NULLIF(quality_round_id,''),'legacy-'||id::text),measured_model
 ), round_integrity AS (
- SELECT account_id,plan_id,round_key,sum(probes) AS round_probes,
- CASE WHEN bool_and(valid_count AND valid_models) AND min(expected)=max(expected)
+ SELECT account_id,plan_id,round_key,sum(probes) AS round_probes,bool_and(finalized) AS all_finalized,
+ CASE WHEN bool_and(valid_count AND valid_models AND members) AND min(expected)=max(expected)
   AND min(model_set_min)=max(model_set_max) THEN max(expected_model_count*expected) END AS round_expected,
- bool_and(valid_round AND valid_count AND valid_models AND probes=expected)
+ bool_and(valid_round AND valid_count AND valid_models AND members AND probes=expected)
   AND count(*)=max(expected_model_count) AND min(expected_model_count)=max(expected_model_count)
   AND min(model_set_min)=max(model_set_max) AND min(expected)=max(expected) AS complete
  FROM rounds GROUP BY account_id,plan_id,round_key
 ), quality_classified AS (
  SELECT b.*,COALESCE(i.complete,false) AS round_complete,i.round_probes,i.round_expected,
- CASE WHEN NOT COALESCE(i.complete,false) THEN 'inconclusive' WHEN b.degraded THEN 'degraded' WHEN b.passed THEN 'passed' ELSE 'inconclusive' END AS outcome
+ CASE WHEN NOT COALESCE(i.complete,false) OR NOT i.all_finalized THEN 'inconclusive' WHEN b.degraded THEN 'degraded' WHEN b.passed THEN 'passed' ELSE 'inconclusive' END AS outcome
  FROM rounds b JOIN round_integrity i USING(account_id,plan_id,round_key)
 )`
 

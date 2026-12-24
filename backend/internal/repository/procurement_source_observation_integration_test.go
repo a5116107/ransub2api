@@ -339,6 +339,13 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 			}
 			writeUpstreamAttemptWaits(t, &traceFixture, at, altered)
 		}
+		// A second copy with colliding IDs must not inflate procurement evidence,
+		// even when the colliding entries have an unsupported transport.
+		ambiguous := writeUpstreamAttemptWaits(t, &traceFixture, started, captured)
+		_, err = integrationDB.ExecContext(ctx, `UPDATE request_connection_traces SET detail=jsonb_set(detail,'{physical_upstream,attempts}',
+   (detail#>'{physical_upstream,attempts}') || (SELECT jsonb_agg(item || '{"transport":"invalid"}'::jsonb)
+    FROM jsonb_array_elements(detail#>'{physical_upstream,attempts}') item)) WHERE trace_id=$1`, ambiguous)
+		require.NoError(t, err)
 		stat = read().Traffic
 		require.EqualValues(t, 2, gjson.GetBytes(stat.Stats, "attempts").Int(), "different key, options, entry point and registration epoch must not mix")
 		var originalUpdated time.Time

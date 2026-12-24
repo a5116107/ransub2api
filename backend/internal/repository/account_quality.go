@@ -187,9 +187,13 @@ func applyQualityRetestRestTx(ctx context.Context, tx *sql.Tx, plan *service.Sch
 func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTestPlan, until time.Time, outcome string, commit *bool) (string, error) {
 	plan.QualityRestoreDiagnostic = nil
 	var valid bool
-	var err error
-	err = tx.QueryRowContext(ctx, `SELECT enabled AND updated_at=$2 AND running_until IS NOT NULL AND running_until=$3 AND running_until>clock_timestamp()
- FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID, plan.UpdatedAt, until).Scan(&valid)
+	check := `SELECT enabled AND updated_at=$2 AND running_until IS NOT NULL AND running_until=$3 AND running_until>clock_timestamp()`
+	args := []any{plan.ID, plan.UpdatedAt, until}
+	if version := plan.TriggerFaultVersion(); version != nil {
+		check += ` AND availability_fault_version=$4`
+		args = append(args, *version)
+	}
+	err := tx.QueryRowContext(ctx, check+` FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, args...).Scan(&valid)
 	if err == sql.ErrNoRows || (err == nil && !valid) {
 		return "stale_run", nil
 	}

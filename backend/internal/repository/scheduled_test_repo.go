@@ -578,7 +578,7 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 	}
 	var currentNext time.Time
 	var qualityFaultVersion *int64
-	if claimed && plan.PelicanConfig != nil && (plan.PelicanConfig.Availability != nil || plan.PelicanConfig.TracksQualityFaults()) {
+	if claimed && plan.PelicanConfig != nil && (plan.PelicanConfig.Availability != nil || plan.PelicanConfig.TracksQualityFaults() || plan.TriggerSource == "upstream_5xx") {
 		if err := tx.QueryRowContext(ctx, `SELECT next_run_at,availability_fault_version FROM scheduled_test_plans WHERE id=$1`, plan.ID).Scan(&currentNext, &plan.AvailabilityFaultVersion); err != nil {
 			return false, err
 		}
@@ -670,10 +670,18 @@ func (r *scheduledTestPlanRepository) FinishAvailabilityCoverage(ctx context.Con
 }
 
 func (r *scheduledTestPlanRepository) FinishTriggeredQuality(ctx context.Context, plan *service.ScheduledTestPlan, until, finished, next time.Time) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL,last_run_at=$3,
+	result, err := r.db.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL,last_run_at=$3,
  pelican_config=`+finishQualityRoundMarker+`,
  next_run_at=CASE WHEN updated_at=$4 AND next_run_at=$5 AND next_run_at<=$3 THEN $6 ELSE next_run_at END
- WHERE id=$1 AND running_until=$2`, plan.ID, until, finished, plan.UpdatedAt, plan.NextRunAt, next)
+ WHERE id=$1 AND running_until=$2 AND ($7::bigint IS NULL OR availability_fault_version=$7)`, plan.ID, until, finished, plan.UpdatedAt, plan.NextRunAt, next, plan.TriggerFaultVersion())
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 && plan.TriggerFaultVersion() != nil {
+		// Newer fault after the queue check: only relinquish our own lease.
+		return r.FinishAvailabilityCoverage(ctx, plan, until)
+	}
 	return err
 }
 

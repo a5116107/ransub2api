@@ -141,6 +141,39 @@ func TestUpstreamOperationsDayWithFullDiagnostics(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.RawCache.Data, &final))
 	require.Equal(t, 4900, final.Summary.ObservedRequests)
 	t.Logf("24h seven sections ready, 5800 attempts / 4900 final reports: %s", time.Since(started))
+	// Exercise the indexed fallback itself: the original 4900 timing copies all
+	// have connections. Remove only this fixture's matching connection rows.
+	removed, err := integrationDB.Exec(`DELETE FROM request_connection_traces c USING request_timing_details d
+ WHERE c.api_key_id=$1 AND c.trace_id=d.trace_id`, key)
+	require.NoError(t, err)
+	n, err := removed.RowsAffected()
+	require.NoError(t, err)
+	require.EqualValues(t, 4900, n)
+	tx, err = integrationDB.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec("SET LOCAL jit=off; SET LOCAL work_mem='4MB'; SET LOCAL statement_timeout='10s'")
+	require.NoError(t, err)
+	args := []any{now.Add(-24 * time.Hour), now, "[]", "", 0, f.group, "", "public", 20, 0}
+	require.NoError(t, tx.QueryRow(`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) `+upstreamOperationsAttempts, args...).Scan(&raw))
+	require.Contains(t, string(raw), timingTraceIndex, "the retained-copy check must not rescan the table per candidate")
+	var fallback []struct {
+		Plan struct {
+			Blocks int `json:"Temp Written Blocks"`
+		}
+		Duration float64 `json:"Execution Time"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &fallback))
+	require.Len(t, fallback, 1)
+	t.Logf("4900 unique fallbacks + 900 connections: %.1f ms, %d temporary blocks", fallback[0].Duration, fallback[0].Plan.Blocks)
+	require.Less(t, fallback[0].Plan.Blocks, 2048)
+	require.NoError(t, tx.QueryRow(upstreamOperationsAttempts, args...).Scan(&raw))
+	var report upstreamAttemptWaitReport
+	require.NoError(t, json.Unmarshal(raw, &report))
+	require.Equal(t, 5800, report.Summary.Attempts)
+	require.Equal(t, 5800, report.Capture.Complete)
+	require.NoError(t, tx.Commit())
+
 }
 
 func TestUpstreamAttemptsRetainRecoveredAndUnbilledFailures(t *testing.T) {
@@ -223,6 +256,112 @@ func TestUpstreamAttemptsRejectDuplicateNumbersBeforeAccountFilter(t *testing.T)
 	require.NoError(t, json.Unmarshal(out.Attempts.Data, &data))
 	require.Equal(t, 1, data.Summary.Attempts, "only the unambiguous trace may contribute")
 	require.Equal(t, 2, data.Capture.Traces, "the ambiguous trace still counts towards owner coverage")
+	require.Equal(t, 1, data.Capture.Complete)
+	require.Equal(t, 1, data.Capture.Unknown)
+	require.NotNil(t, data.Capture.Coverage)
+	require.Equal(t, 0.5, *data.Capture.Coverage)
+}
+
+func TestUpstreamAttemptsMalformedProjectionKeepsOnlyIndependentAttempts(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	trace := writeUpstreamAttemptWaits(t, f, now, requesttiming.Snapshot{TotalMS: 100, Status: 502, Attempts: []requesttiming.Attempt{upstreamAttemptWaitFixture(f.account)}})
+	var item string
+	require.NoError(t, integrationDB.QueryRow(`SELECT detail#>>'{physical_upstream,attempts,0}' FROM request_connection_traces WHERE trace_id=$1`, trace).Scan(&item))
+	for _, tc := range []struct {
+		name, extra    string
+		want, complete int
+	}{
+		{"empty", "[]", 0, 1}, {"invalid only", `[null,{},false]`, 0, 0},
+		{"bad transport collision", `[{"number":1,"transport":"bogus"}]`, 0, 0},
+		{"wrong type collision", `[{"number":"1","transport":"http"}]`, 0, 0},
+		{"bad transport independent", `[{"number":2,"transport":"bogus"}]`, 1, 0},
+		{"out of range", `[{"number":33,"transport":"http"}]`, 1, 0},
+		{"missing number", `[{"transport":"http"}]`, 1, 0},
+		{"duplicate independent", `[{"number":2,"transport":"http"},{"number":2,"transport":"ws_turn"}]`, 1, 0},
+		{"limit", "", 32, 1}, {"oversized", "", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts []map[string]any
+			if tc.extra == "" {
+				n := 32
+				if tc.name == "oversized" {
+					n++
+				}
+				for i := 1; i <= n; i++ {
+					attempts = append(attempts, map[string]any{"number": i, "transport": "http", "outcome": "failed", "account_id": f.account})
+				}
+			} else if tc.name != "empty" && tc.name != "invalid only" {
+				var base map[string]any
+				require.NoError(t, json.Unmarshal([]byte(item), &base))
+				require.NoError(t, json.Unmarshal([]byte(tc.extra), &attempts))
+				attempts = append(attempts, base)
+			}
+			raw := []byte(tc.extra)
+			if attempts != nil {
+				var err error
+				raw, err = json.Marshal(attempts)
+				require.NoError(t, err)
+			}
+			_, err := integrationDB.Exec(`UPDATE request_connection_traces SET detail=jsonb_set(detail,'{physical_upstream,attempts}',$2::jsonb) WHERE trace_id=$1`, trace, string(raw))
+			require.NoError(t, err)
+			data := readUpstreamAttemptWaits(t, f, now)
+			require.Equal(t, tc.want, data.Summary.Attempts)
+			require.Equal(t, tc.want, data.Summary.Failed, "a distinct failed handoff is not erased")
+			require.Equal(t, 1, data.Capture.Traces)
+			require.Equal(t, tc.complete, data.Capture.Complete)
+			require.Equal(t, 1-tc.complete, data.Capture.Unknown)
+		})
+	}
+}
+
+func TestUpstreamAttemptsTimingFallbackRequiresUniqueRetainedTrace(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	trace := writeUpstreamAttemptWaits(t, f, now, requesttiming.Snapshot{TotalMS: 100, Status: 502, Attempts: []requesttiming.Attempt{upstreamAttemptWaitFixture(f.account)}})
+	var first, other int64
+	for _, id := range []*int64{&first, &other} {
+		require.NoError(t, integrationDB.QueryRow(`INSERT INTO usage_logs(user_id,api_key_id,account_id,group_id,request_id,model,stream,created_at)
+ VALUES($1,$2,$3,$4,$5,'public-waits',true,$6) RETURNING id`, f.user, f.key, f.account, f.group, uuid.NewString(), now).Scan(id))
+	}
+	_, err := integrationDB.Exec(`INSERT INTO request_timing_details(usage_log_id,trace_id,detail,created_at)
+ SELECT $1,trace_id,detail,started_at FROM request_connection_traces WHERE trace_id=$2`, first, trace)
+	require.NoError(t, err)
+	// The connection stays authoritative even if the usage copy is ambiguous.
+	for _, tc := range []struct {
+		name string
+		id   int64
+		at   time.Time
+	}{
+		{"linked", other, now}, {"outside", other, now.Add(-time.Hour)}, {"awaiting retention", other, now.Add(-31 * 24 * time.Hour)}, {"orphan", -other, now},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := integrationDB.Exec(`INSERT INTO request_timing_details(usage_log_id,trace_id,detail,created_at) VALUES($1,$2,'{}',$3)`, tc.id, trace, tc.at)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, _ = integrationDB.Exec(`DELETE FROM request_timing_details WHERE usage_log_id=$1 AND trace_id=$2`, tc.id, trace)
+			})
+			require.Equal(t, 1, readUpstreamAttemptWaits(t, f, now).Summary.Failed)
+			// Temporarily move the fixture's connection to a different trace outside
+			// the window. An out-of-window connection with the same ID still wins.
+			temp := uuid.NewString()
+			_, err = integrationDB.Exec(`UPDATE request_connection_traces SET trace_id=$2,started_at=$3 WHERE trace_id=$1`, trace, temp, now.Add(-time.Hour))
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, _ = integrationDB.Exec(`UPDATE request_connection_traces SET trace_id=$2,started_at=$3 WHERE trace_id=$1`, temp, trace, now)
+			})
+			data := readUpstreamAttemptWaits(t, f, now)
+			require.Zero(t, data.Summary.Attempts)
+			require.Zero(t, data.Capture.Traces)
+			require.Nil(t, data.Capture.Coverage)
+		})
+	}
+	_, err = integrationDB.Exec(`UPDATE request_connection_traces SET started_at=$2 WHERE trace_id=$1`, trace, now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.Zero(t, readUpstreamAttemptWaits(t, f, now).Summary.Attempts)
+	_, err = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE trace_id=$1`, trace)
+	require.NoError(t, err)
+	require.Equal(t, 1, readUpstreamAttemptWaits(t, f, now).Summary.Failed)
 }
 
 func TestUpstreamAttemptsDeduplicateFallbackAndKeepUnknownCapture(t *testing.T) {
@@ -364,7 +503,12 @@ func TestUpstreamAttemptsRequestMetadataBucketsAndModelFilter(t *testing.T) {
 }
 
 type upstreamAttemptWaitReport struct {
-	Capture      struct{ Traces int }
+	Capture struct {
+		Traces   int
+		Complete int      `json:"complete_traces"`
+		Unknown  int      `json:"unknown_traces"`
+		Coverage *float64 `json:"coverage"`
+	}
 	Total        int
 	RequestScope struct {
 		Observed int `json:"observed_attempts"`

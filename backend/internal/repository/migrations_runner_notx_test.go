@@ -450,3 +450,21 @@ func prepareMigrationsBootstrapExpectations(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM atlas_schema_revisions").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 }
+
+func TestTimingTraceIndexRetry(t *testing.T) {
+	raw, err := migrations.FS.ReadFile(timingTraceIndexMigration)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "CREATE INDEX CONCURRENTLY IF NOT EXISTS "+timingTraceIndex)
+	require.Contains(t, string(raw), "ON request_timing_details (trace_id, usage_log_id)")
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	for _, invalid := range []bool{false, true} {
+		mock.ExpectQuery("SELECT EXISTS").WithArgs(timingTraceIndex).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(invalid))
+		if invalid {
+			mock.ExpectExec("DROP INDEX CONCURRENTLY IF EXISTS " + timingTraceIndex).WillReturnResult(sqlmock.NewResult(0, 0))
+		}
+		require.NoError(t, prepareNonTransactionalMigration(t.Context(), db, timingTraceIndexMigration))
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}

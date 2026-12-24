@@ -80,8 +80,10 @@ func (r *scheduledTestPlanRepository) applyImmediateAccountFault(ctx context.Con
 	policy := plan.PelicanConfig.Quality
 	qualityProtection := quality5xx && policy != nil && policy.TriggerOnUpstream5xx && policy.Action == service.QualityActionRemoveModel
 	availability := plan.PelicanConfig.Availability != nil
-	qualityEvidence := plan.PelicanConfig.TracksQualityFaults()
-	if !availability && !qualityProtection && !qualityEvidence {
+	// Event-only rules also need a durable version between the Redis freshness
+	// check and the plan-locked action. This does not opt them into cooldown.
+	qualityEvidence := plan.PelicanConfig.TracksQualityFaults() || (quality5xx && plan.PelicanConfig.TriggersOnUpstream5xx())
+	if !availability && !qualityEvidence {
 		return false, nil
 	}
 	var accountType, status string
@@ -93,7 +95,7 @@ func (r *scheduledTestPlanRepository) applyImmediateAccountFault(ctx context.Con
 	if accountType != service.AccountTypeOAuth && accountType != service.AccountTypeAPIKey {
 		return false, nil
 	}
-	if (availability || qualityEvidence) && prepared != nil {
+	if prepared != nil {
 		var fingerprint [32]byte
 		fingerprint, err = accountRouteFingerprintWithBinding(ctx, tx, accountID, true, prepared)
 		if errors.Is(err, service.ErrAvailabilityRouteChanged) || errors.Is(err, sql.ErrNoRows) {
@@ -110,10 +112,6 @@ func (r *scheduledTestPlanRepository) applyImmediateAccountFault(ctx context.Con
 		if err != nil {
 			return false, err
 		}
-	} else if availability || qualityEvidence {
-		if _, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET availability_fault_version=availability_fault_version+1 WHERE id=$1`, planID); err != nil {
-			return false, err
-		}
 	}
 	changed := availability
 	if qualityProtection && status == "active" {
@@ -123,18 +121,24 @@ func (r *scheduledTestPlanRepository) applyImmediateAccountFault(ctx context.Con
 		}
 		changed = changed || applied
 	}
-	if !changed {
-		// A quality-only evidence fence changes neither membership nor due time.
-		return false, tx.Commit()
+	// The managed path already fenced the matching connection (or rejected
+	// a different route). For an account-wide fault advance the version once,
+	// in the same write as the optional due-time fallback, keeping the lease.
+	switch {
+	case prepared == nil && changed:
+		_, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$2,availability_fault_version=availability_fault_version+1 WHERE id=$1`, planID, time.Now().UTC())
+	case prepared == nil:
+		_, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET availability_fault_version=availability_fault_version+1 WHERE id=$1`, planID)
+	case changed:
+		_, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, planID, time.Now().UTC())
 	}
-	// Durable fallback if Redis publication fails; a running lease stays intact.
-	if _, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, planID, time.Now().UTC()); err != nil {
+	if err != nil {
 		return false, err
 	}
 	if err = tx.Commit(); err != nil {
 		return false, err
 	}
-	return true, nil
+	return changed, nil
 }
 
 // The plan lock serializes this retagging with every probe publication. A

@@ -152,3 +152,31 @@ func TestOAuthDegradationCandyReviewExpiresWaitingForAccount(t *testing.T) {
 		})
 	}
 }
+
+func TestOAuthDegradationCandyReviewChecksFaultAtTransaction(t *testing.T) {
+	ctx := t.Context()
+	repo, policy := degradationPolicyFixture(t)
+	a := degradationAccountFixture(t, 20, nil, []string{"incorrect"}, time.Minute)
+	review := prepareConfirmedProbeFixture(t, a.ID)
+	_, err := integrationDB.Exec(`UPDATE scheduled_test_plans SET pelican_config=jsonb_set(pelican_config,'{quality,trigger_on_upstream_5xx}','true') WHERE id=$1`, review.PlanID)
+	require.NoError(t, err)
+	_, err = integrationDB.Exec(`UPDATE scheduled_test_results SET quality_action='observed' WHERE plan_id=$1`, review.PlanID)
+	require.NoError(t, err)
+	review.TriggerFaultVersion = new(int64)
+	review.Incorrect, review.Revision = 0, ""
+	rev, err := repo.ReviewOAuthDegradationCandy(ctx, a.ID, review)
+	require.NoError(t, err)
+	require.Equal(t, policy.Revision, rev)
+	// The response observer commits before queuing the newer Redis signal.
+	require.NoError(t, repo.ApplyQuality5xx(ctx, a.ID))
+	rev, err = repo.ReviewOAuthDegradationCandy(ctx, a.ID, review)
+	require.NoError(t, err)
+	require.Empty(t, rev)
+	review.Incorrect, review.Revision = 2, policy.Revision
+	_, err = repo.ReviewOAuthDegradationCandy(ctx, a.ID, review)
+	require.NoError(t, err)
+	after, err := repo.GetByID(ctx, a.ID)
+	require.NoError(t, err)
+	require.False(t, after.HasOAuthDegradationAction())
+	require.Equal(t, 20, after.Concurrency)
+}

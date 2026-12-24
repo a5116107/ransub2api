@@ -127,6 +127,20 @@ type quality5xxTrigger struct {
 	queue        qualityqueue.Queue
 }
 
+// TriggerFaultVersion is private execution evidence. Scheduled probes keep
+// their own existing fault/episode policy, never a queue-derived generation.
+func (p *ScheduledTestPlan) TriggerFaultVersion() *int64 {
+	if p.TriggerSource != quality5xxSource {
+		return nil
+	}
+	return &p.AvailabilityFaultVersion
+}
+
+func (s *ScheduledTestRunnerService) qualitySignalCurrent(plan *ScheduledTestPlan) bool {
+	return plan.TriggerSource != quality5xxSource || plan.TriggerObservedAt == nil ||
+		s.qualityTrigger.signalIsCurrent(plan.AccountID, *plan.TriggerObservedAt)
+}
+
 func (s *quality5xxTrigger) signalIsCurrent(accountID int64, observedAt time.Time) bool {
 	if s == nil || s.queue == nil || accountID <= 0 {
 		return true

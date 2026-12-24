@@ -16,7 +16,8 @@ var _ service.QualitySharedBatchRepository = (*scheduledTestPlanRepository)(nil)
 // plan's API JSON contract unchanged, including rejection of supplied fences.
 type qualityBatchSnapshot struct {
 	service.QualityBatchRun
-	AccountFingerprint *[32]byte `json:"account_fingerprint,omitempty"`
+	TriggerFaultVersion *int64    `json:"trigger_fault_version,omitempty"`
+	AccountFingerprint  *[32]byte `json:"account_fingerprint,omitempty"`
 }
 
 func (r *scheduledTestPlanRepository) StartQualityBatch(ctx context.Context, candidate *service.QualitySharedBatch, plan *service.ScheduledTestPlan, until time.Time) (*service.QualitySharedBatch, error) {
@@ -47,7 +48,7 @@ func (r *scheduledTestPlanRepository) StartQualityBatch(ctx context.Context, can
 	}
 	run := &service.QualityBatchRun{Plan: plan, Until: until, Episode: plan.Quality5xxEpisode,
 		Trigger: plan.TriggerSource, ObservedAt: plan.TriggerObservedAt}
-	snapshot, err := json.Marshal(qualityBatchSnapshot{QualityBatchRun: *run, AccountFingerprint: plan.QualityAccountFingerprint})
+	snapshot, err := json.Marshal(qualityBatchSnapshot{QualityBatchRun: *run, TriggerFaultVersion: plan.TriggerFaultVersion(), AccountFingerprint: plan.QualityAccountFingerprint})
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +125,7 @@ func (r *scheduledTestPlanRepository) CollectQualityBatch(ctx context.Context, r
 	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()<=closes_at FROM quality_probe_batches WHERE id=$1`, batchID).Scan(&beforeClose); err != nil {
 		return err
 	}
-	stored.Apply = stored.Apply && beforeClose
+	stored.Apply = stored.Apply && beforeClose && !stored.StaleSignal
 	snapshot, err := json.Marshal(&stored)
 	if err != nil {
 		return err
@@ -137,7 +138,7 @@ func (r *scheduledTestPlanRepository) CollectQualityBatch(ctx context.Context, r
 }
 
 func readQualityBatchResults(ctx context.Context, tx *sql.Tx, batchID string, planID int64) ([]*service.QualityBatchRun, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT r.snapshot FROM quality_probe_batch_runs r
+	rows, err := tx.QueryContext(ctx, `SELECT r.snapshot,p.availability_fault_version FROM quality_probe_batch_runs r
  JOIN scheduled_test_plans p ON p.id=r.plan_id JOIN accounts a ON a.id=p.account_id
  LEFT JOIN account_quality_states s ON s.plan_id=p.id
  WHERE r.batch_id=$1 AND r.status IN ('collected','finalized')
@@ -152,7 +153,8 @@ func readQualityBatchResults(ctx context.Context, tx *sql.Tx, batchID string, pl
 	for rows.Next() {
 		var raw []byte
 		var snapshot qualityBatchSnapshot
-		if err = rows.Scan(&raw); err == nil {
+		var currentFault int64
+		if err = rows.Scan(&raw, &currentFault); err == nil {
 			err = json.Unmarshal(raw, &snapshot)
 		}
 		if err != nil {
@@ -171,6 +173,13 @@ func readQualityBatchResults(ctx context.Context, tx *sql.Tx, batchID string, pl
 			}
 		}
 		run.Plan.Quality5xxEpisode, run.Plan.TriggerSource, run.Plan.TriggerObservedAt = run.Episode, run.Trigger, run.ObservedAt
+		if run.Trigger == "upstream_5xx" {
+			if snapshot.TriggerFaultVersion == nil || *snapshot.TriggerFaultVersion != currentFault {
+				run.Apply, run.StaleSignal = false, true
+			} else {
+				run.Plan.AvailabilityFaultVersion = currentFault
+			}
+		}
 		run.Plan.QualityAccountFingerprint = snapshot.AccountFingerprint
 		runs = append(runs, run)
 	}
@@ -258,16 +267,30 @@ func (r *scheduledTestPlanRepository) finalizeQualityBatchRun(ctx context.Contex
 	if run == nil {
 		return fmt.Errorf("quality batch run missing")
 	}
-	// Legacy 5xx rules are fenced by a transient queue. Only model cooldown
-	// rules carry a persistent episode that can safely outlive collection.
+	// Only model cooldown rules carry an episode authorizing delayed action.
+	// A history-only 5xx batch must not advance or reset the 401 deletion count.
 	run.Apply = run.Apply && (run.Trigger != "upstream_5xx" || run.Plan.PelicanConfig.Quality.Action == service.QualityActionRemoveModel)
 	outcome := service.EvaluateQualityBatch(run, peers)
 	action := "inconclusive"
-	if run.Apply {
+	if run.StaleSignal {
+		action = "stale_run"
+	} else if run.Apply {
 		action, _, err = applyClassifiedQualityRoundTx(ctx, tx, run.Plan, run.Until, run.Results, outcome)
 		if err != nil {
 			return err
 		}
+	}
+	if run.Trigger == "upstream_5xx" && !run.Apply && action != "stale_run" {
+		live, err := qualityLeaseLiveTx(ctx, tx, run.Until)
+		if err != nil {
+			return err
+		}
+		if !live {
+			action = "stale_run"
+		}
+	}
+	if action == "stale_run" || (run.Trigger == "upstream_5xx" && !run.Apply) {
+		run.OAuth401 = nil
 	}
 	deleted, err := completeQualityOAuth401RoundTx(ctx, tx, run.Plan, run.Until, run.OAuth401)
 	if err != nil {
@@ -300,16 +323,17 @@ func (r *scheduledTestPlanRepository) finalizeQualityBatchRun(ctx context.Contex
 		}
 	}
 	following := finished
-	if run.Trigger == "upstream_5xx" {
+	if run.Trigger == "upstream_5xx" && action != "stale_run" {
 		following, err = run.FollowingRun(finished)
 		if err != nil {
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL,last_run_at=$3,
- pelican_config=`+finishQualityRoundMarker+`,
- next_run_at=CASE WHEN $4 AND updated_at=$5 AND next_run_at=$6 AND next_run_at<=$3 THEN $7 ELSE next_run_at END
- WHERE id=$1 AND running_until=$2`, planID, run.Until, finished, run.Trigger == "upstream_5xx", run.Plan.UpdatedAt, run.Plan.NextRunAt, following); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL,
+ last_run_at=CASE WHEN $8 THEN last_run_at ELSE $3 END,
+ pelican_config=CASE WHEN $8 THEN pelican_config ELSE `+finishQualityRoundMarker+` END,
+ next_run_at=CASE WHEN NOT $8 AND $4 AND updated_at=$5 AND next_run_at=$6 AND next_run_at<=$3 THEN $7 ELSE next_run_at END
+ WHERE id=$1 AND running_until=$2`, planID, run.Until, finished, run.Trigger == "upstream_5xx", run.Plan.UpdatedAt, run.Plan.NextRunAt, following, action == "stale_run"); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE quality_probe_batch_runs SET status='finalized' WHERE batch_id=$1 AND plan_id=$2`, batchID, planID); err != nil {

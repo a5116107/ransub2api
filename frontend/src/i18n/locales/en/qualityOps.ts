@@ -26,6 +26,7 @@ export default {
     "boundary": "Historical run observations, not current capacity or a complete dependency graph. Adapter calls are not physical requests or billing counts. Testing, isolation, recovery and scheduling remain unchanged."
   },
   "rateLimitPending": "Rate limited · {n}/3 consecutive rounds (429)",
+  "rateLimitConfirmed": "Rate limited for 3+ rounds (429)",
   "rateLimitDegraded": "Rate limited 3+ rounds · counted as degraded (429)",
   "ciallo": {
     "ruleHint": "Run ciallo on the configured models, effort and schedule. The built-in judge matches a complete reply starting with a recognized greeting and emoticon. Outcomes feed the configured action. Select observation only to collect results without applying an action.",

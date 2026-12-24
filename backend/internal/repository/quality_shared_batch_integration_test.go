@@ -372,3 +372,122 @@ func TestQualitySharedBatchRetentionUsesCurrentLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestQualitySharedBatch429RequiresEachRoundsOwnControl(t *testing.T) {
+	for _, tc := range []struct {
+		name, controls string
+		want           int
+	}{
+		{"no peer", "---", 0}, {"late answers", "lll", 0}, {"only last", "--+", 1}, {"all compared", "+++", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			repo := &scheduledTestPlanRepository{db: integrationDB}
+			target := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{Action: service.QualityActionObserveOnly})
+			peer := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{Action: service.QualityActionObserveOnly})
+			for _, f := range []*qualityBPSFixture{target, peer} {
+				require.NoError(t, repo.FinishPelican(ctx, f.plan.ID, f.until, time.Now()))
+				f.plan.PelicanConfig.QuestionKind = service.QualityRandomQuestionKind
+				var err error
+				f.plan, err = repo.Update(ctx, f.plan)
+				require.NoError(t, err)
+			}
+			for _, control := range tc.controls {
+				now := time.Now().UTC().Truncate(time.Microsecond)
+				batch := &service.QualitySharedBatch{ID: uuid.NewString(), StartedAt: now.Add(-time.Minute), StartDeadline: now.Add(time.Minute), ClosesAt: now.Add(11 * time.Minute), Questions: []service.QualityBatchQuestion{{Prompt: "fixture", Expected: "42", Question: &service.QualityRandomQuestion{ID: "q", Family: "paths", Version: "fixture"}}}}
+				t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM quality_probe_batches WHERE id=$1`, batch.ID) })
+				for _, f := range []*qualityBPSFixture{target, peer} {
+					if f == peer && control == '-' {
+						continue
+					}
+					f.claim()
+					_, err := repo.StartQualityBatch(ctx, batch, f.plan, f.until)
+					require.NoError(t, err)
+					cfg := *f.plan.PelicanConfig
+					cfg.ModelID, cfg.Prompt, cfg.RandomQuestion = f.plan.ModelID, batch.Questions[0].Prompt, batch.Questions[0].Question
+					cfg.QualityBatch = &service.QualityBatchEvidence{ID: batch.ID, StartedAt: batch.StartedAt, StartDeadline: batch.StartDeadline, ClosesAt: batch.ClosesAt, Decision: "pending", Route: "fixture", MappedModel: cfg.ModelID}
+					at := time.Now().UTC()
+					sample := &service.ScheduledTestResult{PlanID: f.plan.ID, Status: "failed", StartedAt: at, FinishedAt: at, QualityAction: "comparison_pending", QualityRoundID: f.until.Format(time.RFC3339Nano), PelicanConfig: &cfg}
+					if f == peer {
+						sample.Status = "success"
+						sample.QualityJudgment = &service.QualityJudgment{Verdict: "correct"}
+					} else {
+						cfg.QualityHTTPStatus = 429
+						if control == 'l' {
+							sample.FinishedAt = batch.ClosesAt.Add(time.Second)
+						}
+					}
+					require.NoError(t, repo.CollectQualityBatch(ctx, &service.QualityBatchRun{Apply: true, Plan: f.plan, Until: f.until, Results: []*service.ScheduledTestResult{sample}}))
+				}
+				_, err := integrationDB.ExecContext(ctx, `UPDATE quality_probe_batches SET start_deadline=clock_timestamp()-interval '1 second' WHERE id=$1`, batch.ID)
+				require.NoError(t, err)
+				require.NoError(t, repo.FinalizeQualityBatches(ctx))
+			}
+			var raw, controls int
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER(WHERE pelican_config#>>'{quality_batch,decision}'='inconclusive' AND pelican_config#>>'{quality_batch,peer_passed}'='1') FROM scheduled_test_results WHERE plan_id=$1 AND pelican_config @> '{"quality_429_streak":3,"quality_http_status":429}'`, target.plan.ID).Scan(&raw, &controls))
+			require.Equal(t, 3, raw)
+			require.Equal(t, tc.want, controls)
+			requireQualityPerformanceDecision(t, target.account, time.Now().Add(12*time.Minute), tc.want)
+		})
+	}
+}
+
+func TestQualitySharedBatchDelayedSignalDoesNotClean401OrSkipCron(t *testing.T) {
+	for _, scenario := range []string{"new fault", "history only", "expired"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			f := oauth401Fixture(t, 1)
+			repo := &scheduledTestPlanRepository{db: integrationDB}
+			prior := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+			require.NoError(t, repo.FinishPelican(ctx, f.plan.ID, f.until, prior))
+			f.plan.PelicanConfig.QuestionKind = service.QualityRandomQuestionKind
+			f.plan.PelicanConfig.Quality.TriggerOnUpstream5xx = true
+			var err error
+			f.plan, err = repo.Update(ctx, f.plan)
+			require.NoError(t, err)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			due := now.Add(time.Second)
+			f.until = now.Add(15 * time.Minute)
+			if scenario == "expired" {
+				f.until = now.Add(600 * time.Millisecond)
+			}
+			_, err = integrationDB.Exec(`UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, f.plan.ID, due)
+			require.NoError(t, err)
+			f.plan.NextRunAt, f.plan.TriggerSource, f.plan.TriggerObservedAt = &due, "upstream_5xx", &now
+			claimed, err := repo.ClaimPelican(ctx, f.plan, now, f.until, due)
+			require.NoError(t, err)
+			require.True(t, claimed)
+			batch := &service.QualitySharedBatch{ID: uuid.NewString(), StartedAt: now.Add(-time.Minute), StartDeadline: now.Add(time.Minute), ClosesAt: now.Add(11 * time.Minute)}
+			t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM quality_probe_batches WHERE id=$1`, batch.ID) })
+			_, err = repo.StartQualityBatch(ctx, batch, f.plan, f.until)
+			require.NoError(t, err)
+			cfg := *f.plan.PelicanConfig
+			cfg.ModelID = f.plan.ModelID
+			cfg.QualityBatch = &service.QualityBatchEvidence{ID: batch.ID, StartedAt: batch.StartedAt, StartDeadline: batch.StartDeadline, ClosesAt: batch.ClosesAt}
+			sample := &service.ScheduledTestResult{PlanID: f.plan.ID, Status: "failed", StartedAt: now, FinishedAt: due.Add(time.Second), PelicanConfig: &cfg, QualityAction: "comparison_pending", QualityRoundID: f.until.Format(time.RFC3339Nano), DirectOAuth401: true, ErrorMessage: "API returned 401: revoked"}
+			require.NoError(t, repo.CollectQualityBatch(ctx, &service.QualityBatchRun{Plan: f.plan, Apply: true, Trigger: f.plan.TriggerSource, ObservedAt: &now, Until: f.until, Results: []*service.ScheduledTestResult{sample}}))
+			if scenario == "new fault" {
+				_, err = repo.applyImmediateAccountFault(ctx, f.plan.ID, f.account, true, nil)
+				require.NoError(t, err)
+			}
+			_, err = integrationDB.Exec(`UPDATE quality_probe_batches SET start_deadline=clock_timestamp()-interval '1 second' WHERE id=$1`, batch.ID)
+			require.NoError(t, err)
+			if scenario == "expired" {
+				time.Sleep(time.Until(f.until) + 50*time.Millisecond)
+			}
+			require.NoError(t, repo.FinalizeQualityBatches(ctx))
+			current, err := repo.GetByID(ctx, f.plan.ID)
+			require.NoError(t, err)
+			require.NotNil(t, current)
+			require.Nil(t, current.RunningUntil)
+			require.Zero(t, oauth401Failures(t, f))
+			if scenario != "history only" {
+				require.True(t, current.NextRunAt.Equal(due))
+				require.True(t, current.LastRunAt.Equal(prior))
+				var action string
+				require.NoError(t, integrationDB.QueryRow(`SELECT quality_action FROM scheduled_test_results WHERE plan_id=$1`, f.plan.ID).Scan(&action))
+				require.Equal(t, "stale_run", action)
+			}
+		})
+	}
+}
