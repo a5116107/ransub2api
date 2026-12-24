@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,6 +139,14 @@ func newSaleHTTPFixture(t *testing.T, platform, providerReply string, beforeRepl
 	f.upstream = upstream
 	f.startNode()
 	return f
+}
+
+func (f *saleHTTPFixture) peer() *saleHTTPFixture {
+	f.t.Helper()
+	peer := &saleHTTPFixture{t: f.t, TeamFundingHTTPFixture: f.TeamFundingHTTPFixture, upstream: f.upstream,
+		keys: repository.NewAPIKeyRepository(f.Client, f.DB), groups: repository.NewGroupRepository(f.Client, f.DB)}
+	peer.startNode()
+	return peer
 }
 
 func (f *saleHTTPFixture) startNode() {
@@ -384,9 +393,7 @@ func TestGatewaySaleCacheBoundSharedWalletHTTP(t *testing.T) {
 					}
 				}
 			})
-			peer := &saleHTTPFixture{t: t, TeamFundingHTTPFixture: f.TeamFundingHTTPFixture, upstream: f.upstream,
-				keys: repository.NewAPIKeyRepository(f.Client, f.DB), groups: repository.NewGroupRepository(f.Client, f.DB)}
-			peer.startNode()
+			peer := f.peer()
 			f.cfg.Billing.InflightReservation.TTLSeconds = 1
 			failure := &saleRedisFailure{scopeOnly: true}
 			f.Redis.AddHook(failure)
@@ -668,6 +675,127 @@ func TestGatewaySaleCacheBoundRecoveryHTTP(t *testing.T) {
         (SELECT count(*) FROM usage_billing_events WHERE api_key_id=$4)=1 AND
         (SELECT count(*) FROM usage_logs WHERE api_key_id=$4)=1 FROM gemini_cached_contents WHERE id=$1`, record.ID, f.UserID, record.ExpireTime.Add(time.Hour), f.key.ID).Scan(&settled))
 	require.True(t, settled)
+}
+
+// The provider received the original PATCH before recovery. Only the response
+// is delayed; a provider that executes an old command out of order is a separate case.
+func TestGatewaySaleCacheBoundLateResponseHTTP(t *testing.T) {
+	for _, when := range []string{"during_replacement", "after_replacement", "after_delete"} {
+		t.Run(when, func(t *testing.T) {
+			var requests sync.WaitGroup
+			defer requests.Wait()
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			original, releaseOriginal := context.WithCancel(ctx)
+			defer releaseOriginal()
+			replacement, releaseReplacement := context.WithCancel(ctx)
+			defer releaseReplacement()
+			first, third := make(chan struct{}), make(chan struct{})
+			deleting := when == "after_delete"
+			var sends atomic.Int32
+			f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, func(r *http.Request) {
+				n := sends.Add(1)
+				want := http.MethodPatch
+				if n == 3 && deleting {
+					want = http.MethodDelete
+				}
+				if r.Method != want || !strings.HasSuffix(r.URL.Path, "/cachedContents/example") {
+					t.Errorf("unexpected upstream call #%d: %s %s", n, r.Method, r.URL.Path)
+				}
+				switch n {
+				case 1:
+					close(first)
+					<-original.Done()
+				case 3: // second call restores the original expiry
+					close(third)
+					<-replacement.Done()
+				}
+			})
+			peer := f.peer()
+			record := f.seedGeminiCache()
+			f.exec(`UPDATE api_keys SET quota=9 WHERE id=$1`, f.key.ID)
+			path := "/v1beta/cachedContents/" + record.PublicID
+			patch := func(node *saleHTTPFixture, extra time.Duration) *httptest.ResponseRecorder {
+				body := fmt.Sprintf(`{"expireTime":%q}`, record.ExpireTime.Add(extra).Format(time.RFC3339Nano))
+				return node.send(ctx, http.MethodPatch, saleMainHost, path+"?updateMask=expireTime", body, f.key.Key, nil)
+			}
+			await := func(result <-chan *httptest.ResponseRecorder, status int) {
+				t.Helper()
+				select {
+				case out := <-result:
+					require.Equal(t, status, out.Code, out.Body.String())
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			old, current := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+			requests.Go(func() { old <- patch(f, time.Hour) })
+			select {
+			case <-first:
+			case out := <-old:
+				t.Fatalf("original stopped before upstream: %d %s", out.Code, out.Body)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			f.exec(`UPDATE gemini_cached_contents SET mutation_lease_until=now()-interval '1 second' WHERE id=$1`, record.ID)
+			requests.Go(func() {
+				if deleting {
+					current <- peer.send(ctx, http.MethodDelete, saleMainHost, path, "", f.key.Key, nil)
+				} else {
+					current <- patch(peer, 30*time.Minute)
+				}
+			})
+			select {
+			case <-third:
+			case out := <-current:
+				t.Fatalf("replacement stopped before upstream: %d %s", out.Code, out.Body)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			wallet, scope := fmt.Sprintf("{%d}", f.UserID), fmt.Sprintf("{apikey:%d}", f.key.ID)
+			if when == "during_replacement" {
+				releaseOriginal()
+				await(old, http.StatusConflict)
+				var held bool
+				require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT mutation_token IS NOT NULL AND
+					(SELECT count(*)=1 AND sum(reserved_amount)=2.25 FROM personal_transfer_leases WHERE user_id=$2) AND
+					NOT EXISTS (SELECT 1 FROM usage_billing_events WHERE api_key_id=$3)
+					FROM gemini_cached_contents WHERE id=$1`, record.ID, f.UserID, f.key.ID).Scan(&held))
+				require.True(t, held)
+				for _, key := range []string{"billing:inflight_amt:" + wallet, "billing:inflight_scope_amt:" + scope} {
+					amounts, err := f.Redis.HVals(ctx, key).Result()
+					require.NoError(t, err)
+					require.Equal(t, []string{"2.25"}, amounts, key)
+				}
+			}
+			releaseReplacement()
+			await(current, http.StatusOK)
+			if when != "during_replacement" {
+				releaseOriginal()
+				await(old, http.StatusConflict)
+			}
+			require.EqualValues(t, 3, f.calls.Load())
+			wantExpiry, debit, bills := record.ExpireTime.Add(30*time.Minute), 2.25, 1
+			if deleting {
+				wantExpiry, debit, bills = record.ExpireTime, 0, 0
+			}
+			var settled bool
+			require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT mutation_token IS NULL AND mutation_lease_until IS NULL
+				AND (deleted_at IS NOT NULL)=$4 AND expire_time=$5
+				AND NOT EXISTS (SELECT 1 FROM personal_transfer_leases WHERE user_id=$2)
+				AND (SELECT balance FROM users WHERE id=$2)=100-$6::numeric
+				AND (SELECT quota_used FROM api_keys WHERE id=$3)=$6
+				AND (SELECT count(*) FROM usage_billing_events WHERE api_key_id=$3)=$7
+				AND (SELECT count(*) FROM usage_logs WHERE api_key_id=$3)=$7
+				AND (SELECT count(*)=$7 AND COALESCE(sum(wallet_debit),0)=$6 FROM usage_billing_quotes WHERE api_key_id=$3)
+				FROM gemini_cached_contents WHERE id=$1`, record.ID, f.UserID, f.key.ID, deleting, wantExpiry, debit, bills).Scan(&settled))
+			require.True(t, settled)
+			left, err := f.Redis.Exists(ctx, "billing:inflight:"+wallet, "billing:inflight_amt:"+wallet,
+				"billing:inflight_scope:"+scope, "billing:inflight_scope_amt:"+scope).Result()
+			require.NoError(t, err)
+			require.Zero(t, left)
+		})
+	}
 }
 
 func TestGatewaySaleCacheDeleteCommitRecoveryHTTP(t *testing.T) {
