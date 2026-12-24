@@ -8865,3 +8865,7 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 
 ### 2026-12-25 · PR19 · 精确包过滤复核修正
 - Sol 复审指出 Windows indstr 与 Linux grep 仍是非精确匹配。改为 Go go list -f 模板按 .ImportPath 与完整目标路径比较，所有平台使用同一条件；不再依赖外部文本筛选器。mingw32-make test-integration TEST_FLAGS=-run=^$ 在 Windows 以退出 0 完成，Make 实际参数含 162 包，不含历史坏包；全部包编译通过/no tests to run。先前真实时钟聚焦重跑因测试耗时中断，不作为通过证据；原先 Windows/双史证据仍适用于未改变逻辑的历史提交，须以后续候选复验。新过滤逻辑经 Sol 复审 APPROVE：完整导入路径比较精确，Windows GNU Make/sh 与 Linux 引号传递一致。Windows Make 编译入口通过；真实时钟筛选测试未完成，不计通过。PR #19 当前 head `c7f06eb80fec3bc47871bcdb0fa0a4eb6debfdaf`，机器标记区仍指向 ac2，待更新。
+
+
+### 2026-12-25 · PR19 · 精确过滤双平台闭环
+- Linux Docker golang:1.27.4-alpine 实跑 go list -tags=integration -f 完整导入路径过滤，linux_filtered_packages=162；紧接 go test -timeout=3h -run='^$' -tags=integration 的 162 包入口退出 0，仓储包 ok ... 0.049s，其他包编译/no tests to run。历史临时包没有进入参数。Windows GNU Make 同模板 162 包编译入口此前退出 0；Sol 对路径精确性及 Windows sh/Linux 引号复审 APPROVE。跨平台包发现/编译任务完成。PR19 仍 partial：issue711 四项真实行为测试等待 CI PostgreSQL 与双 Redis，PR无托管检查，维护者合并决定未发生。
