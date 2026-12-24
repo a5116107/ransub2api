@@ -285,3 +285,90 @@ func TestQualitySharedBatchPostgresFinalizationAndRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestQualitySharedBatchRetentionUsesCurrentLimit(t *testing.T) {
+	ctx := t.Context()
+	for _, change := range []string{"before collection", "before finalization", "full history stale", "full history valid"} {
+		t.Run(change, func(t *testing.T) {
+			f := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{Action: service.QualityActionObserveOnly})
+			repo := &scheduledTestPlanRepository{db: integrationDB}
+			require.NoError(t, repo.FinishPelican(ctx, f.plan.ID, f.until, time.Now()))
+			f.plan.PelicanConfig.QuestionKind = service.QualityRandomQuestionKind
+			f.plan.PelicanConfig.ParallelCount, f.plan.MaxResults = 2, 10
+			full := change == "full history stale" || change == "full history valid"
+			if full {
+				f.plan.MaxResults = 2
+			}
+			var err error
+			f.plan, err = repo.Update(ctx, f.plan)
+			require.NoError(t, err)
+			f.claim()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			batch := &service.QualitySharedBatch{ID: uuid.NewString(), StartedAt: now.Add(-time.Minute), StartDeadline: now.Add(time.Minute), ClosesAt: now.Add(11 * time.Minute)}
+			run := &service.QualityBatchRun{Apply: true, Plan: f.plan, Until: f.until}
+			for _, id := range []string{"one", "two"} {
+				cfg := *f.plan.PelicanConfig
+				cfg.ModelID, cfg.Prompt = f.plan.ModelID, id
+				cfg.RandomQuestion = &service.QualityRandomQuestion{ID: id, Family: "paths", Version: "fixture"}
+				batch.Questions = append(batch.Questions, service.QualityBatchQuestion{Prompt: id, Expected: "42", Question: cfg.RandomQuestion})
+				cfg.QualityBatch = &service.QualityBatchEvidence{ID: batch.ID, StartedAt: batch.StartedAt, StartDeadline: batch.StartDeadline, ClosesAt: batch.ClosesAt, Decision: "pending", MappedModel: cfg.ModelID, Route: "fixture"}
+				run.Results = append(run.Results, &service.ScheduledTestResult{PlanID: f.plan.ID, Status: "success", StartedAt: now, FinishedAt: now, QualityAction: "comparison_pending", QualityRoundID: f.until.Format(time.RFC3339Nano), PelicanConfig: &cfg})
+			}
+			_, err = repo.StartQualityBatch(ctx, batch, f.plan, f.until)
+			require.NoError(t, err)
+			t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM quality_probe_batches WHERE id=$1`, batch.ID) })
+			reduce := func() {
+				edited := *f.plan
+				edited.MaxResults = 1
+				_, err := repo.Update(ctx, &edited)
+				require.NoError(t, err)
+			}
+			if full {
+				for range 2 {
+					_, err = NewScheduledTestResultRepository(integrationDB).Create(ctx, &service.ScheduledTestResult{
+						PlanID: f.plan.ID, Status: "success", QualityRoundID: "earlier", QualityAction: "observed", StartedAt: now.Add(-time.Minute), FinishedAt: now.Add(-time.Minute), PelicanConfig: f.plan.PelicanConfig})
+					require.NoError(t, err)
+				}
+			}
+			if change == "before collection" {
+				reduce()
+			}
+			require.NoError(t, repo.CollectQualityBatch(ctx, run))
+			results := NewScheduledTestResultRepository(integrationDB)
+			history, err := results.ListByPlanID(ctx, f.plan.ID, 10)
+			require.NoError(t, err)
+			if change == "before collection" {
+				require.Len(t, history, 1)
+			} else if !full {
+				require.Len(t, history, 2)
+				reduce()
+			} else if change == "full history stale" {
+				_, err = repo.Update(ctx, f.plan)
+				require.NoError(t, err)
+			}
+			var samples int
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT jsonb_array_length(snapshot->'results') FROM quality_probe_batch_runs WHERE batch_id=$1 AND plan_id=$2`, batch.ID, f.plan.ID).Scan(&samples))
+			require.Equal(t, 2, samples, "the comparison ledger survives admin history pruning")
+			_, err = integrationDB.ExecContext(ctx, `UPDATE quality_probe_batches SET start_deadline=clock_timestamp()-interval '1 second' WHERE id=$1`, batch.ID)
+			require.NoError(t, err)
+			require.NoError(t, repo.FinalizeQualityBatches(ctx))
+			history, err = results.ListByPlanID(ctx, f.plan.ID, 10)
+			require.NoError(t, err)
+			if full {
+				require.Len(t, history, 2)
+				for _, sample := range history {
+					require.Equal(t, "observed", sample.QualityAction)
+					if change == "full history stale" {
+						require.Equal(t, "earlier", sample.QualityRoundID)
+					} else {
+						require.Equal(t, f.until.Format(time.RFC3339Nano), sample.QualityRoundID)
+					}
+				}
+				return
+			}
+			require.Len(t, history, 1)
+			require.Equal(t, "stale_run", history[0].QualityAction)
+			require.NotEqual(t, "pending", history[0].PelicanConfig.QualityBatch.Decision)
+		})
+	}
+}

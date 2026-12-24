@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest'
 import type { QualityRound } from '@/api/admin/channelOperations'
 import en from '@/i18n/locales/en/channelOps'
 import zh from '@/i18n/locales/zh/channelOps'
+import qualityEn from '@/i18n/locales/en/qualityOps'
+import qualityZh from '@/i18n/locales/zh/qualityOps'
 import QualityRoundAssessment from '../QualityRoundAssessment.vue'
 
 const base: QualityRound = {
@@ -14,7 +16,7 @@ const base: QualityRound = {
 function render(patch: Partial<QualityRound> = {}, locale: 'en' | 'zh' = 'zh', queriedAt = '2026-11-13T12:00:00Z') {
   return mount(QualityRoundAssessment, {
     props: { round: { ...base, ...patch }, queriedAt },
-    global: { plugins: [createI18n({ legacy: false, locale, messages: { en: { channelOps: en }, zh: { channelOps: zh } } })] }
+    global: { plugins: [createI18n({ legacy: false, locale, messages: { en: { channelOps: en, qualityOps: qualityEn }, zh: { channelOps: zh, qualityOps: qualityZh } } })] }
   })
 }
 
@@ -47,6 +49,35 @@ describe('persisted quality round evidence', () => {
     const w = render(patch)
     expect(w.get('[data-testid="quality-round-outcome"]').text()).toBe(zh.inconclusive)
     expect(w.get('[data-testid="quality-round-identity"]').text()).toBe(zh.evidence.identityUnknown)
+    w.unmount()
+  })
+
+  it.each(['zh', 'en'] as const)('explains pending and confirmed rate limits without carrying them to the next model in %s', async locale => {
+    const messages = locale === 'zh' ? zh : en
+    const quality = locale === 'zh' ? qualityZh : qualityEn
+    const w = render({}, locale)
+    const badge = () => w.get('[data-testid="quality-round-outcome"]')
+    for (const n of [1, 2, 3]) {
+      await w.setProps({ round: { ...base, passed_probes: 0, outcome: n === 3 ? 'degraded' : 'inconclusive', quality_429_streak: n, actions: ['observed'] } })
+      expect(badge().text()).toBe(n === 3 ? quality.rateLimitDegraded : quality.rateLimitPending.replace('{n}', String(n)))
+      expect(badge().find(n === 3 ? '.bg-red-500' : '.bg-yellow-500').exists()).toBe(true)
+      expect(w.get('[data-testid="quality-round-identity"]').text()).toBe(messages.evidence.identityUnknown)
+    }
+    await w.setProps({ round: { ...base, measured_model: 'next-model', quality_429_streak: 0 } })
+    expect(badge().text()).toBe(messages.passed)
+    expect(w.text()).not.toContain('429')
+    w.unmount()
+  })
+
+  it.each([
+    { round_complete: false }, { round_expected: null }, { round_probes: 3 }, { passed_probes: 1 },
+    { measured_model: '' }, { measured_model: null }, { outcome: 'passed' }, { outcome: 'inconclusive' },
+    { actions: ['stale_run'] }, { actions: ['comparison_pending'] }, { quality_429_streak: 2 },
+    { quality_429_streak: '3' as unknown as number }, { quality_429_streak: Number.NaN }, { quality_429_streak: 4 }
+  ] satisfies Partial<QualityRound>[])('keeps contradictory rate-limit evidence neutral: %j', patch => {
+    const w = render({ outcome: 'degraded', passed_probes: 0, quality_429_streak: 3, actions: ['observed'], ...patch })
+    expect(w.get('[data-testid="quality-round-outcome"]').text()).toBe(zh.inconclusive)
+    expect(w.text()).not.toContain('429')
     w.unmount()
   })
 

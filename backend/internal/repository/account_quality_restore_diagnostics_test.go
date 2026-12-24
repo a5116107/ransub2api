@@ -148,6 +148,7 @@ func TestQualityRestoreDiagnosticsIgnoreUnrelatedAccountVersion(t *testing.T) {
 			}
 			mock.ExpectExec("DELETE FROM account_quality_states").WithArgs(plan.ID).WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("INSERT INTO scheduler_outbox").WithArgs(plan.AccountID, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery("SELECT clock_timestamp").WithArgs(until).WillReturnRows(sqlmock.NewRows([]string{"live"}).AddRow(true))
 			mock.ExpectCommit()
 			got, err := NewScheduledTestPlanRepository(db).ApplyQualityOutcome(context.Background(), plan, until, "passed")
 			require.NoError(t, err)
@@ -400,6 +401,7 @@ func TestQualityRestoreDiagnosticsBPSOnlyListsChangedManagedKeys(t *testing.T) {
 	until := plan.UpdatedAt.Add(time.Minute)
 	expectQualityDiagnosticAccount(mock, plan, until, `{"action":"enable_bps","pass_streak":1,"bps_applied":{"openai_excel_bps":true}}`, "active")
 	mock.ExpectQuery("SELECT platform, type, parent_account_id").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"platform", "type", "parent", "credentials", "extra"}).AddRow("openai", "oauth", nil, `{}`, `{"openai_excel_bps":false,"unrelated":"synthetic-private-value"}`))
+	mock.ExpectQuery("SELECT clock_timestamp").WithArgs(until).WillReturnRows(sqlmock.NewRows([]string{"live"}).AddRow(true))
 	mock.ExpectCommit() // Existing BPS path may keep its pass streak, never touches the account.
 	action, err := NewScheduledTestPlanRepository(db).ApplyQualityOutcome(context.Background(), plan, until, "passed")
 	require.NoError(t, err)

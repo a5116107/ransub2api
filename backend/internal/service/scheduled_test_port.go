@@ -175,6 +175,7 @@ type ScheduledTestResultRepository interface {
 	Create(ctx context.Context, result *ScheduledTestResult) (*ScheduledTestResult, error)
 	GetResult(ctx context.Context, planID, resultID int64) (*ScheduledTestResult, error)
 	ListByPlanID(ctx context.Context, planID int64, limit int, includeContent ...bool) ([]*ScheduledTestResult, error)
+	// Zero uses the current plan limit. Positive values also cap explicit trims.
 	PruneOldResults(ctx context.Context, planID int64, keepCount int) error
 }
 

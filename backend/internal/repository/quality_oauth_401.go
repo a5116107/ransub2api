@@ -124,6 +124,10 @@ func completeQualityOAuth401RoundTx(ctx context.Context, tx *sql.Tx, plan *servi
 	if !claimedUntil.Equal(until) || !claimedVersion.Equal(version) || last.Valid && !last.Time.Before(until) {
 		return false, nil
 	}
+	liveLease, err = qualityLeaseLiveTx(ctx, tx, until)
+	if err != nil || !liveLease {
+		return false, err
+	}
 	// The persisted evidence belongs to this rule's captured credential hash.
 	// Generic account error text can never grant revocation trust to skipped rounds.
 	trustedRevocation := ownRevoked401 || evidence.HasDirectRevoked401

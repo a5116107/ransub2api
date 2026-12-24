@@ -1,6 +1,6 @@
 <template>
   <div class="min-w-0 space-y-2 py-2" data-testid="quality-round-evidence">
-    <StatusBadge :status="status" :label="t(`channelOps.${outcome}`)" data-testid="quality-round-outcome" />
+    <StatusBadge :status="assessment.status" :label="assessment.label" data-testid="quality-round-outcome" />
     <p class="text-xs text-gray-500">{{ t('channelOps.evidence.historical') }}</p>
     <p data-testid="quality-round-coverage" class="text-xs tabular-nums">
       {{ t('channelOps.evidence.roundCoverage') }} {{ count(round.round_probes) }} / {{ count(round.round_expected) }}
@@ -36,17 +36,29 @@ const coverage = computed(() => {
   const { round_probes: actual, round_expected: expected } = props.round
   return validCount(actual) && validCount(expected) && expected > 0 && actual <= expected ? actual / expected * 100 : null
 })
-const outcome = computed(() => {
+const assessment = computed(() => {
   const r = props.round
+  const unknown = { status: 'warning', label: t('channelOps.inconclusive') }
   // Only display the persisted verdict; never derive quality or identity from a
   // success ratio. Contradictory/partial counts cannot acquire a green verdict.
   const complete = r.round_complete === true && coverage.value === 100 && validCount(r.probes) &&
     r.probes > 0 && r.probes === r.expected && validCount(r.passed_probes) && r.passed_probes <= r.probes && r.round_probes >= r.probes
-  if (!complete || !r.measured_model?.trim()) return 'inconclusive'
-  if (r.outcome === 'passed' && r.passed_probes === r.probes) return 'passed'
-  return r.outcome === 'degraded' ? 'degraded' : 'inconclusive'
+  if (!complete || typeof r.measured_model !== 'string' || !r.measured_model.trim()) return unknown
+
+  // Rate limits are policy evidence, not a wrong answer. A backfilled round
+  // carries 3 even when the original attempt was the first in the streak.
+  const n = r.quality_429_streak
+  if (n !== undefined && n !== 0) {
+    if (r.passed_probes !== 0 || !Array.isArray(r.actions) ||
+      r.actions.some(action => !action || ['stale_run', 'comparison_pending', 'account_deleted'].includes(action))) return unknown
+    if ((n === 1 || n === 2) && r.outcome === 'inconclusive') return { status: 'warning', label: t('qualityOps.rateLimitPending', { n }) }
+    if (n === 3 && r.outcome === 'degraded') return { status: 'error', label: t('qualityOps.rateLimitDegraded') }
+    return unknown
+  }
+  if (r.outcome === 'passed' && r.passed_probes === r.probes) return { status: 'success', label: t('channelOps.passed') }
+  if (r.outcome === 'degraded' && r.passed_probes < r.probes) return { status: 'error', label: t('channelOps.degraded') }
+  return unknown
 })
-const status = computed(() => ({ passed: 'success', degraded: 'error', inconclusive: 'warning' })[outcome.value])
 const observedTime = computed(() => Date.parse(props.round.observed_at))
 const observedAt = computed(() => Number.isFinite(observedTime.value) ? new Date(observedTime.value).toLocaleString(locale?.value) : null)
 const ageSeconds = computed(() => {

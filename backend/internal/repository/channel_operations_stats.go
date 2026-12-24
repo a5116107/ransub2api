@@ -53,6 +53,14 @@ const operationsQualityClassification = qualityRoundClassification + `, classifi
  SELECT * FROM quality_classified WHERE ($7='' OR measured_model=$7)
 )`
 
+// Account and model views aggregate different rounds but must agree on which
+// failed probes count. A confirmed rate limit is not a judge's wrong answer.
+const degradedQualitySampleSQL = `r.status='failed' AND (
+ r.pelican_config @> '{"quality_429_streak":3,"quality_http_status":429}' OR
+ (r.quality_judgment->>'verdict'='incorrect' AND r.error_message IN ('answer_mismatch','state_degraded')
+  AND (COALESCE(r.pelican_config->>'question_kind','')<>'random_reasoning'
+   OR r.pelican_config->'quality_batch'->>'decision'='peer_passed')))`
+
 const qualityRoundClassification = `), model_sets AS (
  SELECT scoped.*,
  CASE WHEN jsonb_typeof(pelican_config->'parallel_count')='number' AND (pelican_config->>'parallel_count') ~ '^[1-8]$'
@@ -68,8 +76,7 @@ const qualityRoundClassification = `), model_sets AS (
  max(CASE pelican_config->>'quality_429_streak' WHEN '3' THEN 3 WHEN '2' THEN 2 WHEN '1' THEN 1 ELSE 0 END) AS quality_429_streak,
  count(*) FILTER(WHERE status='success' AND quality_judgment->>'verdict'='correct') AS passed_probes,
  count(*) FILTER(WHERE status='skipped') AS skipped_probes,
- bool_or(COALESCE(status='failed' AND (pelican_config @> '{"quality_429_streak":3,"quality_http_status":429}' OR quality_judgment->>'verdict'='incorrect' AND error_message IN ('answer_mismatch','state_degraded')
- AND (COALESCE(pelican_config->>'question_kind','')<>'random_reasoning' OR pelican_config->'quality_batch'->>'decision'='peer_passed'))
+ bool_or(COALESCE(` + degradedQualitySampleSQL + `
  AND quality_action NOT IN ('','stale_run','comparison_pending') AND quality_round_id<>'',false)) AS degraded,
  bool_and(COALESCE(status='success' AND quality_judgment->>'verdict'='correct'
  AND (COALESCE(pelican_config->>'question_kind','')<>'random_reasoning' OR pelican_config->'quality_batch'->>'decision'='passed')
@@ -85,7 +92,7 @@ const qualityRoundClassification = `), model_sets AS (
  ) AND jsonb_array_length(expected_models)=(SELECT count(DISTINCT value) FROM jsonb_array_elements(expected_models) m(value))) AS valid_models,
  min(expected_models::text) AS model_set_min,max(expected_models::text) AS model_set_max,
  max(jsonb_array_length(expected_models)) AS expected_model_count
- FROM model_sets GROUP BY account_id,plan_id,COALESCE(NULLIF(quality_round_id,''),'legacy-'||id::text),measured_model
+ FROM model_sets r GROUP BY account_id,plan_id,COALESCE(NULLIF(quality_round_id,''),'legacy-'||id::text),measured_model
 ), round_integrity AS (
  SELECT account_id,plan_id,round_key,sum(probes) AS round_probes,
  CASE WHEN bool_and(valid_count AND valid_models) AND min(expected)=max(expected)
@@ -137,7 +144,7 @@ func (r *channelRepository) ReadChannelOperations(ctx context.Context, f service
 		out.Quality = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "质量模型是探测模型，不能推断公开或已记录模型别名", QueriedAt: time.Now().UTC()}
 	} else {
 		qualityArgs := []any{f.From, f.Until, f.ChannelID, f.UpstreamID, f.AccountID, f.GroupID, f.Model, f.QualityBefore, f.PageSize}
-		out.Quality = r.operationsSection(ctx, channelOperationsQualityBase+` SELECT jsonb_build_object('source','scheduled_test_results: frozen config / judgment / plan+round+model','scope','current operational members or canonical group accounts; group filter uses current account groups; not historical request attribution','summary',(SELECT jsonb_build_object('rounds',count(*),'passed',count(*) FILTER(WHERE outcome='passed'),'degraded',count(*) FILTER(WHERE outcome='degraded'),'inconclusive',count(*) FILTER(WHERE outcome='inconclusive'),'latest_sample_at',max(observed_at)) FROM classified),'rows',COALESCE((SELECT jsonb_agg(to_jsonb(x)) FROM (SELECT id,account_id,plan_id,measured_model,observed_at,probes,passed_probes,expected,outcome,actions,round_complete,round_probes,round_expected FROM classified WHERE ($8::bigint=0 OR id<$8) ORDER BY id DESC LIMIT $9)x),'[]'::jsonb),'has_more',(SELECT count(*)>$9 FROM classified WHERE ($8::bigint=0 OR id<$8)))`, qualityArgs...)
+		out.Quality = r.operationsSection(ctx, channelOperationsQualityBase+` SELECT jsonb_build_object('source','scheduled_test_results: frozen config / judgment / plan+round+model','scope','current operational members or canonical group accounts; group filter uses current account groups; not historical request attribution','summary',(SELECT jsonb_build_object('rounds',count(*),'passed',count(*) FILTER(WHERE outcome='passed'),'degraded',count(*) FILTER(WHERE outcome='degraded'),'inconclusive',count(*) FILTER(WHERE outcome='inconclusive'),'latest_sample_at',max(observed_at)) FROM classified),'rows',COALESCE((SELECT jsonb_agg(to_jsonb(x)) FROM (SELECT id,account_id,plan_id,measured_model,observed_at,probes,passed_probes,expected,outcome,actions,round_complete,round_probes,round_expected,quality_429_streak FROM classified WHERE ($8::bigint=0 OR id<$8) ORDER BY id DESC LIMIT $9)x),'[]'::jsonb),'has_more',(SELECT count(*)>$9 FROM classified WHERE ($8::bigint=0 OR id<$8)))`, qualityArgs...)
 	}
 	errorArgs := []any{f.From, f.Until, f.ChannelID, f.UpstreamID, f.AccountID, f.GroupID, f.Model, f.ModelScope}
 	out.Errors = r.operationsSection(ctx, channelOperationsErrorQuery, errorArgs...)

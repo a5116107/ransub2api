@@ -23,11 +23,24 @@ func (r *scheduledTestPlanRepository) ListQualityPlans(ctx context.Context) ([]*
 	defer func() { _ = rows.Close() }()
 	return scanPlans(rows, true)
 }
+
+// Manual requests advance updated_at for claim fencing and OAuth 401 cleanup,
+// but do not edit the rule used for the performance window. Only carry the
+// original cutoff across an exact manual version; edits invalidate the marker.
+// Compare numeric epochs so different database session time zones agree.
+const qualityRuleEpochSQL = `CASE WHEN
+ p.pelican_config#>'{_quality_latest_round,metrics,version}'=to_jsonb(extract(epoch FROM p.updated_at))
+ AND p.pelican_config#>'{_quality_latest_round,metrics,since}' BETWEEN to_jsonb(extract(epoch FROM p.created_at)) AND to_jsonb(extract(epoch FROM p.updated_at))
+ THEN (p.pelican_config#>>'{_quality_latest_round,metrics,since}')::numeric
+ ELSE extract(epoch FROM p.updated_at) END`
+
 func (r *scheduledTestPlanRepository) TriggerQuality(ctx context.Context, id int64) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=NOW(), updated_at=NOW(),
- pelican_config=pelican_config || jsonb_build_object('_manual_quality_run',true,'_manual_quality_run_id',gen_random_uuid()::text)
+	result, err := r.db.ExecContext(ctx, `UPDATE scheduled_test_plans p SET next_run_at=NOW(), updated_at=NOW(),
+ pelican_config=pelican_config || jsonb_build_object('_manual_quality_run',true,'_manual_quality_run_id',gen_random_uuid()::text,
+ '_quality_latest_round',COALESCE(pelican_config->'_quality_latest_round','{}'::jsonb) ||
+ jsonb_build_object('metrics',jsonb_build_object('version',extract(epoch FROM NOW()),'since',`+qualityRuleEpochSQL+`)))
  WHERE id=$1 AND enabled AND pelican_config->'quality' IS NOT NULL AND (running_until IS NULL OR running_until<NOW())
- AND NOT EXISTS (SELECT 1 FROM account_quality_states rest WHERE rest.plan_id=scheduled_test_plans.id
+ AND NOT EXISTS (SELECT 1 FROM account_quality_states rest WHERE rest.plan_id=p.id
  AND COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0
  AND (rest.state->>'retest_after')::timestamptz>NOW())`, id)
 	if err != nil {
@@ -114,15 +127,39 @@ func qualityActionRollsBack(action string) bool {
 	return false
 }
 
+// The plan lock fences replacement, but waiting for the account or group
+// locks can outlive the lease. Check the deadline on the database clock,
+// even for a successful action that deletes its own plan.
+func qualityLeaseLiveTx(ctx context.Context, tx *sql.Tx, until time.Time) (bool, error) {
+	var live bool
+	err := tx.QueryRowContext(ctx, `SELECT clock_timestamp() < $1::timestamptz`, until).Scan(&live)
+	return live, err
+}
+
 // Caller commits only complete actions; rejected partial transitions roll back.
 func applyQualityOutcomeTx(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTestPlan, until time.Time, outcome string, commit *bool) (string, error) {
 	action, err := applyQualityOutcomeWithoutRestTx(ctx, tx, plan, until, outcome, commit)
-	if err != nil || !*commit || qualityActionRollsBack(action) || plan.PelicanConfig == nil || plan.PelicanConfig.Quality == nil {
+	if err != nil || !*commit {
 		return action, err
 	}
+	if !qualityActionRollsBack(action) {
+		if err = applyQualityRetestRestTx(ctx, tx, plan, outcome); err != nil {
+			*commit = false
+			return action, err
+		}
+	}
+	live, err := qualityLeaseLiveTx(ctx, tx, until)
+	if err != nil || !live {
+		*commit = false
+		return "stale_run", err
+	}
+	return action, nil
+}
+
+func applyQualityRetestRestTx(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTestPlan, outcome string) error {
 	q := plan.PelicanConfig.Quality
 	if plan.PelicanConfig.QuestionKind == service.QualityRandomQuestionKind && !plan.QualityBatchEvaluated {
-		return action, nil
+		return nil
 	}
 	failed := outcome == "failed"
 	if q.UsesModelResults() && len(plan.QualityModelOutcomes) > 0 {
@@ -132,29 +169,26 @@ func applyQualityOutcomeTx(ctx context.Context, tx *sql.Tx, plan *service.Schedu
 		}
 	}
 	if !failed || !q.UsesRetestRest() || q.RetestRestMinutes <= 0 {
-		return action, nil
+		return nil
 	}
 	// The plan lock acquired by the action also fences claims on other nodes.
 	// Only an actual owned quarantine starts the rest period. Unknown verdicts,
 	// transport failures and protection applied before a 5xx probe do not.
-	_, err = tx.ExecContext(ctx, `WITH resting AS (
+	_, err := tx.ExecContext(ctx, `WITH resting AS (
  UPDATE account_quality_states SET state=jsonb_set(state,'{retest_after}',
  to_jsonb(clock_timestamp()+make_interval(mins => $2::int)))
  WHERE plan_id=$1 AND state->>'action' IN ('remove_groups','disable_scheduling','remove_models','isolate_models')
  RETURNING (state->>'retest_after')::timestamptz AS deadline
  ) UPDATE scheduled_test_plans SET next_run_at=GREATEST(next_run_at,resting.deadline)
  FROM resting WHERE id=$1`, plan.ID, q.RetestRestMinutes)
-	if err != nil {
-		*commit = false
-	}
-	return action, err
+	return err
 }
 
 func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTestPlan, until time.Time, outcome string, commit *bool) (string, error) {
 	plan.QualityRestoreDiagnostic = nil
 	var valid bool
 	var err error
-	err = tx.QueryRowContext(ctx, `SELECT enabled AND updated_at=$2 AND running_until=$3 AND running_until>NOW()
+	err = tx.QueryRowContext(ctx, `SELECT enabled AND updated_at=$2 AND running_until IS NOT NULL AND running_until=$3 AND running_until>clock_timestamp()
  FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID, plan.UpdatedAt, until).Scan(&valid)
 	if err == sql.ErrNoRows || (err == nil && !valid) {
 		return "stale_run", nil

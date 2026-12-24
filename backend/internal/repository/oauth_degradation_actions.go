@@ -138,32 +138,37 @@ func (r *accountRepository) evaluateOAuthDegradation(ctx context.Context, id int
 	if !found {
 		return nil
 	}
-	// The independent 429 worker confirms its own evidence before applying this policy.
-	reason := ""
-	if reason == "" && review != nil && c.DegradationAction.NeedsCandyRetest(m) &&
-		!review.StartedAt.Before(m.WindowStart) && now.Before(review.LeaseUntil) {
-		if review.Incorrect == 0 && review.RateLimited == 0 {
-			review.Revision = c.Revision
-			return nil
-		}
-		if review.Confirmed() && review.Revision != "" && review.Revision == c.Revision {
-			reason = service.OAuthDegradationCandyRetested
-		}
-	}
-	if reason == "" {
+	// Business HTTP pressure has its own worker. Only fresh candy evidence
+	// from the still-owned quality round can authorize this path.
+	if review == nil || !c.DegradationAction.NeedsCandyRetest(m) || review.StartedAt.Before(m.WindowStart) || !now.Before(review.LeaseUntil) {
 		return nil
 	}
-	state := service.OAuthDegradationState{TriggerReason: reason, QualitySamples: m.QualitySamples, WindowStart: m.WindowStart, WindowEnd: m.WindowEnd, AppliedAt: now}
+	if review.Incorrect == 0 && review.RateLimited == 0 {
+		live, err := qualityLeaseLiveTx(ctx, tx, review.LeaseUntil)
+		if err != nil || !live {
+			return err
+		}
+		review.Revision = c.Revision
+		return nil
+	}
+	if !review.Confirmed() || review.Revision == "" || review.Revision != c.Revision {
+		return nil
+	}
+	state := service.OAuthDegradationState{TriggerReason: service.OAuthDegradationCandyRetested, CandyReview: review,
+		QualitySamples: m.QualitySamples, WindowStart: m.WindowStart, WindowEnd: m.WindowEnd, AppliedAt: now}
 	if c.DegradationAction.ThresholdPercent != nil {
 		state.ThresholdPercent = *c.DegradationAction.ThresholdPercent
 	}
 	if m.DegradationPercent != nil {
 		state.DegradationPercent = *m.DegradationPercent
 	}
-	if reason == service.OAuthDegradationCandyRetested {
-		state.CandyReview = review
-	}
 	if err = applyOAuthDegradation(ctx, tx, c, &a, state); err != nil {
+		return err
+	}
+	// The account or group locks can outlive the plan lease. Roll the
+	// account mutation and its event back together in that case.
+	live, err := qualityLeaseLiveTx(ctx, tx, review.LeaseUntil)
+	if err != nil || !live {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

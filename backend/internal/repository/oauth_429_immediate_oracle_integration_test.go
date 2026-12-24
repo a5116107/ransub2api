@@ -89,8 +89,12 @@ func TestOAuth429ImmediateWithoutQualityOpsBehaviorOracle(t *testing.T) {
 	tests := service.NewAccountTestService(repo, nil, nil, nil, nil, upstream, runtime, nil)
 	factory := reflect.ValueOf(service.ProvideScheduledTestRunnerService)
 	args := []reflect.Value{reflect.Zero(factory.Type().In(0)), reflect.Zero(factory.Type().In(1)), reflect.ValueOf(tests), reflect.Zero(factory.Type().In(3)), reflect.ValueOf(runtime), reflect.ValueOf(&service.QualityJudgeService{}), reflect.Zero(factory.Type().In(6)), reflect.Zero(factory.Type().In(7)), reflect.ValueOf(&service.ChannelMonitorV2Service{})}
-	if factory.Type().NumIn() == 10 {
+	if factory.Type().NumIn() >= 10 {
 		args = append(args, reflect.ValueOf(service.NewConcurrencyService(NewConcurrencyCache(testRedis(t), 15, 60))))
+	}
+	if factory.Type().NumIn() == 11 {
+		// Channel membership maintenance is optional on a gateway-only node.
+		args = append(args, reflect.Zero(factory.Type().In(10)))
 	}
 	runner := testassert.Type[*service.ScheduledTestRunnerService](t, factory.Call(args)[0].Interface())
 	defer runner.Stop()

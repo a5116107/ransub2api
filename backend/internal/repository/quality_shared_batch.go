@@ -79,8 +79,8 @@ func (r *scheduledTestPlanRepository) CollectQualityBatch(ctx context.Context, r
 	}
 	defer func() { _ = tx.Rollback() }()
 	// Same plan -> run lock order as finalization and the existing quality paths.
-	var id int64
-	if err = tx.QueryRowContext(ctx, `SELECT id FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, run.Plan.ID).Scan(&id); err != nil {
+	keep, err := lockScheduledResultLimit(ctx, tx, run.Plan.ID)
+	if err != nil {
 		return err
 	}
 	var status string
@@ -116,6 +116,9 @@ func (r *scheduledTestPlanRepository) CollectQualityBatch(ctx context.Context, r
 			copy.ErrorMessage = ""
 		}
 		stored.Results = append(stored.Results, &copy)
+	}
+	if err = pruneScheduledResultsTx(ctx, tx, run.Plan.ID, keep); err != nil {
+		return err
 	}
 	var beforeClose bool
 	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()<=closes_at FROM quality_probe_batches WHERE id=$1`, batchID).Scan(&beforeClose); err != nil {
@@ -230,8 +233,8 @@ func (r *scheduledTestPlanRepository) finalizeQualityBatchRun(ctx context.Contex
  (SELECT 1 FROM quality_probe_batch_runs r WHERE r.batch_id=b.id AND r.status='pending') FROM quality_probe_batches b WHERE b.id=$1`, batchID).Scan(&ready); err != nil || !ready {
 		return err
 	}
-	var id int64
-	if err = tx.QueryRowContext(ctx, `SELECT id FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, planID).Scan(&id); err == sql.ErrNoRows {
+	keep, err := lockScheduledResultLimit(ctx, tx, planID)
+	if err == sql.ErrNoRows {
 		return nil
 	} else if err != nil {
 		return err
@@ -259,37 +262,11 @@ func (r *scheduledTestPlanRepository) finalizeQualityBatchRun(ctx context.Contex
 	// rules carry a persistent episode that can safely outlive collection.
 	run.Apply = run.Apply && (run.Trigger != "upstream_5xx" || run.Plan.PelicanConfig.Quality.Action == service.QualityActionRemoveModel)
 	outcome := service.EvaluateQualityBatch(run, peers)
-	if _, err = tx.ExecContext(ctx, "SAVEPOINT quality_batch_classification"); err != nil {
-		return err
-	}
-	if run.Apply {
-		outcome, _, err = markQuality429Tx(ctx, tx, run.Plan, run.Until, run.Results, outcome)
-		if err != nil {
-			return err
-		}
-	}
-	if _, err = tx.ExecContext(ctx, `SAVEPOINT quality_batch_action`); err != nil {
-		return err
-	}
 	action := "inconclusive"
-	commitAction := false
 	if run.Apply {
-		action, err = applyQualityOutcomeTx(ctx, tx, run.Plan, run.Until, outcome, &commitAction)
+		action, _, err = applyClassifiedQualityRoundTx(ctx, tx, run.Plan, run.Until, run.Results, outcome)
 		if err != nil {
 			return err
-		}
-	}
-	if !commitAction {
-		if _, err = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT quality_batch_action`); err != nil {
-			return err
-		}
-	}
-	if action == "stale_run" || action == "account_deleted" {
-		if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT quality_batch_classification"); err != nil {
-			return err
-		}
-		for _, result := range run.Results {
-			result.PelicanConfig.Quality429Streak = 0
 		}
 	}
 	deleted, err := completeQualityOAuth401RoundTx(ctx, tx, run.Plan, run.Until, run.OAuth401)
@@ -306,9 +283,7 @@ func (r *scheduledTestPlanRepository) finalizeQualityBatchRun(ctx context.Contex
 	for _, result := range run.Results {
 		cfg := result.PelicanConfig
 		cfg.QualityModelOutcomes = run.Plan.QualityModelOutcomes
-		if !qualityActionRollsBack(action) {
-			cfg.QualityModelActions = run.Plan.QualityModelActions
-		}
+		cfg.QualityModelActions = run.Plan.QualityModelActions
 		if action == "restore_conflict" {
 			cfg.QualityRestoreDiagnostic = run.Plan.QualityRestoreDiagnostic
 		}
@@ -340,9 +315,7 @@ func (r *scheduledTestPlanRepository) finalizeQualityBatchRun(ctx context.Contex
 	if _, err = tx.ExecContext(ctx, `UPDATE quality_probe_batch_runs SET status='finalized' WHERE batch_id=$1 AND plan_id=$2`, batchID, planID); err != nil {
 		return err
 	}
-	keep := max(1, run.Plan.MaxResults)
-	if _, err = tx.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE plan_id=$1 AND id NOT IN
- (SELECT id FROM scheduled_test_results WHERE plan_id=$1 ORDER BY id DESC LIMIT $2)`, planID, keep); err != nil {
+	if err = pruneScheduledResultsTx(ctx, tx, planID, keep); err != nil {
 		return err
 	}
 	return tx.Commit()

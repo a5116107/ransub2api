@@ -123,6 +123,7 @@ func TestOAuth429ExpiryAdmissionAndLeaseSelection(t *testing.T) {
 	require.Zero(t, count)
 	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET expires_at=clock_timestamp()+interval '1 hour' WHERE id=$1`, a.ID)
 	require.NoError(t, err)
+	waitOAuth429AccountEpoch(t, a.ID)
 	for i := 20; i < 40; i++ {
 		_, e := repo.ObserveOAuth429(ctx, oauth429ObservationFixture(a.ID, "gpt-6-astra", c.Revision, i, 429))
 		require.NoError(t, e)

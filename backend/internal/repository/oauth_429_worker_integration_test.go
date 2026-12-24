@@ -64,6 +64,7 @@ func oauth429Fixture(t *testing.T, history []string) (*accountRepository, *servi
 	a := degradationAccountFixture(t, 50, map[string]any{"gpt-6-sol": "gpt-6-sol", "gpt-6.1-terra": "gpt-6.1-terra", "gpt-6-astra": "gpt-6-astra", "gpt-6-luna": "gpt-6-luna"}, history, time.Minute)
 	_, err = integrationDB.ExecContext(t.Context(), `UPDATE accounts SET credentials=credentials||'{"access_token":"fixture-only"}'::jsonb WHERE id=$1`, a.ID)
 	require.NoError(t, err)
+	waitOAuth429AccountEpoch(t, a.ID)
 	return repo, a, c
 }
 func oauth429Observe(t *testing.T, repo *accountRepository, id int64, model string, index int) bool {

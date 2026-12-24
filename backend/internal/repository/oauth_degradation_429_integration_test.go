@@ -111,3 +111,44 @@ func TestOAuthDegradation429PostgresWithoutProbeVerdicts(t *testing.T) {
 		require.Zero(t, n, "expired pressure must never become authorization")
 	}
 }
+
+func TestOAuthDegradationCandyReviewExpiresWaitingForAccount(t *testing.T) {
+	for _, stage := range []string{"authorize", "apply"} {
+		t.Run(stage, func(t *testing.T) {
+			repo, policy := degradationPolicyFixture(t)
+			a := degradationAccountFixture(t, 20, nil, []string{"incorrect"}, time.Minute)
+			ctx := t.Context()
+			review := prepareConfirmedProbeFixture(t, a.ID)
+			if stage == "authorize" {
+				review.Incorrect, review.Revision = 0, ""
+			} else {
+				review.Revision = policy.Revision
+			}
+			tx, err := integrationDB.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback() }()
+			var pid int
+			require.NoError(t, tx.QueryRowContext(ctx, `SELECT pg_backend_pid() FROM accounts WHERE id=$1 FOR UPDATE`, a.ID).Scan(&pid))
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `UPDATE scheduled_test_plans SET running_until=clock_timestamp()+interval '1 second' WHERE id=$1 RETURNING running_until`, review.PlanID).Scan(&review.LeaseUntil))
+			_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_results SET quality_round_id=$2,quality_action='observed' WHERE plan_id=$1`, review.PlanID, review.LeaseUntil.Format(time.RFC3339Nano))
+			require.NoError(t, err)
+			var revision string
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				revision, err = repo.ReviewOAuthDegradationCandy(ctx, a.ID, review)
+				done <- err
+			}()
+			waitForBlockedQualityLeaseExpiry(t, pid, review.LeaseUntil)
+			require.NoError(t, tx.Rollback())
+			require.NoError(t, <-done)
+			if stage == "authorize" {
+				require.Empty(t, revision, "expired review must not authorize extra calls")
+			}
+			after, err := repo.GetByID(ctx, a.ID)
+			require.NoError(t, err)
+			require.False(t, after.HasOAuthDegradationAction())
+			require.Equal(t, 20, after.Concurrency)
+		})
+	}
+}

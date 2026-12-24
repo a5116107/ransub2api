@@ -23,6 +23,7 @@ func TestQualityObservationNeverReadsOrMutatesAccounts(t *testing.T) {
 			mock.ExpectQuery("SELECT enabled AND updated_at").WithArgs(plan.ID, plan.UpdatedAt, until).WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
 			mock.ExpectQuery("SELECT state FROM account_quality_states").WithArgs(plan.ID).WillReturnRows(sqlmock.NewRows([]string{"state"}))
 			mock.ExpectExec("DELETE FROM account_quality_states WHERE plan_id").WithArgs(plan.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery("SELECT clock_timestamp").WithArgs(until).WillReturnRows(sqlmock.NewRows([]string{"live"}).AddRow(true))
 			mock.ExpectCommit()
 			got, err := NewScheduledTestPlanRepository(db).ApplyQualityOutcome(context.Background(), plan, until, outcome)
 			require.NoError(t, err)

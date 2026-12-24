@@ -275,6 +275,20 @@ func TestQualityOAuth401UnavailableUsesOnlyCurrentCredentialTrust(t *testing.T) 
 	}
 }
 
+func TestQualityOAuth401ManualTriggerResetsRevocation(t *testing.T) {
+	f := oauth401Fixture(t, 2)
+	direct := oauth401Evidence()
+	direct.HasDirectRevoked401 = true
+	require.False(t, oauth401Complete(t, f, direct))
+	require.Equal(t, 1, oauth401Failures(t, f))
+	require.NoError(t, f.plans.FinishPelican(t.Context(), f.plan.ID, f.until, time.Now()))
+	require.NoError(t, f.plans.TriggerQuality(t.Context(), f.plan.ID))
+	oauth401ClaimDue(t, f)
+	require.Zero(t, oauth401Failures(t, f))
+	require.False(t, oauth401Complete(t, f, &service.QualityOAuth401Round{All401OrUnavailable: true}))
+	require.Zero(t, oauth401Failures(t, f), "a manual trigger must invalidate previous revocation evidence")
+}
+
 func TestQualityOAuth401SavedRuleVersionRestartsStreak(t *testing.T) {
 	for _, scenario := range []string{"pause-resume", "disable-reenable-cleanup"} {
 		t.Run(scenario, func(t *testing.T) {

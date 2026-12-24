@@ -15,6 +15,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Gateway samples use the host clock, but the account epoch is database time.
+// Wait for both clocks to agree the new account is live, without backdating
+// observations or weakening the production rejection of pre-change requests.
+func waitOAuth429AccountEpoch(t *testing.T, id int64) {
+	t.Helper()
+	var since time.Time
+	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT valid_since FROM oauth_429_account_epochs WHERE account_id=$1`, id).Scan(&since))
+	if time.Now().Before(since) {
+		require.Eventually(t, func() bool { return !time.Now().Before(since) }, 2*time.Second, time.Millisecond)
+	}
+}
+
 func oauth429ObservationFixture(id int64, model, revision string, index, status int) service.OAuth429Observation {
 	digest := sha256.Sum256([]byte(fmt.Sprintf("retained-business-%d", index)))
 	return service.OAuth429Observation{AccountID: id, Model: model, Revision: revision, OAuth429Sample: service.OAuth429Sample{Request: hex.EncodeToString(digest[:]), Status: status, At: time.Now().UTC()}}
@@ -77,6 +89,7 @@ func TestOAuth429DedupSurvivesStatisticalWindowEviction(t *testing.T) {
 		require.Equal(t, i == 19, q)
 	}
 	other := degradationAccountFixture(t, 50, nil, nil, time.Minute)
+	waitOAuth429AccountEpoch(t, other.ID)
 	for i := 0; i < 20; i++ {
 		q, e := repo.ObserveOAuth429(t.Context(), oauth429ObservationFixture(other.ID, "gpt-6-astra", c.Revision, i, 429))
 		require.NoError(t, e)
@@ -119,6 +132,7 @@ func TestOAuth429QueuedObservationCannotCrossAccountTransition(t *testing.T) {
 			var task service.OAuth429Task
 			require.NoError(t, json.Unmarshal(raw, &task))
 			require.Empty(t, task.Samples, "observing samples must also be invalidated by the account transition")
+			waitOAuth429AccountEpoch(t, a.ID)
 			for i := 20; i < 40; i++ {
 				q, e := restarted.ObserveOAuth429(t.Context(), oauth429ObservationFixture(a.ID, "gpt-6-astra", c.Revision, i, 429))
 				require.NoError(t, e)

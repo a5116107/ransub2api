@@ -8108,3 +8108,13 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - `go test -json -mod=readonly ./internal/repository ./internal/service -count=1`（Redis PATH 临时指向 `H:/Root/tools/redis/5.0.14.1`）会话 70014：repository `pass 88.448s`；service `fail 298.309s`，仅 `TestWSSemanticFirstTokenNetwork/ctx_pool` 失败。根因是既有清理断言要求错误链必为 `context.Canceled`，而客户端先关闭可让 EOF 先返回；这个用例测量的请求结果已通过。仅将收尾验收改为等待转发器退出、不绑定传输错误；`go test -v -mod=readonly ./internal/service -run '^TestWSSemanticFirstTokenNetwork$' -count=5` 通过（`ok ... 1.575s`）。修复后进程 PATH 使用 `H:/Root/tools/redis/5.0.14.1`，`go test -json -mod=readonly ./internal/service -count=1` 输出 `PACKAGE pass github.com/Wei-Shaw/sub2api/internal/service 299.131s`、退出 0。原 28 项维持 20 完成/8 进行中，R3 单列；U08/U11 本地完成，U12/U14/U18 外部验收仍开。未推送、未部署。
 
 - 本轮剩余清理：`%TEMP%\sub2api-model-performance-flow-{320,1440}.png`、`%TEMP%\sub2api-ops-{charts,atlas}-dab52.jpg`、`%TEMP%\sub2api-ops-{atlas,atlascheck}-dab52.py`。删除调用被宿主拦截，文件保留，未触碰其他浏览器或工作区文件；清理负责人为本地宿主，条件为可对这六个精确路径执行删除。
+
+## 2026-12-24 — U11/U12 单模型限流、历史保留和过期处置（本地）
+
+- 现象：领取时更新的轮次标记被算入规则版本，同一模型的连续 429 可能反复回到第一轮；手动重查也会把账号表现统计起点推后。现以规则起点及实际执行配置区分轮次，排除运行标记和每次生成的随机正文。固定题、答案、判题、并行数或真实规则变更中断旧计数；手动重查保留原窗口，OAuth 401 的手动重置语义不变。
+- 渠道、上游、利润三个入口按检测模型返回相同历史。连续 1/3、2/3 不计降智；第三轮只回填同模型仍保留的前两轮，限流与答错、身份分开显示。账号性能按完整轮统计，测试的两轮通过加三轮限流为 3/5。查看不发起检测。质量答题、额外糖果复核、业务压力独立复测各有触发条件，见两份运维手册和离线图册。
+- Sol/Astra 复核后补齐换题、上下调历史上限、待比较、锁等待和冲突回滚。即时与共享批次复用分类和动作事务边界；等待账号锁期间过期，回滚处置、回填及内存模型结论，保留原有效模型的结果。401 清理在取锁后再核时限；糖果复核在授权和处置提交前核验，两个过期场景先失败后通过。
+- 历史上限以持锁时的计划为准，显式更紧上限仍有效；按有效性、执行时间及记录 ID 裁剪。待比较样本可能过期，暂与已完成历史分别限量（比较期间两类合计至多两份上限，裁剪后），完成后合并裁剪。既不让临时样本挤掉有效证据，也不复制私密正文到脱敏对照快照。普通结果先持久化，裁剪失败不重放检测。
+- 测试修复：独立业务复测测试工厂适配当前第 11 个可选依赖，保留旧版比对。业务样本曾因主机比数据库早约 1.27ms 只留 19/20，改为等待账号生效；手动重查 `manual_vs_save` 也曾在领取时失败（含父用例 896 过、2 失败）。以 PostgreSQL 时钟统一该夹具的领取、采样、读窗，不放宽生产谓词或原断言。`go test -race -tags=integration ./internal/repository -run '^TestQuality429ExecutionAndRetention$' -count=5` 为 35/35。
+- 核验：`go test -mod=readonly -p 1 -race -tags=integration ./internal/repository` 定向扩展矩阵（质量/401/429/随机批次/调度/性能/采购/三入口 HTTP 等）输出 `integration: pass=898 fail=0 skip=0`、`ok ... 148.298s`，含父子用例。repository、service、handler/admin 定向 `unit` 分别 2.102s/16.837s/1.488s，unit 和 integration `go vet` 通过。Vue 7 文件 594 项、类型及 ESLint 通过；Edge 本地挂载中英 × 320/390/1440，键盘切换模型、限流和不完整轮次无溢出及浏览器报错。离线图册三屏、四个文档 125 处本地链接/锚点通过。
+- 回退：无迁移及新配置，回退本次代码即可；已裁剪记录不补造，已生效的账号操作不自动撤销，沿原恢复流程核对。仅交付自有任务分支，非上线、真实供应商认证或付费抽测。另案 PR #19 为上游同步，719 个改动文件、有冲突、0 检查/0 审查，需维护者解决分歧、验证并独立审查，不并入本次修复。

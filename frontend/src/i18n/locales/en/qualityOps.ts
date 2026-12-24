@@ -25,8 +25,8 @@ export default {
     "independence": "Reference independence: not established. Different accounts, groups or URLs do not prove independent supply. A grading response does not certify model identity.",
     "boundary": "Historical run observations, not current capacity or a complete dependency graph. Adapter calls are not physical requests or billing counts. Testing, isolation, recovery and scheduling remain unchanged."
   },
-  "rateLimitPending": "HTTP 429 · {n}/3 consecutive rounds",
-  "rateLimitDegraded": "HTTP 429 · counted as degraded under the three-round policy",
+  "rateLimitPending": "Rate limited · {n}/3 consecutive rounds (429)",
+  "rateLimitDegraded": "Rate limited 3+ rounds · counted as degraded (429)",
   "ciallo": {
     "ruleHint": "Run ciallo on the configured models, effort and schedule. The built-in judge matches a complete reply starting with a recognized greeting and emoticon. Outcomes feed the configured action. Select observation only to collect results without applying an action.",
     "title": "Ciallo test",

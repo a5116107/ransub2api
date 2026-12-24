@@ -388,19 +388,48 @@ func (r *scheduledTestResultRepository) ListByPlanID(ctx context.Context, planID
 	return results, rows.Err()
 }
 
-func (r *scheduledTestResultRepository) PruneOldResults(ctx context.Context, planID int64, keepCount int) error {
-	_, err := r.db.ExecContext(ctx, `
-		DELETE FROM scheduled_test_results
-		WHERE id IN (
-			SELECT id FROM (
-				SELECT id, ROW_NUMBER() OVER (PARTITION BY plan_id ORDER BY created_at DESC, id DESC) AS rn
-				FROM scheduled_test_results
-				WHERE plan_id = $1
-			) ranked
-			WHERE rn > $2
-		)
-	`, planID, keepCount)
+func lockScheduledResultLimit(ctx context.Context, tx *sql.Tx, planID int64) (int, error) {
+	var keep int
+	err := tx.QueryRowContext(ctx, `SELECT max_results FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, planID).Scan(&keep)
+	return keep, err
+}
+
+// Callers hold the plan lock. A redelivery can have a new insertion ID, but
+// must never evict a valid result or make an old execution look recent.
+func pruneScheduledResultsTx(ctx context.Context, tx *sql.Tx, planID int64, keep int) error {
+	// Pending comparisons are bounded separately until finalization. They can
+	// still expire; do not evict confirmed evidence or copy private responses
+	// into the redacted comparison ledger. Finalization merges the two sets.
+	_, err := tx.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE id IN (
+ SELECT id FROM (SELECT id, row_number() OVER (
+  PARTITION BY (quality_action='comparison_pending' AND pelican_config ? 'quality_batch') IS TRUE
+  ORDER BY quality_action IN ('stale_run','account_deleted'), started_at DESC, id DESC) AS rn
+ FROM scheduled_test_results WHERE plan_id=$1) ranked WHERE rn>$2)`, planID, max(1, keep))
 	return err
+}
+
+func (r *scheduledTestResultRepository) PruneOldResults(ctx context.Context, planID int64, keepCount int) error {
+	// Keep the caller's durable insert independent of retention failures. Take
+	// a fresh snapshot after any lock wait and respect explicit tighter caps.
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	keep, err := lockScheduledResultLimit(ctx, tx, planID)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if keepCount > 0 {
+		keep = min(keep, keepCount)
+	}
+	if err = pruneScheduledResultsTx(ctx, tx, planID, keep); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // --- scan helpers ---
@@ -483,7 +512,10 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
  COALESCE(pelican_config->>'_manual_quality_run_id','') AS manual_quality_run_id
  FROM scheduled_test_plans WHERE id=$1 FOR UPDATE
  ) UPDATE scheduled_test_plans
- SET running_until = $3, next_run_at = $4, pelican_config = (pelican_config - '_manual_quality_run' - '_manual_quality_run_id') || CASE WHEN NOT $9 AND jsonb_typeof(pelican_config->'quality')='object' THEN jsonb_build_object('_quality_latest_round',jsonb_build_object('version',1,'lease_until',$3::timestamptz,'rule_version',updated_at)) ELSE '{}'::jsonb END,
+ SET running_until = $3, next_run_at = $4, pelican_config = (pelican_config - '_manual_quality_run' - '_manual_quality_run_id') ||
+ CASE WHEN NOT $9 AND jsonb_typeof(pelican_config->'quality')='object' THEN jsonb_build_object('_quality_latest_round',
+ jsonb_build_object('version',1,'lease_until',$3::timestamptz,'rule_version',updated_at,
+ 'metrics',pelican_config#>'{_quality_latest_round,metrics}')) ELSE '{}'::jsonb END,
  quality_round_seq = quality_round_seq + 1
  FROM candidate
  WHERE id = $1 AND enabled = true

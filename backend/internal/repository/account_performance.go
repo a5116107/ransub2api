@@ -89,9 +89,7 @@ WITH source AS (
  FROM successful GROUP BY account_id
 ), rounds AS (
  SELECT p.account_id,p.id,r.quality_round_id,
- bool_or(r.quality_judgment->>'verdict'='incorrect' AND r.status='failed' AND r.error_message IN ('answer_mismatch','state_degraded')
-    AND (COALESCE(r.pelican_config->>'question_kind','')<>'random_reasoning'
-      OR r.pelican_config->'quality_batch'->>'decision'='peer_passed')) AS failed,
+ bool_or(` + degradedQualitySampleSQL + `) AS failed,
  bool_and(COALESCE(r.quality_judgment->>'verdict'='correct' AND r.status='success'
     AND (COALESCE(r.pelican_config->>'question_kind','')<>'random_reasoning'
       OR r.pelican_config->'quality_batch'->>'decision'='passed'),false)) AS passed
@@ -102,7 +100,7 @@ WITH source AS (
  AND r.created_at >= $2
  AND r.quality_round_id<>''
  GROUP BY p.account_id,p.id,r.quality_round_id
- HAVING MIN(r.started_at)>=$2 AND MAX(r.finished_at)<=$3 AND MIN(r.started_at)>=MAX(p.updated_at)
+ HAVING MIN(r.started_at)>=$2 AND MAX(r.finished_at)<=$3 AND extract(epoch FROM MIN(r.started_at))>=MAX(` + qualityRuleEpochSQL + `)
  AND bool_and(r.finished_at IS NOT NULL AND r.finished_at>=r.started_at)
  AND bool_and(r.quality_action NOT IN ('','stale_run','comparison_pending'))
  AND bool_and(COALESCE(r.pelican_config->>'parallel_count','1') ~ '^[1-8]$')

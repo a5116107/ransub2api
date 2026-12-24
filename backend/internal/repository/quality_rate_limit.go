@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -29,9 +30,22 @@ func markQuality429Tx(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTe
 	var raw []byte
 	var seq int64
 	var revision string
-	err := tx.QueryRowContext(ctx, `SELECT quality_round_seq, quality_429_state, md5(jsonb_build_array(model_id,pelican_config)::text)
- FROM scheduled_test_plans WHERE id=$1 AND account_id=$2 AND enabled AND updated_at=$3
- AND running_until=$4 AND running_until>clock_timestamp() FOR UPDATE`, plan.ID, plan.AccountID, plan.UpdatedAt, until).Scan(&seq, &raw, &revision)
+	// A 5xx probe may replace a custom candy question with the built-in
+	// candy question even when the type and sample count stay the same.
+	cfg := plan.PelicanConfig
+	prompt, answer := cfg.Prompt, cfg.Quality.ExpectedAnswer
+	if cfg.QuestionKind == service.QualityRandomQuestionKind || cfg.PromptMode == service.PelicanPromptModeRandom {
+		prompt, answer = "", ""
+	}
+	execution, err := json.Marshal([]any{cfg.QuestionKind, cfg.PromptMode, cfg.ParallelCount, prompt, answer, cfg.Quality.Judge})
+	if err != nil {
+		return "", false, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT quality_round_seq, quality_429_state,
+ md5(jsonb_build_array(model_id,pelican_config-'_quality_latest_round',`+qualityRuleEpochSQL+`,$5::jsonb)::text)
+ FROM scheduled_test_plans p WHERE id=$1 AND account_id=$2 AND enabled AND updated_at=$3
+ AND running_until=$4 AND running_until>clock_timestamp() FOR UPDATE`, plan.ID, plan.AccountID, plan.UpdatedAt, until,
+		string(execution)).Scan(&seq, &raw, &revision)
 	if err == sql.ErrNoRows {
 		return outcome, false, nil
 	}
@@ -103,57 +117,84 @@ func markQuality429Tx(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTe
 	return outcome, false, err
 }
 
+// The immediate and shared-batch paths have the same transaction boundary:
+// preserve classification on a live conflict, but roll it back with the action
+// on expiry. SQL savepoints alone do not undo the model decisions in memory.
+func applyClassifiedQualityRoundTx(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTestPlan, until time.Time, results []*service.ScheduledTestResult, outcome string) (string, bool, error) {
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT quality_classification"); err != nil {
+		return "", false, err
+	}
+	original := maps.Clone(plan.QualityModelOutcomes)
+	outcome, duplicate, err := markQuality429Tx(ctx, tx, plan, until, results, outcome)
+	if err != nil || duplicate {
+		return "stale_run", duplicate, err
+	}
+	if _, err = tx.ExecContext(ctx, "SAVEPOINT quality_action"); err != nil {
+		return "", false, err
+	}
+	var commit bool
+	action, err := applyQualityOutcomeTx(ctx, tx, plan, until, outcome, &commit)
+	if err != nil {
+		return "", false, err
+	}
+	if !commit || qualityActionRollsBack(action) {
+		if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT quality_action"); err != nil {
+			return "", false, err
+		}
+		plan.QualityModelActions = nil
+		// A rejected transition can still have waited for the account lock.
+		if !commit && (action == "restore_conflict" || action == "action_conflict") {
+			live, err := qualityLeaseLiveTx(ctx, tx, until)
+			if err != nil {
+				return "", false, err
+			}
+			if !live {
+				action = "stale_run"
+			}
+		}
+	}
+	if action == "stale_run" || action == "account_deleted" {
+		if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT quality_classification"); err != nil {
+			return "", false, err
+		}
+		plan.QualityModelOutcomes = original
+		plan.QualityRestoreDiagnostic = nil
+		for _, sample := range results {
+			sample.PelicanConfig.Quality429Streak = 0
+		}
+	}
+	return action, false, nil
+}
+
 func (r *scheduledTestPlanRepository) SaveQuality429Round(ctx context.Context, plan *service.ScheduledTestPlan, until time.Time, results []*service.ScheduledTestResult, outcome string) (string, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err = tx.ExecContext(ctx, "SAVEPOINT quality_429_round"); err != nil {
-		return "", err
-	}
-	outcome, duplicate, err := markQuality429Tx(ctx, tx, plan, until, results, outcome)
+	action, duplicate, err := applyClassifiedQualityRoundTx(ctx, tx, plan, until, results, outcome)
 	if duplicate || err != nil {
-		return "stale_run", err
+		return action, err
 	}
-	if _, err = tx.ExecContext(ctx, "SAVEPOINT quality_429_action"); err != nil {
-		return "", err
+	// A rollback to the round savepoint releases the initial plan lock.
+	keep, err := lockScheduledResultLimit(ctx, tx, plan.ID)
+	if err == sql.ErrNoRows {
+		return action, nil
 	}
-	var commit bool
-	action, err := applyQualityOutcomeTx(ctx, tx, plan, until, outcome, &commit)
 	if err != nil {
 		return "", err
 	}
-	if !commit || qualityActionRollsBack(action) {
-		if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT quality_429_action"); err != nil {
-			return "", err
-		}
-	}
 	if action == "stale_run" || action == "account_deleted" {
-		if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT quality_429_round"); err != nil {
-			return "", err
-		}
-		// Serialize a late delivery with both current and other stale writers.
 		var alreadySaved bool
-		if err = tx.QueryRowContext(ctx, `SELECT id FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID).Scan(new(int64)); err == sql.ErrNoRows {
-			return action, nil
-		} else if err != nil {
-			return "", err
-		}
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scheduled_test_results WHERE plan_id=$1 AND quality_round_id=$2)`, plan.ID, until.Format(time.RFC3339Nano)).Scan(&alreadySaved); err != nil || alreadySaved {
 			return action, err
-		}
-		for _, result := range results {
-			result.PelicanConfig.Quality429Streak = 0
 		}
 	}
 	for _, result := range results {
 		result.PlanID, result.QualityRoundID, result.QualityAction = plan.ID, until.Format(time.RFC3339Nano), action
 		cfg := result.PelicanConfig
 		cfg.QualityModelOutcomes = plan.QualityModelOutcomes
-		if commit && !qualityActionRollsBack(action) {
-			cfg.QualityModelActions = plan.QualityModelActions
-		}
+		cfg.QualityModelActions = plan.QualityModelActions
 		if action == "restore_conflict" {
 			cfg.QualityRestoreDiagnostic = plan.QualityRestoreDiagnostic
 		}
@@ -161,8 +202,7 @@ func (r *scheduledTestPlanRepository) SaveQuality429Round(ctx context.Context, p
 			return "", err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE plan_id=$1 AND id NOT IN
- (SELECT id FROM scheduled_test_results WHERE plan_id=$1 ORDER BY id DESC LIMIT $2)`, plan.ID, max(1, plan.MaxResults)); err != nil {
+	if err = pruneScheduledResultsTx(ctx, tx, plan.ID, keep); err != nil {
 		return "", err
 	}
 	return action, tx.Commit()

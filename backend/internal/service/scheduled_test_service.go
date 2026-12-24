@@ -109,6 +109,11 @@ func (s *ScheduledTestService) saveResult(ctx context.Context, planID int64, max
 	if _, err := s.resultRepo.Create(ctx, result); err != nil {
 		return false, err
 	}
+	// The executing quality rule may predate a model or retention edit. Ask
+	// storage to use the locked live limit rather than this worker's snapshot.
+	if result.QualityRoundID != "" || result.QualityAction != "" {
+		maxResults = 0
+	}
 	return true, s.resultRepo.PruneOldResults(ctx, planID, maxResults)
 }
 

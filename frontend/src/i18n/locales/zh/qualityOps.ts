@@ -25,8 +25,8 @@ export default {
     "independence": "参考来源独立性：未证实。不同账号、分组或地址不等于独立来源；判题响应也不认证模型身份。",
     "boundary": "仅本轮运行记录，非当前容量或完整依赖图。调用数是本地适配器调用，非物理请求数或账单；不改变检测、隔离、恢复和调度。"
   },
-  "rateLimitPending": "HTTP 429 · 连续 {n}/3 轮",
-  "rateLimitDegraded": "HTTP 429 · 连续三轮，策略计入降智",
+  "rateLimitPending": "连续限流 {n}/3 轮（429）",
+  "rateLimitDegraded": "连续限流 ≥3 轮，按规则计入降智（429）",
   "ciallo": {
     "ruleHint": "按规则的模型、推理强度和时间计划发送 ciallo。完整回复以指定问候和颜文字开头即匹配，由内置规则判定。结果参与本规则配置的处置；首次配置可选择仅观察。",
     "title": "Ciallo 检测",
