@@ -40,6 +40,9 @@ func TestGatewayRoleExposesAuthenticatedModelRoutesWithoutAdminOrPayments(t *tes
 		{"GET", "/v1/models", 401},
 		{"POST", "/v1/responses", 401},
 		{"GET", "/api/v1/admin/settings", 404},
+		{"GET", "/api/v1/admin/oauth-apps", 404},
+		{"POST", "/api/v1/app-oauth/token", 404},
+		{"GET", "/api/v1/user/app-grants", 404},
 		{"POST", "/api/v1/auth/login", 404},
 		{"POST", "/api/v1/payment/orders", 404},
 	} {

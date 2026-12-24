@@ -207,7 +207,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				require.NoError(t, err)
 				_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(COALESCE(extra,'{}'),'{upstream_billing_probe}',$2) WHERE id=$1`, accountID, string(raw))
 				require.NoError(t, err)
-				sources := repository.NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
+				sources := repository.RequireFixtureType[service.ProcurementSourceMappingRepository](t, repository.NewChannelRepository(db))
 				sourceMapping, err = sources.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "speed-cache-source", SiteName: "Speed cache source", Platform: account.Platform, ExternalGroupID: "2", LocalGroupID: sourceGroup, AccountID: accountID, Confirm: true})
 				require.NoError(t, err)
 			}
@@ -470,7 +470,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				requestScope.Model = input.Model
 				command := &service.ProcurementPreviewCommand{SourceMapping: &service.ProcurementSourceObservationSelection{ID: sourceMapping.ID, Revision: sourceMapping.Revision, GroupRevision: sourceMapping.SourceGroupRevision, SiteRevision: sourceMapping.SiteRevision},
 					Requests: []service.ProfitPreviewRequestScope{{AccountID: accountID, PublicModel: input.Model, Scope: requestScope}}}
-				preview := repository.NewChannelRepository(db).(service.ProcurementCatalogRepository)
+				preview := repository.RequireFixtureType[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db))
 				before := sends.Load()
 				view, err := preview.PreviewProcurementClassification(ctx, command)
 				require.NoError(t, err)

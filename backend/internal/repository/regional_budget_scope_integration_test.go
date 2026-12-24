@@ -56,7 +56,7 @@ func TestRegionalBudgetScopeReservesEveryDimension(t *testing.T) {
 			second := first
 			second.LeaseID = fmt.Sprintf("scope-second-%d", user)
 			second.RegionID = "eu"
-			second.IssuedAt = regionalLedgerClock(t).Add(-time.Second)
+			second.IssuedAt = testDatabaseNow(t).Add(-time.Second)
 			second.ExpiresAt = second.IssuedAt.Add(time.Hour)
 			require.ErrorIs(t, primary.Issue(ctx, second), ledger.ErrExhausted)
 			var balance string

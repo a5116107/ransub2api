@@ -321,6 +321,19 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_NilGroupID_NoOp(t *testing.T) {
 	require.Nil(t, repo.updated)
 }
 
+func TestAdminService_AdminUpdateAPIKeyGroupID_TeamKeyKeepsFundingGroup(t *testing.T) {
+	repo := &apiKeyRepoStubForGroupUpdate{key: &APIKey{ID: 1, TeamID: int64Ptr(2), GroupID: int64Ptr(5)}}
+	svc := &adminServiceImpl{apiKeyRepo: repo}
+	for _, target := range []int64{0, 6} {
+		_, err := svc.AdminUpdateAPIKeyGroupID(t.Context(), 1, &target)
+		require.ErrorIs(t, err, ErrTeamInvalidInput)
+	}
+	got, err := svc.AdminUpdateAPIKeyGroupID(t.Context(), 1, int64Ptr(5))
+	require.NoError(t, err)
+	require.Equal(t, int64(5), *got.APIKey.GroupID)
+	require.Nil(t, repo.updated)
+}
+
 func TestAdminService_AdminUpdateAPIKeyGroupID_Unbind(t *testing.T) {
 	existing := &APIKey{ID: 1, Key: "sk-test", GroupID: int64Ptr(5), Group: &Group{ID: 5, Name: "Old"}}
 	repo := &apiKeyRepoStubForGroupUpdate{key: existing}
@@ -564,4 +577,14 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_Unbind_NoAllowedGroupUpdate(t *te
 	// 解绑时不修改 allowed_groups
 	require.False(t, userRepo.addGroupCalled)
 	require.False(t, got.AutoGrantedGroupAccess)
+}
+
+func TestAdminService_AdminUpdateAPIKeyGroupID_AppBinding(t *testing.T) {
+	repo := &apiKeyRepoStubForGroupUpdate{key: &APIKey{ID: 1, Key: "app:managed", GroupID: int64Ptr(5)}}
+	svc := &adminServiceImpl{apiKeyRepo: repo}
+	for _, target := range []int64{0, 5, 6} {
+		_, err := svc.AdminUpdateAPIKeyGroupID(t.Context(), 1, &target)
+		require.ErrorIs(t, err, ErrInsufficientPerms)
+	}
+	require.Nil(t, repo.updated)
 }

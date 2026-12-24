@@ -58,3 +58,48 @@ func TestUserRepo_ListWithFilters_UserIDs(t *testing.T) {
 	require.EqualValues(t, 3, page.Total, "不传 UserIDs 时不按用户过滤")
 	require.Len(t, users, 3)
 }
+
+func TestAnnouncementRepo_PersistsHeaderVisibility(t *testing.T) {
+	ctx := context.Background()
+	repo := NewAnnouncementRepository(testEntTx(t).Client())
+	a := &service.Announcement{
+		Title: "维护通知", Content: "今晚维护", Status: service.AnnouncementStatusActive,
+		NotifyMode: service.AnnouncementNotifyModeSilent, ShowInHeader: true,
+	}
+	require.NoError(t, repo.Create(ctx, a))
+	got, err := repo.GetByID(ctx, a.ID)
+	require.NoError(t, err)
+	require.True(t, got.ShowInHeader)
+
+	got.ShowInHeader = false
+	require.NoError(t, repo.Update(ctx, got))
+	got, err = repo.GetByID(ctx, a.ID)
+	require.NoError(t, err)
+	require.False(t, got.ShowInHeader)
+}
+
+func TestAnnouncementRepo_RejectsStaleEditWithoutRestoringHeader(t *testing.T) {
+	ctx := context.Background()
+	repo := NewAnnouncementRepository(testEntTx(t).Client())
+	original := &service.Announcement{
+		Title: "Original", Content: "Details", Status: service.AnnouncementStatusActive,
+		NotifyMode: service.AnnouncementNotifyModeSilent, ShowInHeader: true,
+	}
+	require.NoError(t, repo.Create(ctx, original))
+	stale, err := repo.GetByID(ctx, original.ID)
+	require.NoError(t, err)
+	original.ShowInHeader = false
+	require.NoError(t, repo.Update(ctx, original))
+	stale.Title = "Outdated edit"
+	require.ErrorIs(t, repo.Update(ctx, stale), service.ErrAnnouncementUpdateConflict)
+
+	current, err := repo.GetByID(ctx, original.ID)
+	require.NoError(t, err)
+	require.False(t, current.ShowInHeader)
+	require.Equal(t, "Original", current.Title)
+	require.True(t, original.UpdatedAt.Equal(current.UpdatedAt))
+	current.Title = "Fresh edit"
+	require.NoError(t, repo.Update(ctx, current))
+	require.NoError(t, repo.Delete(ctx, current.ID))
+	require.ErrorIs(t, repo.Update(ctx, current), service.ErrAnnouncementNotFound)
+}

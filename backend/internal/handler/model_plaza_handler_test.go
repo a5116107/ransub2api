@@ -267,26 +267,103 @@ func TestFilterPlazaVisibleGroups_SubscribedExclusiveGroup(t *testing.T) {
 	}
 }
 
-type plazaVarySettingRepo struct{ service.SettingRepository }
+type plazaSettingRepo struct{ service.SettingRepository }
 
-func (plazaVarySettingRepo) GetMultiple(context.Context, []string) (map[string]string, error) {
+func (plazaSettingRepo) GetMultiple(context.Context, []string) (map[string]string, error) {
 	return map[string]string{service.SettingKeyModelPlazaEnabled: "true", "model_plaza_usd_to_cny_rate": "7.2"}, nil
 }
 
-type plazaVaryChannelRepo struct{ service.ChannelRepository }
+type plazaChannelRepo struct {
+	service.ChannelRepository
+	channels []service.Channel
+}
 
-func (plazaVaryChannelRepo) ListAll(context.Context) ([]service.Channel, error) { return nil, nil }
+func (r plazaChannelRepo) ListAll(context.Context) ([]service.Channel, error) { return r.channels, nil }
 
-type plazaVaryGroupRepo struct{ service.GroupRepository }
+type plazaGroupRepo struct {
+	service.GroupRepository
+	groups []service.Group
+}
 
-func (plazaVaryGroupRepo) ListActive(context.Context) ([]service.Group, error) { return nil, nil }
+func (r plazaGroupRepo) ListActive(context.Context) ([]service.Group, error) { return r.groups, nil }
+
+type plazaSubscriptions struct {
+	service.UserSubscriptionRepository
+}
+
+func (plazaSubscriptions) ListActiveByUserID(context.Context, int64) ([]service.UserSubscription, error) {
+	return nil, nil
+}
+
+type plazaRates struct {
+	service.UserGroupRateRepository
+	denied map[int64][]string
+}
+
+func (plazaRates) GetByUserID(context.Context, int64) (map[int64]float64, error) {
+	return map[int64]float64{2: 0.75}, nil
+}
+
+func (r plazaRates) GetDeniedModelsByUserID(context.Context, int64) (map[int64][]string, error) {
+	return r.denied, nil
+}
+
+func TestModelPlazaHandler_OmitsGroupsEmptiedByUserDenials(t *testing.T) {
+	channels := plazaChannelRepo{channels: []service.Channel{{
+		ID: 1, Status: service.StatusActive, GroupIDs: []int64{1, 2},
+		ModelPricing: []service.ChannelModelPricing{{Platform: "openai", Models: []string{"text-a", "text-b"}, BillingMode: service.BillingModeToken}},
+	}}}
+	groups := plazaGroupRepo{groups: []service.Group{
+		{ID: 1, Name: "First", Platform: "openai", RateMultiplier: 1},
+		{ID: 2, Name: "标准", Platform: "openai", RateMultiplier: 2, I18n: service.GroupI18n{"en": {Name: "Standard"}}},
+	}}
+	rates := &plazaRates{denied: map[int64][]string{1: {"text-*"}, 2: {"text-a"}}}
+	keys := service.NewAPIKeyService(nil, &userHandlerRepoStub{user: &service.User{ID: 7}}, nil, plazaSubscriptions{}, rates, nil, nil)
+	h := NewModelPlazaHandler(service.NewModelPlazaService(channels, groups, nil, nil, nil, nil), keys,
+		service.NewSettingService(plazaSettingRepo{}, &config.Config{}))
+	get := func(authed bool) []modelPlazaGroup {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/model-plaza", nil)
+		c.Request.Header.Set("Accept-Language", "en")
+		if authed {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+		}
+		h.Get(c)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var payload struct {
+			Data modelPlazaResponse `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
+		require.NotNil(t, payload.Data.Groups)
+		return payload.Data.Groups
+	}
+	visible := get(true)
+	require.Len(t, visible, 1)
+	require.Equal(t, int64(2), visible[0].ID)
+	require.Equal(t, "Standard", visible[0].Name)
+	require.NotNil(t, visible[0].UserRateMultiplier)
+	require.Equal(t, 0.75, *visible[0].UserRateMultiplier)
+	require.Len(t, visible[0].Models, 1)
+	require.Equal(t, "text-b", visible[0].Models[0].Name)
+
+	rates.denied[2] = []string{"text-a", "text-b"}
+	require.Empty(t, get(true))
+	anonymous := get(false)
+	require.Len(t, anonymous, 2)
+	for _, group := range anonymous {
+		require.Len(t, group.Models, 2)
+		require.Nil(t, group.UserRateMultiplier)
+	}
+}
 
 func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := NewModelPlazaHandler(
-		service.NewModelPlazaService(plazaVaryChannelRepo{}, plazaVaryGroupRepo{}, nil, nil, nil, nil),
+		service.NewModelPlazaService(plazaChannelRepo{}, plazaGroupRepo{}, nil, nil, nil, nil),
 		nil,
-		service.NewSettingService(plazaVarySettingRepo{}, &config.Config{}),
+		service.NewSettingService(plazaSettingRepo{}, &config.Config{}),
 	)
 	r := gin.New()
 	r.Use(middleware.CORS(config.CORSConfig{AllowedOrigins: []string{"https://a.example", "https://b.example"}}))

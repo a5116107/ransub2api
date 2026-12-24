@@ -383,7 +383,7 @@ func TestSupplyOverviewCurrentSalesPostgresHTTP(t *testing.T) {
 		require.Equal(t, 3, one.Products[0].Enabled)
 		require.NoError(t, repo.SetSchedulable(manual, id, false))
 		monitor := repository.NewAccountPerformanceRepository(db, nil, &config.Config{})
-		t.Cleanup(monitor.(interface{ Stop() }).Stop)
+		t.Cleanup(repository.RequireFixtureType[interface{ Stop() }](t, monitor).Stop)
 		require.ErrorIs(t, monitor.Release(ctx, id, 4, 1, user), service.ErrPerformanceConflict)
 		require.NoError(t, monitor.Release(ctx, id, 4, 2, user))
 		one = readImpact(200, id)

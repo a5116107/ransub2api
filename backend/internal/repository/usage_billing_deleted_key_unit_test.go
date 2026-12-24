@@ -20,6 +20,7 @@ func expectDeletedKeySettlementPrefix(mock sqlmock.Sqlmock) {
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectQuery("SELECT request_fingerprint.*FROM usage_billing_dedup_archive").
 		WillReturnRows(sqlmock.NewRows([]string{"request_fingerprint"}))
+	mock.ExpectQuery("SELECT EXISTS.*unnest.*api_keys").WillReturnRows(sqlmock.NewRows([]string{"conflict"}).AddRow(false))
 	mock.ExpectQuery(conditionalBalanceDeductSQL).
 		WithArgs(1.25, int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(98.75))

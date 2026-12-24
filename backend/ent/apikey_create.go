@@ -73,6 +73,20 @@ func (_c *APIKeyCreate) SetUserID(v int64) *APIKeyCreate {
 	return _c
 }
 
+// SetTeamID sets the "team_id" field.
+func (_c *APIKeyCreate) SetTeamID(v int64) *APIKeyCreate {
+	_c.mutation.SetTeamID(v)
+	return _c
+}
+
+// SetNillableTeamID sets the "team_id" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableTeamID(v *int64) *APIKeyCreate {
+	if v != nil {
+		_c.SetTeamID(*v)
+	}
+	return _c
+}
+
 // SetConcurrencyLimit sets the "concurrency_limit" field.
 func (_c *APIKeyCreate) SetConcurrencyLimit(v int) *APIKeyCreate {
 	_c.mutation.SetConcurrencyLimit(v)
@@ -172,6 +186,12 @@ func (_c *APIKeyCreate) SetNillableContextTokenLimit(v *int) *APIKeyCreate {
 	if v != nil {
 		_c.SetContextTokenLimit(*v)
 	}
+	return _c
+}
+
+// SetAllowedAccountIds sets the "allowed_account_ids" field.
+func (_c *APIKeyCreate) SetAllowedAccountIds(v []int64) *APIKeyCreate {
+	_c.mutation.SetAllowedAccountIds(v)
 	return _c
 }
 
@@ -469,6 +489,10 @@ func (_c *APIKeyCreate) defaults() error {
 		v := apikey.DefaultContextTokenLimit
 		_c.mutation.SetContextTokenLimit(v)
 	}
+	if _, ok := _c.mutation.AllowedAccountIds(); !ok {
+		v := apikey.DefaultAllowedAccountIds
+		_c.mutation.SetAllowedAccountIds(v)
+	}
 	if _, ok := _c.mutation.Quota(); !ok {
 		v := apikey.DefaultQuota
 		_c.mutation.SetQuota(v)
@@ -514,6 +538,11 @@ func (_c *APIKeyCreate) check() error {
 	}
 	if _, ok := _c.mutation.UserID(); !ok {
 		return &ValidationError{Name: "user_id", err: errors.New(`ent: missing required field "APIKey.user_id"`)}
+	}
+	if v, ok := _c.mutation.TeamID(); ok {
+		if err := apikey.TeamIDValidator(v); err != nil {
+			return &ValidationError{Name: "team_id", err: fmt.Errorf(`ent: validator failed for field "APIKey.team_id": %w`, err)}
+		}
 	}
 	if _, ok := _c.mutation.ConcurrencyLimit(); !ok {
 		return &ValidationError{Name: "concurrency_limit", err: errors.New(`ent: missing required field "APIKey.concurrency_limit"`)}
@@ -568,6 +597,9 @@ func (_c *APIKeyCreate) check() error {
 		if err := apikey.ContextTokenLimitValidator(v); err != nil {
 			return &ValidationError{Name: "context_token_limit", err: fmt.Errorf(`ent: validator failed for field "APIKey.context_token_limit": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.AllowedAccountIds(); !ok {
+		return &ValidationError{Name: "allowed_account_ids", err: errors.New(`ent: missing required field "APIKey.allowed_account_ids"`)}
 	}
 	if _, ok := _c.mutation.Quota(); !ok {
 		return &ValidationError{Name: "quota", err: errors.New(`ent: missing required field "APIKey.quota"`)}
@@ -635,6 +667,10 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 		_spec.SetField(apikey.FieldDeletedAt, field.TypeTime, value)
 		_node.DeletedAt = &value
 	}
+	if value, ok := _c.mutation.TeamID(); ok {
+		_spec.SetField(apikey.FieldTeamID, field.TypeInt64, value)
+		_node.TeamID = &value
+	}
 	if value, ok := _c.mutation.ConcurrencyLimit(); ok {
 		_spec.SetField(apikey.FieldConcurrencyLimit, field.TypeInt, value)
 		_node.ConcurrencyLimit = value
@@ -666,6 +702,10 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ContextTokenLimit(); ok {
 		_spec.SetField(apikey.FieldContextTokenLimit, field.TypeInt, value)
 		_node.ContextTokenLimit = value
+	}
+	if value, ok := _c.mutation.AllowedAccountIds(); ok {
+		_spec.SetField(apikey.FieldAllowedAccountIds, field.TypeJSON, value)
+		_node.AllowedAccountIds = value
 	}
 	if value, ok := _c.mutation.LastUsedAt(); ok {
 		_spec.SetField(apikey.FieldLastUsedAt, field.TypeTime, value)
@@ -997,6 +1037,18 @@ func (u *APIKeyUpsert) AddContextTokenLimit(v int) *APIKeyUpsert {
 	return u
 }
 
+// SetAllowedAccountIds sets the "allowed_account_ids" field.
+func (u *APIKeyUpsert) SetAllowedAccountIds(v []int64) *APIKeyUpsert {
+	u.Set(apikey.FieldAllowedAccountIds, v)
+	return u
+}
+
+// UpdateAllowedAccountIds sets the "allowed_account_ids" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateAllowedAccountIds() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldAllowedAccountIds)
+	return u
+}
+
 // SetLastUsedAt sets the "last_used_at" field.
 func (u *APIKeyUpsert) SetLastUsedAt(v time.Time) *APIKeyUpsert {
 	u.Set(apikey.FieldLastUsedAt, v)
@@ -1281,6 +1333,9 @@ func (u *APIKeyUpsertOne) UpdateNewValues() *APIKeyUpsertOne {
 		if _, exists := u.create.mutation.CreatedAt(); exists {
 			s.SetIgnore(apikey.FieldCreatedAt)
 		}
+		if _, exists := u.create.mutation.TeamID(); exists {
+			s.SetIgnore(apikey.FieldTeamID)
+		}
 	}))
 	return u
 }
@@ -1505,6 +1560,20 @@ func (u *APIKeyUpsertOne) AddContextTokenLimit(v int) *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) UpdateContextTokenLimit() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateContextTokenLimit()
+	})
+}
+
+// SetAllowedAccountIds sets the "allowed_account_ids" field.
+func (u *APIKeyUpsertOne) SetAllowedAccountIds(v []int64) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetAllowedAccountIds(v)
+	})
+}
+
+// UpdateAllowedAccountIds sets the "allowed_account_ids" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateAllowedAccountIds() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateAllowedAccountIds()
 	})
 }
 
@@ -2002,6 +2071,9 @@ func (u *APIKeyUpsertBulk) UpdateNewValues() *APIKeyUpsertBulk {
 			if _, exists := b.mutation.CreatedAt(); exists {
 				s.SetIgnore(apikey.FieldCreatedAt)
 			}
+			if _, exists := b.mutation.TeamID(); exists {
+				s.SetIgnore(apikey.FieldTeamID)
+			}
 		}
 	}))
 	return u
@@ -2227,6 +2299,20 @@ func (u *APIKeyUpsertBulk) AddContextTokenLimit(v int) *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) UpdateContextTokenLimit() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateContextTokenLimit()
+	})
+}
+
+// SetAllowedAccountIds sets the "allowed_account_ids" field.
+func (u *APIKeyUpsertBulk) SetAllowedAccountIds(v []int64) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetAllowedAccountIds(v)
+	})
+}
+
+// UpdateAllowedAccountIds sets the "allowed_account_ids" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateAllowedAccountIds() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateAllowedAccountIds()
 	})
 }
 

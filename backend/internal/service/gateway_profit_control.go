@@ -49,12 +49,9 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 		}
 	}
 
-	downstream := billingGroup.RateMultiplier
 	userID, _ := ctx.Value(ctxkey.UserID).(int64)
-	if userID > 0 {
-		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
-	}
-	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: downstream}
+	base, downstream := gatewaySaleProfitBasis(ctx, userID, billingGroup, s.ResolveUserGroupRateMultiplier)
+	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: base}
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 	threshold := clampProfitControlThreshold(downstream * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer))
 
@@ -121,6 +118,15 @@ func profitControlVetoLatest(ctx context.Context, selected *Account, snapshot *S
 			// 选号路径可能已做过 DB recheck，selected 比缓存快照更新鲜；只有
 			// 快照不落后时才替换，避免终检把新鲜账号换回较旧的缓存对象。
 			latest = refreshed
+		}
+	}
+	if latest != selected {
+		candidate, _ := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+		if candidate.crossesMappedWSRoute(ctx, selected, latest) {
+			// Let the refreshed policy decide whether this selection must be
+			// rejected. A retry with a fresh quote keeps its original context.
+			candidate.wsMappedRouteChanged = true
+			ctx = context.WithValue(ctx, upstreamBillingCandidateKey{}, candidate)
 		}
 	}
 	vetoed, reason := openAIProfitControlLatestPolicyVetoReason(ctx, latest)

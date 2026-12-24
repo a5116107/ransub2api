@@ -102,6 +102,11 @@ func RefreshModelListingGroups(c *gin.Context) ([]*service.APIKey, error) {
 	return refresh(c.Request.Context())
 }
 
+func validModelListingRefresh(key, latest *service.APIKey) bool {
+	return latest != nil && latest.ID == key.ID && latest.UserID == key.UserID && latest.User != nil &&
+		latest.User.IsActive() && latest.IsActive() && !latest.IsExpired() && !latest.IsQuotaExhausted()
+}
+
 func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subscriptions *service.SubscriptionService, cfg *config.Config, key *service.APIKey, google bool) (*service.APIKey, error) {
 	var err error
 	key, err = applySecurityPenalty(c, keys, key)
@@ -128,6 +133,17 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 			setPinnedAPIKeyGroup(c, requestedGroupID)
 		}
 		return key, nil
+	}
+	if v, ok := PrepaidVideoRead(c.Request.Context(), key, prepaidLookupID(c)); ok && v.Task.GroupID != nil {
+		if requestedGroupID != 0 && requestedGroupID != *v.Task.GroupID {
+			return rejectAPIKeyRequestGroup(c, google, service.ErrGroupNotAllowed)
+		}
+		pinned, pinErr := keys.PinAPIKeyGroup(c.Request.Context(), key, *v.Task.GroupID)
+		if pinErr != nil {
+			return rejectAPIKeyRequestGroup(c, google, pinErr)
+		}
+		setPinnedAPIKeyGroup(c, *v.Task.GroupID)
+		return pinned, nil
 	}
 	if requestedGroupID != 0 {
 		if !slices.Contains(key.ConfiguredGroupIDs(), requestedGroupID) {
@@ -259,8 +275,7 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 				if err != nil {
 					return nil, err
 				}
-				if latest == nil || latest.ID != key.ID || latest.UserID != key.UserID || latest.User == nil ||
-					!latest.User.IsActive() || !latest.IsActive() || latest.IsExpired() || latest.IsQuotaExhausted() {
+				if !validModelListingRefresh(key, latest) {
 					return nil, infraerrors.Forbidden("MODEL_LISTING_UNAVAILABLE", "Model listing authorization changed")
 				}
 				return keys.ModelListingGroups(ctx, latest, requestedGroupID, accepts)

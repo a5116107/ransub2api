@@ -62,6 +62,10 @@ func RegionalAPIKeyAuth(svc regionalAPIKeyAuthenticator, cfg *config.Config) gin
 			}
 			return
 		}
+		if auth.TeamID != nil {
+			AbortWithError(c, http.StatusServiceUnavailable, "TEAM_FUNDING_UNAVAILABLE", "Team funding is available on the primary gateway")
+			return
+		}
 		if len(auth.ConfiguredGroupIDs()) > 1 {
 			AbortWithError(c, http.StatusServiceUnavailable, "MULTI_GROUP_ROUTING_UNAVAILABLE", "Multi-group routing is unavailable on this regional gateway")
 			return

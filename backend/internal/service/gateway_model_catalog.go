@@ -61,7 +61,7 @@ func (s *GatewayService) readGatewayModelCatalog(ctx context.Context, groupID *i
 	}
 	ctx = context.WithValue(ctx, ctxkey.Group, group)
 	ctx = WithResolvedTargetPlatform(ctx, target)
-	return gatewayModelCatalog{ctx: ctx, family: family, group: group, accounts: candidates}, nil
+	return gatewayModelCatalog{ctx: ctx, family: family, group: group, accounts: filterAPIKeyGroupAccounts(ctx, candidates)}, nil
 }
 
 func (catalog gatewayModelCatalog) directModels(target string) []string {
@@ -102,10 +102,37 @@ func (catalog gatewayModelCatalog) directModels(target string) []string {
 	return slices.Compact(result)
 }
 
+// ScopedModelListing shares strict multi-group discovery with restricted keys.
+// An explicit empty list prevents fallback to platform defaults or unverified aliases.
+// A nil result retains legacy discovery for unrestricted requests.
+func (s *GatewayService) ScopedModelListing(ctx context.Context, group *Group, platform, endpoint string) []string {
+	if group == nil || !apiKeyAccountScopeRestricted(ctx) {
+		return nil
+	}
+	models, err := s.groupModelCatalog(ctx, group.ID, platform, endpoint)
+	if err != nil || len(models) == 0 {
+		return []string{}
+	}
+	if platform == PlatformAnthropic && endpoint == "" {
+		models = s.ExpandAnthropicLongContextModels(ctx, group, models)
+	}
+	if group.ModelAllowlistEnabled() {
+		models = group.ModelAllowlist.FilterForListing(models)
+	}
+	if len(models) == 0 {
+		return []string{}
+	}
+	return models
+}
+
 // GetGroupModelCatalog is the fail-closed source for multi-group discovery.
 // Unlike the legacy listing API, an error or missing accounts never means
 // "advertise defaults". One repository snapshot supplies every concrete platform.
 func (s *GatewayService) GetGroupModelCatalog(ctx context.Context, groupID int64, platform string) ([]string, error) {
+	return s.groupModelCatalog(ctx, groupID, platform, "")
+}
+
+func (s *GatewayService) groupModelCatalog(ctx context.Context, groupID int64, platform, requestedEndpoint string) ([]string, error) {
 	if s == nil || s.accountRepo == nil || groupID <= 0 {
 		return nil, fmt.Errorf("model discovery is unavailable")
 	}
@@ -113,6 +140,7 @@ func (s *GatewayService) GetGroupModelCatalog(ctx context.Context, groupID int64
 	if err != nil {
 		return nil, err
 	}
+	accounts = filterAPIKeyGroupAccounts(ctx, accounts)
 	platforms := []string{platform}
 	if platform == PlatformComposite {
 		platforms = domain.CompositePrecedencePlatformIDs()
@@ -127,6 +155,9 @@ func (s *GatewayService) GetGroupModelCatalog(ctx context.Context, groupID int64
 	}
 	gatewayCatalogs := make(map[string]gatewayModelCatalog)
 	for _, concrete := range platforms {
+		if concrete == PlatformTypeSafe && platform == PlatformComposite && requestedEndpoint != "" {
+			continue
+		}
 		catalog, err := s.readGatewayModelCatalog(ctx, &groupID, concrete)
 		if err != nil {
 			return nil, err
@@ -190,13 +221,17 @@ func (s *GatewayService) GetGroupModelCatalog(ctx context.Context, groupID int64
 				candidates[public] = struct{}{}
 			}
 		}
+		// Ordinary discovery covers every endpoint. Codex can use only Responses routes.
+		endpoints := []string{CompositeRouteEndpointAny, CompositeRouteEndpointMessages,
+			CompositeRouteEndpointCountTokens, CompositeRouteEndpointResponses, CompositeRouteEndpointChatCompletions,
+			CompositeRouteEndpointEmbeddings, CompositeRouteEndpointImages, CompositeRouteEndpointGemini}
+		if requestedEndpoint != "" {
+			endpoints = []string{requestedEndpoint}
+		}
 		available := make(map[string]struct{}, len(candidates))
 		for model := range candidates {
-			// Ordinary discovery covers every endpoint. A selected explicit route
-			// overrides account mappings, including when its target is unusable.
-			for _, endpoint := range []string{CompositeRouteEndpointAny, CompositeRouteEndpointMessages,
-				CompositeRouteEndpointCountTokens, CompositeRouteEndpointResponses, CompositeRouteEndpointChatCompletions,
-				CompositeRouteEndpointEmbeddings, CompositeRouteEndpointImages, CompositeRouteEndpointGemini} {
+			// A selected explicit route overrides mappings even if the target is unusable.
+			for _, endpoint := range endpoints {
 				route, matched := matchCompositeRoute(activeRoutes, model, endpoint)
 				if !matched {
 					if _, fromAccount := seen[model]; fromAccount {

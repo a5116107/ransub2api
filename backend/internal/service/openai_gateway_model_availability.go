@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 	"time"
-
-	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
 // DiagnoseModelAvailabilityForPlatform reports whether the requested model
@@ -26,47 +24,56 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	requestedModel string,
 	platform string,
 ) ModelAvailabilityDiagnosis {
-	if s == nil {
-		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
-	}
 	requestedModel = strings.TrimSpace(requestedModel)
-	if requestedModel == "" {
-		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
+	if s == nil || s.accountRepo == nil || requestedModel == "" {
+		return incompleteModelAvailabilityDiagnosis()
 	}
-	if s.accountRepo == nil {
-		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	platform = NormalizeOpenAICompatiblePlatform(platform)
+	// A canceled caller may reuse its group storage before the shared lookup exits.
+	groupID = cloneInt64Ptr(groupID)
 	queryGroupID := groupID
+	if primary, restricted := primaryOnlyGroupFromContext(ctx); restricted {
+		if groupID != nil && *groupID != primary {
+			return ModelAvailabilityDiagnosis{Complete: true}
+		}
+		queryGroupID = &primary
+	}
 	includeGrouped := false
-	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+	if simpleModeAccountScope(ctx, s.cfg) {
 		queryGroupID = nil
 		includeGrouped = true
 	}
-	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
-		ctx,
-		queryGroupID,
-		[]string{platform},
-		includeGrouped,
-	)
-	if err != nil {
-		// Conservative fallback so the caller keeps returning 503; we do not
-		// want a transient lookup failure to flip into 404 model_not_found.
-		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
-	}
-
-	diag := ModelAvailabilityDiagnosis{Complete: true}
-	now := time.Now()
-	for i := range accounts {
-		diag.HasAccountsInPool = true
-		if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
-			diag.HasRetiredSubscriptionModel = true
+	key := modelAvailabilityDiagnosisKey(ctx, platform, requestedModel, queryGroupID, groupID, includeGrouped)
+	return s.modelAvailabilityDiagCache.getOrLoad(ctx, key, func() ModelAvailabilityDiagnosis {
+		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
+			ctx,
+			queryGroupID,
+			[]string{platform},
+			includeGrouped,
+		)
+		if err != nil {
+			return incompleteModelAvailabilityDiagnosis()
 		}
-		// Only configured support can justify a downstream model_not_found.
-		// Keep old negative-cache records in the scheduler, not this verdict:
-		// otherwise another relay starts a new 30-minute cache near our expiry.
-		diag.recordAccount(&accounts[i], accounts[i].IsModelSupportedInGroup(groupID, requestedModel), now)
-	}
-	return diag
+
+		diag := ModelAvailabilityDiagnosis{Complete: true}
+		now := time.Now()
+		for i := range accounts {
+			if !accountAllowedByAPIKeyGroup(ctx, &accounts[i]) {
+				continue
+			}
+			ownsModel := accountOwnsCompositeModel(ctx, &accounts[i])
+			if ownsModel && isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
+				diag.HasRetiredSubscriptionModel = true
+			}
+			// Only configured support can justify a downstream model_not_found.
+			// Keep old negative-cache records in the scheduler, not this verdict:
+			// otherwise another relay starts a new 30-minute cache near our expiry.
+			diag.recordAccount(&accounts[i], ownsModel && accounts[i].IsModelSupportedInGroup(groupID, requestedModel), now)
+		}
+		return diag
+	})
 }

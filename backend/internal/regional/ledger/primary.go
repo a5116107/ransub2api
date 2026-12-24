@@ -35,6 +35,26 @@ func primaryLease(ctx context.Context, tx *sql.Tx, id string) (regional.Lease, r
 func sameLease(a, b regional.Lease) bool {
 	return a.GroupID == b.GroupID && a.BillingMode == b.BillingMode && a.APIKeyID == b.APIKeyID && a.AccountID == b.AccountID && a.SchemaVersion == b.SchemaVersion && a.LeaseID == b.LeaseID && a.RegionID == b.RegionID && a.UserID == b.UserID && a.Granted == b.Granted && a.AccountGranted == b.AccountGranted && a.IssuedAt.Equal(b.IssuedAt) && a.ExpiresAt.Equal(b.ExpiresAt) && slices.Equal(a.VideoPriceVersions, b.VideoPriceVersions)
 }
+
+// Both grant issuance and primary reservations spend this wallet. Pending
+// settlement stripes are already committed costs, even before worker debit.
+func reserveBalance(ctx context.Context, tx *sql.Tx, user int64, amount string) error {
+	result, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2::numeric,updated_at=NOW()
+        WHERE id=$1 AND deleted_at IS NULL AND status='active' AND balance >= $2::numeric +
+        COALESCE((SELECT sum(amount_usd) FROM billing_balance_pending WHERE user_id=$1),0)`, user, amount)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrExhausted
+	}
+	return nil
+}
+
 func (p *Primary) Issue(ctx context.Context, l regional.Lease) error {
 	if err := l.Validate(); err != nil {
 		return err
@@ -92,16 +112,8 @@ func (p *Primary) Issue(ctx context.Context, l regional.Lease) error {
 		return ErrConflict
 	}
 	if funded {
-		result, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2::numeric,updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL AND status='active' AND balance >= $2::numeric`, l.UserID, amount)
-		if err != nil {
+		if err := reserveBalance(ctx, tx, l.UserID, amount); err != nil {
 			return err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			return ErrExhausted
 		}
 	}
 	if p.ReserveScope != nil {

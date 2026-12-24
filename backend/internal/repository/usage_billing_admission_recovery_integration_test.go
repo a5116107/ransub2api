@@ -18,13 +18,19 @@ import (
 // use the real repository. Worker shutdown cancels a cycle without a 5s sleep.
 type admissionRecoveryObserver struct {
 	*usageBillingRepository
+	failed   chan error
 	selected chan []service.UsageBillingEventKey
 	acked    chan service.UsageBillingEventKey
 }
 
 func (r *admissionRecoveryObserver) PendingUsageBilling(ctx context.Context, limit int) ([]service.UsageBillingEventKey, error) {
 	keys, err := r.usageBillingRepository.PendingUsageBilling(ctx, limit)
-	if err == nil {
+	if err != nil {
+		select {
+		case r.failed <- err:
+		default:
+		}
+	} else {
 		select {
 		case r.selected <- keys:
 		case <-ctx.Done():
@@ -48,9 +54,10 @@ func (r *admissionRecoveryObserver) AcknowledgeUsageBillingCache(ctx context.Con
 func startAdmissionRecoveryCycle(t *testing.T, repo *usageBillingRepository) (*service.UsageRecordWorkerPool, *admissionRecoveryObserver) {
 	t.Helper()
 	observer := &admissionRecoveryObserver{usageBillingRepository: repo}
+	observer.failed = make(chan error, 1)
 	observer.selected = make(chan []service.UsageBillingEventKey, 1)
 	observer.acked = make(chan service.UsageBillingEventKey, 2)
-	worker := service.ProvideUsageRecordWorkerPool(&config.Config{}, observer, nil, nil)
+	worker := service.ProvideUsageRecordWorkerPool(&config.Config{}, observer, nil, nil, nil)
 	t.Cleanup(worker.Stop)
 	return worker, observer
 }
@@ -96,6 +103,51 @@ func readAdmissionRecoverySnapshot(t *testing.T, repo *usageBillingRepository, c
 		Scan(&s.State, &s.Failure, &s.Payload, &s.Result, &s.Attempts, &s.NextAttempt, &s.StagedAt,
 			&s.Balance, &s.Quota, &s.Logs, &s.Claims))
 	return s
+}
+
+func TestUsageBillingRecoveryResumesAfterJournalOutage(t *testing.T) {
+	ctx := t.Context()
+	repo, cmd, usage, _ := durableBillingFixture(t)
+	team, key := fundingTeam(t, repo, cmd.UserID)
+	cmd.TeamID, cmd.APIKeyID, usage.APIKeyID = &team, key, key
+	cmd.FundingLeaseID, cmd.QuotedActualCost = uuid.NewString(), &cmd.BalanceCost
+	_, err := repo.db.ExecContext(ctx, `INSERT INTO team_request_leases(id,team_id,user_id,api_key_id,reserved_amount)
+		VALUES($1,$2,$3,$4,2)`, cmd.FundingLeaseID, team, cmd.UserID, key)
+	require.NoError(t, err)
+	require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
+
+	// Only the private fixture loses the relation. Restore it after observing
+	// the failed scan, without restarting the provider or restaging the event.
+	_, err = repo.db.ExecContext(ctx, `ALTER TABLE usage_billing_events RENAME TO offline_events`)
+	require.NoError(t, err)
+	worker, observer := startAdmissionRecoveryCycle(t, repo)
+	scanErr := waitAdmissionRecoveryValue(t, observer.failed)
+	t.Logf("first recovery scan: %v", scanErr)
+	_, err = repo.db.ExecContext(ctx, `ALTER TABLE offline_events RENAME TO usage_billing_events`)
+	require.NoError(t, err)
+	event := service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: key}
+	require.Equal(t, event, waitAdmissionRecoveryValue(t, observer.acked))
+	worker.Stop()
+	var pgErr interface{ SQLState() string }
+	require.ErrorAs(t, scanErr, &pgErr)
+	require.Equal(t, "42P01", pgErr.SQLState())
+
+	replay, err := repo.ApplyStagedUsageBilling(ctx, event)
+	require.NoError(t, err)
+	require.True(t, replay.Settled)
+	require.False(t, replay.Result.Applied)
+	s := readAdmissionRecoverySnapshot(t, repo, cmd)
+	require.Equal(t, "complete", s.State)
+	require.Equal(t, "100.00000000", s.Balance)
+	require.Equal(t, 1, s.Claims)
+	require.Equal(t, 1, s.Logs)
+	var balance float64
+	var leases int
+	require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT balance,(SELECT count(*) FROM team_request_leases)
+		FROM teams WHERE id=$1`, team).Scan(&balance, &leases))
+	require.Equal(t, 19.0, balance)
+	require.Zero(t, leases)
+	t.Logf("event=%s team=%.2f personal=%s leases=%d claims=%d logs=%d", s.State, balance, s.Balance, leases, s.Claims, s.Logs)
 }
 
 func TestUsageBillingAdmissionCancellationRotatesRecoveryAndSettlesOnce(t *testing.T) {

@@ -28,6 +28,12 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 }
 
 type APIKey struct {
+	// The lease and calculated sale belong to a request, not a shared credential.
+	FundingLeaseID      string                `json:"-"`
+	AgentPricing        *AgentBillingSnapshot `json:"-"`
+	TeamID              *int64                `json:"team_id,omitempty"`
+	gatewaySaleAdmitted bool
+
 	ID          int64
 	UserID      int64
 	Key         string
@@ -37,6 +43,9 @@ type APIKey struct {
 	Status      string
 	IPWhitelist []string
 	IPBlacklist []string
+
+	// Administrator-only routing constraint. Empty preserves normal scheduling.
+	AllowedAccountIDs []int64 `json:"-"`
 
 	// Model, reasoning effort and long context policies are managed only by administrators.
 	// Mapping is an exact, single-step rewrite; empty policy preserves the request.
@@ -72,6 +81,10 @@ type APIKey struct {
 	Window5hStart *time.Time // Start of current 5h window
 	Window1dStart *time.Time // Start of current 1d window
 	Window7dStart *time.Time // Start of current 7d window
+
+	// Request-local policy state, derived before bindings are projected. Never
+	// persisted or included in shared auth snapshots / public JSON.
+	primaryOnlyGroupID int64
 }
 
 // RequiresContextCheck includes explicit ceilings even when long context is allowed.

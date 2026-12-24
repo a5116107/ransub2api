@@ -111,7 +111,7 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
-		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
+		respBody, upstreamMsg := s.readOpenAIUpstreamError(account, resp)
 		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
 			return nil, foErr
 		}
@@ -526,8 +526,9 @@ func (s *OpenAIGatewayService) relayAnthropicStream(ctx context.Context, resp *h
 			}
 			if known {
 				observer.ObserveAnthropic([]byte(payload))
-				status.observe(&event, payload)
 				parseSSEUsagePassthrough(payload, usage)
+				status.observe(&event, payload, nil)
+				status.compactionOnly = usage.isCompactionOnly()
 				if model := compositeClientModel(ctx, ""); model != "" && event.Type == "message_start" && gjson.Get(payload, "message.model").Exists() {
 					if rewritten, err := sjson.Set(payload, "message.model", model); err == nil {
 						var compact bytes.Buffer
@@ -704,7 +705,13 @@ func claudeUsageToOpenAIUsage(u *ClaudeUsage) OpenAIUsage {
 	if u == nil {
 		return OpenAIUsage{}
 	}
+	if u.compaction != nil {
+		billed := *u
+		billed.setBillingTokenBuckets(u.compactionBillingTotals())
+		u = &billed
+	}
 	return OpenAIUsage{
+		compaction:                      u.compaction,
 		InputTokens:                     u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens,
 		OutputTokens:                    u.OutputTokens,
 		CacheCreationInputTokens:        u.CacheCreationInputTokens,

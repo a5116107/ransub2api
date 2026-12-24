@@ -212,7 +212,9 @@ func TestProcurementMessagesSpeedBehaviorIsolation(t *testing.T) {
 				sample, e := readProcurementLatestScheduled(ctx, tx, request, service.ModelTraceQuestionKind)
 				require.NoError(t, e)
 				require.NotNil(t, sample)
-				return sample.assess(time.Now().UTC())
+				var at time.Time
+				require.NoError(t, tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at))
+				return sample.assess(at)
 			}
 			require.Equal(t, fingerprint.ID, readSource().ID)
 			require.Equal(t, "consistent", readSource().ModelTraceValidity.State)

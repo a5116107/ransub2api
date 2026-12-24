@@ -287,10 +287,12 @@ WHERE batch_id = $1`, params.BatchID, params.ProviderJobName, params.ProviderInp
 func (r *batchImageRepository) RecordBatchImageJobSubmitFailure(ctx context.Context, batchID, code, message string, markFailed bool) error {
 	now := time.Now()
 	statusSQL := "status"
+	terminalGuard := ""
 	if markFailed {
 		statusSQL = "'failed'"
+		terminalGuard = " AND status NOT IN ('completed', 'failed', 'cancelled', 'output_deleted')"
 	}
-	_, err := r.sql.ExecContext(ctx, `
+	result, err := r.sql.ExecContext(ctx, `
 UPDATE batch_image_jobs
 SET status = `+statusSQL+`,
     last_error_code = $2,
@@ -298,9 +300,18 @@ SET status = `+statusSQL+`,
     finished_at = CASE WHEN `+statusSQL+` = 'failed' AND finished_at IS NULL THEN $4 ELSE finished_at END,
     updated_at = $4,
     version = version + 1
-WHERE batch_id = $1`, batchID, code, message, now)
+WHERE batch_id = $1`+terminalGuard, batchID, code, message, now)
 	if err != nil {
 		return err
+	}
+	if markFailed {
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
 	}
 	eventType := "submit_failed"
 	if !markFailed {

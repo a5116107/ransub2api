@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -153,5 +154,129 @@ func TestBatchImageSameTaskCaptureReleaseCompeteWithoutTakingOtherHold(t *testin
 	} else {
 		require.Equal(t, "released", state)
 		require.Equal(t, "98.00000000", balance)
+	}
+}
+
+func TestBatchImageReleaseBeforeReservePreventsLateHold(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	db, client := newBillingAuditDatabase(t)
+	repo := NewUsageBillingRepository(nil, db)
+	for _, version := range []int{0, 1, 2} {
+		t.Run(fmt.Sprintf("money_v%d", version), func(t *testing.T) {
+			user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", Balance: 100})
+			batch, other := uuid.NewString(), uuid.NewString()
+			_, err := repo.ReserveBatchImageBalance(ctx, &service.BatchImageBalanceHoldCommand{
+				RequestID: service.BatchImageHoldRequestID(other), APIKeyID: 17, UserID: user.ID,
+				BatchID: other, HoldAmount: 2, MonetaryVersion: 2,
+			})
+			require.NoError(t, err)
+			release := service.BatchImageBalanceHoldCommand{RequestID: service.BatchImageReleaseRequestID(batch),
+				APIKeyID: 17, UserID: user.ID, BatchID: batch, HoldAmount: 1, MonetaryVersion: version}
+			got, err := repo.ReleaseBatchImageBalance(ctx, &release)
+			require.NoError(t, err)
+			require.True(t, got.Applied)
+			hold := release
+			hold.RequestID, hold.RequestFingerprint = service.BatchImageHoldRequestID(batch), ""
+			_, err = repo.ReserveBatchImageBalance(ctx, &hold)
+			require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict, "a cancelled reservation must never freeze funds later")
+			got, err = repo.ReleaseBatchImageBalance(ctx, &release)
+			require.NoError(t, err)
+			require.False(t, got.Applied)
+			var balance, frozen string
+			var held int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT balance::text,frozen_balance::text,
+				(SELECT count(*) FROM usage_billing_dedup WHERE request_id=$2 AND api_key_id=17)
+				FROM users WHERE id=$1`, user.ID, hold.RequestID).Scan(&balance, &frozen, &held))
+			require.Equal(t, "98.00000000", balance)
+			require.Equal(t, "2.00000000", frozen, "the other task's hold is unchanged")
+			require.Zero(t, held, "the rejected reservation claim must roll back")
+		})
+	}
+}
+
+func TestBatchImageLegacyTerminalOperationsAreMutuallyExclusive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	db, client := newBillingAuditDatabase(t)
+	repo := NewUsageBillingRepository(nil, db)
+	for _, version := range []int{0, 1} {
+		for _, order := range []string{"capture_first", "release_first", "capture_archived", "release_archived", "concurrent"} {
+			t.Run(fmt.Sprintf("money_v%d/%s", version, order), func(t *testing.T) {
+				user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", Balance: 100})
+				batch, other := uuid.NewString(), uuid.NewString()
+				for id, amount := range map[string]float64{batch: 1, other: 2} {
+					_, err := repo.ReserveBatchImageBalance(ctx, &service.BatchImageBalanceHoldCommand{
+						RequestID: service.BatchImageHoldRequestID(id), APIKeyID: 17, UserID: user.ID,
+						BatchID: id, HoldAmount: amount, MonetaryVersion: version,
+					})
+					require.NoError(t, err)
+				}
+				capture := service.BatchImageBalanceHoldCommand{RequestID: service.BatchImageCaptureRequestID(batch),
+					APIKeyID: 17, UserID: user.ID, BatchID: batch, HoldAmount: 1, ActualAmount: .4, MonetaryVersion: version}
+				release := capture
+				release.RequestID, release.ActualAmount = service.BatchImageReleaseRequestID(batch), 0
+				archiveWinner := func(requestID string) {
+					if !strings.HasSuffix(order, "_archived") {
+						return
+					}
+					result, err := db.ExecContext(ctx, `WITH moved AS (
+						DELETE FROM usage_billing_dedup WHERE request_id=$1 AND api_key_id=17
+						RETURNING request_id,api_key_id,request_fingerprint,created_at)
+						INSERT INTO usage_billing_dedup_archive(request_id,api_key_id,request_fingerprint,created_at)
+						SELECT request_id,api_key_id,request_fingerprint,created_at FROM moved`, requestID)
+					require.NoError(t, err)
+					n, err := result.RowsAffected()
+					require.NoError(t, err)
+					require.EqualValues(t, 1, n)
+				}
+				errs := make([]error, 2)
+				if order == "concurrent" {
+					start := make(chan struct{})
+					var wg sync.WaitGroup
+					wg.Add(2)
+					go func() { defer wg.Done(); <-start; _, errs[0] = repo.CaptureBatchImageBalance(ctx, &capture) }()
+					go func() { defer wg.Done(); <-start; _, errs[1] = repo.ReleaseBatchImageBalance(ctx, &release) }()
+					close(start)
+					wg.Wait()
+				} else if strings.HasPrefix(order, "capture_") {
+					_, errs[0] = repo.CaptureBatchImageBalance(ctx, &capture)
+					archiveWinner(capture.RequestID)
+					_, errs[1] = repo.ReleaseBatchImageBalance(ctx, &release)
+				} else {
+					_, errs[1] = repo.ReleaseBatchImageBalance(ctx, &release)
+					archiveWinner(release.RequestID)
+					_, errs[0] = repo.CaptureBatchImageBalance(ctx, &capture)
+				}
+				success := 0
+				for _, err := range errs {
+					if err == nil {
+						success++
+					} else {
+						require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
+					}
+				}
+				require.Equal(t, 1, success, "capture and refund must consume this hold only once")
+				var balance, frozen string
+				var receipts int
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT balance::text,frozen_balance::text,
+					(SELECT count(*) FROM (SELECT request_id FROM usage_billing_dedup WHERE api_key_id=17 AND request_id IN ($2,$3)
+					UNION ALL SELECT request_id FROM usage_billing_dedup_archive WHERE api_key_id=17 AND request_id IN ($2,$3)) claims)
+					FROM users WHERE id=$1`, user.ID, capture.RequestID, release.RequestID).Scan(&balance, &frozen, &receipts))
+				require.Equal(t, "2.00000000", frozen)
+				require.Equal(t, 1, receipts)
+				if errs[0] == nil {
+					require.Equal(t, "97.60000000", balance)
+					got, err := repo.CaptureBatchImageBalance(ctx, &capture)
+					require.NoError(t, err)
+					require.False(t, got.Applied)
+				} else {
+					require.Equal(t, "98.00000000", balance)
+					got, err := repo.ReleaseBatchImageBalance(ctx, &release)
+					require.NoError(t, err)
+					require.False(t, got.Applied)
+				}
+			})
+		}
 	}
 }

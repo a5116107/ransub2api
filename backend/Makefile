@@ -27,6 +27,8 @@ test: test-collection
 TEST_FLAGS ?=
 TEST_PACKAGES ?= ./...
 
+INTEGRATION_PACKAGES = $(shell go list -tags=integration -f '{{if ne .ImportPath "github.com/Wei-Shaw/sub2api/tmp/availability-non5xx-regression"}}{{.ImportPath}}{{end}}' ./...)
+
 test-unit: test-collection
 	$(MAKE) test-unit-packages
 
@@ -37,8 +39,10 @@ test-unit-packages:
 test-collection:
 	go test $(TEST_FLAGS) github.com/v03413/bepusdt/app/conf github.com/v03413/bepusdt/app/task github.com/v03413/bepusdt/app/task/notify
 
+# The repository suite includes 13 real minute ticks plus database and multi-process tests.
+# Set the package deadline before TEST_FLAGS so a focused run can override it.
 test-integration:
-	go test $(TEST_FLAGS) -tags=integration ./...
+	go test -timeout=3h $(TEST_FLAGS) -tags=integration $(INTEGRATION_PACKAGES)
 
 test-e2e:
 	./scripts/e2e-test.sh

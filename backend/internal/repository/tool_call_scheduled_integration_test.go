@@ -55,6 +55,11 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		}
 		output := []any{map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "18"}}}}
 		if gjson.GetBytes(body, "tool_choice.type").String() == "function" {
+			args := `{"a":7,"b":11}`
+			if mode.Load() == 4 {
+				args = `{"a":8,"b":11}`
+			}
+			write(map[string]any{"type": "response.function_call_arguments.delta", "item_id": "fc_fixture", "output_index": 0, "delta": args})
 			write(map[string]any{"type": "response.function_call_arguments.done", "item_id": "fc_fixture", "arguments": `{"a":7,"b":11}`})
 			output = []any{map[string]any{"type": "function_call", "id": "fc_fixture", "call_id": "call_fixture", "name": "add_numbers", "arguments": `{"a":7,"b":11}`}}
 			if mode.Load() == 3 {
@@ -65,10 +70,15 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 				invalid.Add(1)
 			}
 			write(map[string]any{"type": "response.output_text.delta", "delta": "18"})
+			write(map[string]any{"type": "response.output_text.done", "text": "18"})
 		}
 		response := map[string]any{"id": "resp_fixture", "status": "completed", "output": output}
 		if mode.Load() != 1 {
-			response["usage"] = map[string]any{"input_tokens": 10, "output_tokens": 2, "input_tokens_details": map[string]any{"cached_tokens": 4}}
+			cached := 4
+			if mode.Load() == 5 && gjson.GetBytes(body, "tool_choice").Str == "none" {
+				cached = 11
+			}
+			response["usage"] = map[string]any{"input_tokens": 10, "output_tokens": 2, "total_tokens": 12, "input_tokens_details": map[string]any{"cached_tokens": cached}}
 		}
 		write(map[string]any{"type": "response.completed", "response": response})
 	}))
@@ -509,16 +519,38 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, "historical", readSource().Results[0].ToolCall.Status)
 		require.Equal(t, callsBefore, calls.Load(), "all source reads are free of supplier calls")
-		mode.Store(3)
-		failed := run(ctx, plan.PelicanConfig)
-		require.Equal(t, "fail", failed.PelicanConfig.ToolCallResult.Status)
-		require.Equal(t, callsBefore+1, calls.Load())
-		latest := readSource().Results[0].ToolCall
-		var savedFailedID int64
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM scheduled_test_results WHERE plan_id=$1 AND started_at=$2 ORDER BY id DESC LIMIT 1`, plan.ID, failed.StartedAt).Scan(&savedFailedID))
-		require.Equal(t, savedFailedID, latest.ResultID)
-		require.Equal(t, "fail", latest.Probe.Status, "a newer failed sample must never fall back to an older pass")
-		mode.Store(0)
+		for _, step := range []struct {
+			mode, rounds   int32
+			status, reason string
+		}{
+			{3, 1, "fail", "invalid_tool_call"},
+			{4, 1, "fail", "invalid_tool_call"},
+			{5, 2, "inconclusive", "usage_unavailable"},
+			{0, 2, "pass", "completed"},
+		} {
+			mode.Store(step.mode)
+			sample := run(ctx, plan.PelicanConfig)
+			callsBefore += step.rounds
+			var savedID int64
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM scheduled_test_results WHERE plan_id=$1 AND started_at=$2 ORDER BY id DESC LIMIT 1`, plan.ID, sample.StartedAt).Scan(&savedID))
+			latest := readSource().Results[0].ToolCall
+			require.NotNil(t, latest)
+			require.Equal(t, savedID, latest.ResultID, "the newest sample must supersede earlier verdicts")
+			result := request(http.MethodGet, fmt.Sprintf("/plans/%d/results/%d", plan.ID, savedID), nil)
+			require.Equal(t, http.StatusOK, result.Code)
+			var saved service.ScheduledTestResult
+			require.NoError(t, json.Unmarshal(result.Body.Bytes(), &saved))
+			require.NotNil(t, saved.PelicanConfig)
+			require.NotNil(t, latest.Probe)
+			require.Equal(t, saved.PelicanConfig.ToolCallResult, latest.Probe)
+			require.Equal(t, step.status, latest.Probe.Status)
+			require.Equal(t, step.reason, latest.Probe.Reason)
+			require.Len(t, latest.Probe.Rounds, int(step.rounds))
+			require.EqualValues(t, 12*step.rounds, latest.Probe.ObservedTokens)
+			require.Equal(t, callsBefore, calls.Load(), "no retries or probes on reads")
+			require.NotContains(t, result.Body.String(), "fc_fixture")
+		}
+		require.Zero(t, invalid.Load())
 		_, err = db.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE plan_id=$1`, plan.ID)
 		require.NoError(t, err)
 		require.Equal(t, "not_observed", readSource().Results[0].ToolCall.Status)

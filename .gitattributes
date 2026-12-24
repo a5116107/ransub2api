@@ -7,6 +7,11 @@ backend/migrations/*.sql text eol=lf
 # Reviewed embedded fingerprint bytes must be identical on every platform.
 backend/internal/pkg/modeltrace/data/unified_bank.json text eol=lf
 
+# Preserve captured bytes and the final blank SSE frame delimiter.
+backend/internal/service/testdata/anthropic_compaction/* text eol=lf
+backend/internal/service/testdata/anthropic_compaction/stream.sse whitespace=-blank-at-eof
+backend/internal/service/testdata/anthropic_empty_max_tokens/*.sse text eol=lf whitespace=-blank-at-eof
+
 # 前端 源代码文件
 *.ts text eol=lf
 *.tsx text eol=lf

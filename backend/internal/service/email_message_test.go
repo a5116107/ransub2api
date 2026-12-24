@@ -23,7 +23,7 @@ func TestBuildSMTPMessageProducesStandardsCompliantMIME(t *testing.T) {
 	}
 	body := "<html>\n<body>验证码：123456 &amp; ready</body>\n</html>"
 
-	message, err := buildSMTPMessage(config, "User <user@example.net>", "邮箱验证码", body)
+	message, err := buildSMTPMessage(config, "User <user@example.net>", "邮箱验证码", body, "")
 	require.NoError(t, err)
 	require.Equal(t, "reply@example.com", message.envelopeFrom)
 	require.Equal(t, "user@example.net", message.envelopeTo)
@@ -68,7 +68,7 @@ func TestBuildSMTPMessagePreventsHeaderInjection(t *testing.T) {
 		FromName: "Sender\r\nBcc: hidden@example.com",
 	}
 
-	message, err := buildSMTPMessage(config, "user@example.net", "Subject\r\nCc: hidden@example.com", "body")
+	message, err := buildSMTPMessage(config, "user@example.net", "Subject\r\nCc: hidden@example.com", "body", "")
 	require.NoError(t, err)
 
 	parsed, err := mail.ReadMessage(bytes.NewReader(message.data))
@@ -82,31 +82,31 @@ func TestBuildSMTPMessagePreventsHeaderInjection(t *testing.T) {
 }
 
 func TestBuildSMTPMessageRejectsInvalidConfiguration(t *testing.T) {
-	_, err := buildSMTPMessage(nil, "user@example.net", "subject", "body")
+	_, err := buildSMTPMessage(nil, "user@example.net", "subject", "body", "")
 	require.ErrorContains(t, err, "missing SMTP configuration")
 
-	_, err = buildSMTPMessage(&SMTPConfig{Host: "smtp.example.com"}, "user@example.net", "subject", "body")
+	_, err = buildSMTPMessage(&SMTPConfig{Host: "smtp.example.com"}, "user@example.net", "subject", "body", "")
 	require.ErrorContains(t, err, "invalid SMTP from address")
 
 	_, err = buildSMTPMessage(&SMTPConfig{
 		Host: "smtp.example.com",
 		From: "reply@example.com",
-	}, "invalid recipient <>", "subject", "body")
+	}, "invalid recipient <>", "subject", "body", "")
 	require.ErrorContains(t, err, "invalid SMTP recipient address")
 
 	_, err = buildSMTPMessage(&SMTPConfig{
 		Host: "smtp.example.com",
 		From: "reply@example.com",
-	}, "user@example.net\r\nBcc: hidden@example.net", "subject", "body")
+	}, "user@example.net\r\nBcc: hidden@example.net", "subject", "body", "")
 	require.ErrorContains(t, err, "invalid SMTP recipient address")
 }
 
 func TestBuildSMTPMessageUsesUniqueMessageIDs(t *testing.T) {
 	config := &SMTPConfig{Host: "smtp.example.com", From: "reply@example.com"}
 
-	first, err := buildSMTPMessage(config, "user@example.net", "subject", "body")
+	first, err := buildSMTPMessage(config, "user@example.net", "subject", "body", "")
 	require.NoError(t, err)
-	second, err := buildSMTPMessage(config, "user@example.net", "subject", "body")
+	second, err := buildSMTPMessage(config, "user@example.net", "subject", "body", "")
 	require.NoError(t, err)
 
 	firstParsed, err := mail.ReadMessage(bytes.NewReader(first.data))

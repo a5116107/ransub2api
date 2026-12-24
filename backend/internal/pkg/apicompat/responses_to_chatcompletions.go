@@ -77,6 +77,7 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatComp
 
 	msg := ChatMessage{
 		Role:             "assistant",
+		Content:          json.RawMessage("null"),
 		Refusal:          strings.Join(refusalParts, ""),
 		ReasoningContent: strings.Join(reasoningParts, ""),
 	}

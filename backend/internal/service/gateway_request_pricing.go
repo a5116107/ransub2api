@@ -19,13 +19,22 @@ func WithGatewayTokenRequestPricing(ctx context.Context) (context.Context, time.
 		ctx = context.Background()
 	}
 	pricingAt := timezone.Now()
-	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, requestUserGroupRate{})
+	rate := requestUserGroupRate{}
+	group, _ := ctx.Value(ctxkey.Group).(*Group)
+	if IsGroupContextValid(group) {
+		userID, _ := ctx.Value(ctxkey.UserID).(int64)
+		if sale, ok := admittedGatewaySale(ctx, userID, group.ID); ok {
+			pricingAt = sale.pricingAt
+			rate = requestUserGroupRate{userID, group.ID, sale.terms.CustomerRateMultiplier}
+		}
+	}
+	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, rate)
 	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, (*openAIProfitControlGate)(nil))
 	ctx = context.WithValue(ctx, openAIProfitControlDisabledGroupCtxKey{}, int64(0))
 	ctx = context.WithValue(ctx, gatewayTokenRequestPricingAtCtxKey{}, pricingAt)
 	// 调度过程中可能因 fallback/composite 路由覆盖 ctxkey.Group；计费 D 仍必须
 	// 使用认证时刻的父分组，和最终 RecordUsage 的计费归属保持一致。
-	if group, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(group) {
+	if IsGroupContextValid(group) {
 		ctx = context.WithValue(ctx, gatewayTokenRequestBillingGroupCtxKey{}, group)
 	}
 	return ctx, pricingAt

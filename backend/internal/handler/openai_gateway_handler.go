@@ -40,6 +40,7 @@ import (
 
 // OpenAIGatewayHandler handles OpenAI API gateway requests
 type OpenAIGatewayHandler struct {
+	videoPrecharges            service.VideoPrechargeRepository
 	compositeResolver          *service.CompositeRouteResolver
 	gatewayService             *service.OpenAIGatewayService
 	billingCacheService        *service.BillingCacheService
@@ -412,33 +413,6 @@ func (h *OpenAIGatewayHandler) admitOpenAIWSTurnForPricing(
 	return userRelease, accountRelease, nil
 }
 
-func openAIWSTurnBillingModel(result *service.OpenAIForwardResult, mapping service.ChannelMappingResult, requestedModel, upstreamModel string) string {
-	billingModel := ""
-	if result != nil {
-		billingModel = strings.TrimSpace(result.BillingModel)
-	}
-	if billingModel == "" {
-		billingModel = strings.TrimSpace(upstreamModel)
-	}
-	if billingModel == "" {
-		billingModel = strings.TrimSpace(requestedModel)
-	}
-
-	requestedModel = strings.TrimSpace(requestedModel)
-	switch mapping.BillingModelSource {
-	case service.BillingModelSourceRequested:
-		if requestedModel != "" {
-			billingModel = requestedModel
-		}
-	case service.BillingModelSourceChannelMapped:
-		mappedModel := strings.TrimSpace(mapping.MappedModel)
-		if mappedModel != "" && mappedModel != requestedModel {
-			billingModel = mappedModel
-		}
-	}
-	return billingModel
-}
-
 // openAIChannelForwardModel returns the model used for upstream capability
 // routing. The client-requested model remains separate for logs, billing, and
 // responses.
@@ -546,6 +520,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	force, _ := parent.Value(ctxkey.ForcePlatform).(string)
 	base = context.WithValue(base, ctxkey.ForcePlatform, strings.Clone(strings.TrimSpace(force)))
 	base = service.WithUsageUserGroupRate(base, parent)
+	base = service.CopyTeamUsageFunding(base, parent)
 	return requesttiming.With(base, requesttiming.From(parent))
 }
 
@@ -559,6 +534,7 @@ func wrapUsageRecordTaskContext(parent context.Context, task service.UsageRecord
 	done := func() {}
 	if parent != nil {
 		done = service.InflightReservationFromContext(parent).Acquire()
+		service.HandOffTeamUsageFunding(parent)
 	}
 	// Detach the allowlisted metadata before queueing: a delayed worker must
 	// not keep the request's body, auth graph or full selection gate alive.
@@ -902,6 +878,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// Codex 在所有请求中被动声明 image_gen namespace，宽泛检测会导致禁了生图的
 	// 分组中所有 Codex 请求被 403（#4447），并误占生图并发槽位。
 	imageIntent := service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, body)
+	if fundingErr := apiKey.ScopedFundingError(); imageIntent && fundingErr != nil {
+		status, code, message, _ := billingErrorDetails(fundingErr)
+		h.errorResponse(c, status, code, message)
+		return
+	}
 	if imageIntent {
 		c.Request = c.Request.WithContext(service.WithOpenAIImageGenerationRequest(c.Request.Context(), reqModel, body))
 	}
@@ -4172,28 +4153,22 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}()
 				releaseTurnSlots()
 				turnRequestedModel := reqModel
-				turnUpstreamModel := ""
-				if result != nil && turn > 1 {
-					if model := strings.TrimSpace(result.Model); model != "" {
-						turnRequestedModel = model
+				var turnMapping service.ChannelMappingResult
+				var keyModel string
+				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {
+					turnMapping, keyModel, turnRequestedModel = snapshot.mapping, snapshot.apiKeyModel, snapshot.publicModel
+				} else {
+					if result != nil && turn > 1 && strings.TrimSpace(result.Model) != "" {
+						turnRequestedModel = strings.TrimSpace(result.Model)
 					}
+					keyModel = service.MapAPIKeyModel(apiKey, turnRequestedModel)
+					turnMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, keyModel)
 				}
-				if result != nil {
+				turnUpstreamModel := turnRequestedModel
+				if result != nil && strings.TrimSpace(result.UpstreamModel) != "" {
 					turnUpstreamModel = strings.TrimSpace(result.UpstreamModel)
 				}
-				var turnMapping service.ChannelMappingResult
-				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {
-					turnMapping = snapshot.mapping
-				} else {
-					turnMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, service.MapAPIKeyModel(apiKey, turnRequestedModel))
-				}
-				if turnUpstreamModel == "" {
-					turnUpstreamModel = turnRequestedModel
-				}
-				turnUsageFields := turnMapping.ToUsageFields(turnRequestedModel, turnUpstreamModel)
-				if mapped := service.MapAPIKeyModel(apiKey, turnRequestedModel); mapped != turnRequestedModel {
-					turnUsageFields.APIKeyMappedModel = mapped
-				}
+				turnUsageFields, turnBillingModel := turnMapping.OpenAIWSTurnBilling(result, turnRequestedModel, keyModel, turnUpstreamModel)
 				cyberMarked := service.GetOpsCyberPolicy(c) != nil
 				var cyberIdentityOverride *service.CyberSessionIdentityResolution
 				if cyberTurnContext.identity.Metadata.Status != "" {
@@ -4224,7 +4199,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if result == nil {
 					return
 				}
-				result.BillingModel = openAIWSTurnBillingModel(result, turnMapping, service.MapAPIKeyModel(apiKey, turnRequestedModel), turnUpstreamModel)
+				result.BillingModel = turnBillingModel
 				reqLog.Debug("openai.websocket_turn_billing",
 					zap.Int("turn", turn),
 					zap.String("turn_requested_model", turnRequestedModel),
@@ -4746,6 +4721,10 @@ func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, tas
 	if task == nil {
 		return
 	}
+	if service.HandOffTeamUsageFunding(parent) {
+		h.submitMandatoryUsageRecordTask(parent, task)
+		return
+	}
 	task, abandon := wrapUsageRecordTaskContext(parent, task)
 	if h.usageRecordWorkerPool != nil && !h.gatewayService.DurableUsageBillingEnabled() {
 		if mode := h.usageRecordWorkerPool.Submit(task); mode != service.UsageRecordSubmitModeDroppedStopped {
@@ -4892,6 +4871,12 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", message, streamStarted)
 		return
 	}
+	if failoverErr.Reason == service.OpenAIWalletExhaustedReason {
+		// A relay's wallet belongs to the operator, not the downstream user.
+		service.SetOpsUpstreamError(c, failoverErr.StatusCode, string(service.OpenAIWalletExhaustedReason), "")
+		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed", streamStarted)
+		return
+	}
 	if failoverErr.Reason == service.OpenAIImagesInsufficientBalanceReason {
 		status := failoverErr.ClientStatusCode
 		if status <= 0 {
@@ -4936,6 +4921,11 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	if service.IsOpenAISilentRefusalErrorBody(responseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage(), streamStarted)
+		return
+	}
+
+	if recordEmptyUpstreamPool(c, failoverErr) {
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", emptyUpstreamPoolMessage, streamStarted)
 		return
 	}
 

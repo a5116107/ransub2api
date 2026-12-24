@@ -23,7 +23,7 @@
       <p class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" data-testid="probe-budget-coverage">{{ t(`${prefix}.usageCoverage`, { reported: displayUsage(summary.usage_reported), unknown: displayUsage(summary.usage_unknown), pending: displayUsage(summary.usage_pending) }) }}</p>
       <p class="text-xs text-gray-600 dark:text-gray-300">{{ t(`${prefix}.observedAt`, { value: summary.observed_at }) }}</p>
     </template>
-    <fieldset v-if="loaded" :disabled="loading || saving || previewing" class="space-y-4">
+    <fieldset v-if="confirmed" :disabled="loading || saving || previewing" class="space-y-4">
       <div class="flex items-center justify-between gap-4">
         <label id="probe-budget-enabled-label" class="font-medium text-gray-900 dark:text-white">{{ t(`${prefix}.enabled`) }}</label>
         <Toggle v-model="form.enabled" aria-labelledby="probe-budget-enabled-label" data-testid="probe-budget-enabled" />
@@ -127,6 +127,12 @@
             <p v-if="coverage.candy_inventory_complete !== true" class="mt-2">{{ t(`${prefix}.capacityCandyUnknown`) }}</p>
             <p v-if="coverage.active_inventory_complete !== true" class="mt-2">{{ t(`${prefix}.capacityActiveUnknown`) }}</p>
           </div>
+          <p v-if="!coverage.enforced" class="mt-2 font-medium">{{ t(`${prefix}.capacityObserve`) }}</p>
+          <p v-if="!coverage.inventory_complete" class="mt-2">{{ t(`${prefix}.capacityTruncated`) }}</p>
+          <p class="mt-2 text-xs">{{ t(`${prefix}.observedAt`, { value: coverage.observed_at }) }}</p>
+        </template>
+        <p v-else class="mt-2" data-testid="probe-budget-capacity-stale">{{ t(`${prefix}.capacityStale`) }}</p>
+        <template v-if="coverage && (coverageMatches || refreshedDraftKey === formKey)">
           <div class="mt-4 border-t border-amber-300 pt-3 dark:border-amber-800" data-testid="probe-budget-unestimated-demand">
             <h5 class="font-semibold">{{ t(`${prefix}.capacityUnestimatedTitle`) }}</h5>
             <p class="mt-2 text-xs">{{ t(`${prefix}.capacityUnestimatedHint`) }}</p>
@@ -198,16 +204,12 @@
             </div>
           </div>
           <MonitoringProbeQueueRuntime :queues="coverage.group_probe_queues" />
-          <p v-if="!coverage.enforced" class="mt-2 font-medium">{{ t(`${prefix}.capacityObserve`) }}</p>
-          <p v-if="!coverage.inventory_complete" class="mt-2">{{ t(`${prefix}.capacityTruncated`) }}</p>
-          <p class="mt-2 text-xs">{{ t(`${prefix}.observedAt`, { value: coverage.observed_at }) }}</p>
         </template>
-        <p v-else class="mt-2" data-testid="probe-budget-capacity-stale">{{ t(`${prefix}.capacityStale`) }}</p>
         <p class="mt-3">{{ t(`${prefix}.capacityLimits`) }}</p>
       </div>
       <div class="flex flex-wrap justify-end gap-3 border-t border-gray-100 pt-4 dark:border-dark-700">
-        <button type="button" class="btn btn-secondary btn-sm" data-testid="probe-budget-preview" @click="preview">{{ previewing ? t('common.loading') : t(`${prefix}.capacityPreview`) }}</button>
-        <button type="button" class="btn btn-primary btn-sm" data-testid="probe-budget-save" @click="save">{{ saving ? t('common.saving') : t('common.save') }}</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-testid="probe-budget-preview" :disabled="!canSubmit" @click="preview">{{ previewing ? t('common.loading') : t(`${prefix}.capacityPreview`) }}</button>
+        <button type="button" class="btn btn-primary btn-sm" data-testid="probe-budget-save" :disabled="!canSubmit" @click="save">{{ saving ? t('common.saving') : t('common.save') }}</button>
       </div>
     </fieldset>
   </section>
@@ -244,12 +246,19 @@ const fields = [
 ] as const
 const summary = ref<MonitoringProbeBudgetSummary | null>(null)
 const loading = ref(false)
+const refreshAfterConflict = ref(false)
 const saving = ref(false)
-const loaded = ref(false)
+// Keep the last confirmed settings separate from counters: failed reads and
+// conflicts withdraw observations but do not discard the user's dirty fields.
+const confirmed = ref<MonitoringProbeBudgetSummary['settings'] | null>(null)
 const previewing = ref(false)
 const coverage = ref<MonitoringProbeCoverage | null>(null)
 const coverageKey = ref('')
-const coverageMatches = computed(() => coverageKey.value === JSON.stringify(form))
+// Runtime observations are fresh on a read even if the draft still differs
+// from the saved policy. Only a matching policy can supply a capacity verdict.
+const formKey = computed(() => JSON.stringify(form))
+const refreshedDraftKey = ref('')
+const coverageMatches = computed(() => coverageKey.value === formKey.value)
 const billingScopes = computed(() => {
   const s = coverage.value?.billing_scopes
   if (!s || s.version !== 1) return null
@@ -438,35 +447,52 @@ function displayWindow(value: string | undefined) {
   return value && isObservationTime(value) ? value : t(`${prefix}.unknownUsage`)
 }
 
+function validBudget(value: MonitoringProbeBudgetSummary['settings']) {
+  return typeof value?.enabled === 'boolean' && Number.isSafeInteger(value.revision) && value.revision >= 0 &&
+    fields.every(({ key, min, max }) => Number.isInteger(value[key]) && value[key] >= min && value[key] <= max)
+}
+
 function validateForm() {
-  if (fields.some(({ key, min, max }) => !Number.isInteger(form[key]) || form[key] < min || form[key] > max)) {
+  if (!validBudget(form)) {
     error.value = t(`${prefix}.invalid`)
     return false
   }
   return true
 }
 
-async function compileCoverage() {
-  const draft = { ...form }
-  coverage.value = await adminAPI.accounts.previewMonitoringProbeCoverage(draft)
-  coverageKey.value = JSON.stringify(draft)
-  return coverage.value
+function validCoverage(value: MonitoringProbeCoverage | null | undefined, revision: number): value is MonitoringProbeCoverage {
+  return value?.budget_revision === revision && isObservationTime(value.observed_at) &&
+    typeof value.can_save === 'boolean' && Array.isArray(value.blocking_reasons) && Array.isArray(value.warnings)
 }
 
+async function compileCoverage() {
+  const draft = { ...form }
+  const result = await adminAPI.accounts.previewMonitoringProbeCoverage(draft)
+  if (!validCoverage(result, draft.revision)) throw new Error('Invalid monitoring budget preview')
+  coverage.value = result
+  coverageKey.value = JSON.stringify(draft)
+  refreshedDraftKey.value = ''
+  return result
+}
+
+const canSubmit = computed(() => confirmed.value && !refreshAfterConflict.value &&
+  !loading.value && !saving.value && !previewing.value)
+
 async function preview() {
-  if (!loaded.value || loading.value || saving.value || previewing.value || !validateForm()) return
+  if (!canSubmit.value || !validateForm()) return
   previewing.value = true
   error.value = notice.value = ''
   try { await compileCoverage() }
   catch (cause: unknown) {
     const conflict = (cause as { status?: number })?.status === 409
-    if (conflict) clearObservation()
+    if (conflict) clearObservation(true)
     else coverage.value = null
     error.value = t(`${prefix}.${conflict ? 'conflict' : 'capacityPreviewFailed'}`)
   } finally { previewing.value = false }
 }
 
-function clearObservation() {
+function clearObservation(conflict = false) {
+  if (conflict) refreshAfterConflict.value = true
   summary.value = null
   coverage.value = null
 }
@@ -474,12 +500,30 @@ function clearObservation() {
 async function readObservation(savedRevision?: number) {
   clearObservation()
   const next = await adminAPI.accounts.getMonitoringProbeBudget()
-  if (!isObservationTime(next.observed_at) || !measured(next.settings.revision) || typeof next.settings.enabled !== 'boolean' ||
-      (savedRevision !== undefined && next.settings.revision !== savedRevision)) return false
+  const previous = confirmed.value
+  if (!validBudget(next?.settings) || !isObservationTime(next.observed_at) ||
+      next.settings.revision < form.revision || (savedRevision !== undefined && next.settings.revision !== savedRevision) ||
+      (refreshAfterConflict.value && previous && next.settings.revision <= previous.revision)) return false
+  const edits: Partial<typeof form> = {}
+  const conflicts: string[] = []
+  if (previous && savedRevision === undefined) {
+    if (form.enabled !== previous.enabled && next.settings.enabled === previous.enabled) edits.enabled = form.enabled
+    for (const { key } of fields) {
+      if (form[key] === previous[key]) continue
+      if (next.settings[key] === previous[key]) edits[key] = form[key]
+      else if (form[key] !== next.settings[key]) conflicts.push(`${t(`${prefix}.${key}`)}: ${next.settings[key]}`)
+    }
+  }
+  refreshAfterConflict.value = false
+  confirmed.value = next.settings
   Object.assign(form, next.settings)
   summary.value = next
-  coverage.value = next.coverage?.budget_revision === next.settings.revision ? next.coverage : null
-  coverageKey.value = JSON.stringify(form)
+  coverage.value = validCoverage(next.coverage, next.settings.revision) ? next.coverage : null
+  coverageKey.value = formKey.value
+  Object.assign(form, edits)
+  refreshedDraftKey.value = formKey.value
+  if (conflicts.length) error.value = t(`${prefix}.draftConflict`, { values: conflicts.join(' · ') })
+  else if (Object.keys(edits).length) notice.value = t(`${prefix}.draftKept`)
   return true
 }
 
@@ -488,8 +532,7 @@ async function load() {
   loading.value = true
   error.value = notice.value = ''
   try {
-    if (await readObservation()) loaded.value = true
-    else error.value = t(`${prefix}.loadFailed`)
+    if (!await readObservation()) error.value = t(`${prefix}.loadFailed`)
   } catch {
     error.value = t(`${prefix}.loadFailed`)
   } finally {
@@ -498,7 +541,7 @@ async function load() {
 }
 
 async function save() {
-  if (!loaded.value || loading.value || saving.value || previewing.value) return
+  if (!canSubmit.value) return
   notice.value = ''
   if (!validateForm()) return
   saving.value = true
@@ -511,7 +554,15 @@ async function save() {
       error.value = t(`${prefix}.capacityBlocked`)
       return
     }
-    Object.assign(form, await adminAPI.accounts.updateMonitoringProbeBudget({ ...form }))
+    const saved = await adminAPI.accounts.updateMonitoringProbeBudget({ ...form })
+    if (!validBudget(saved) || saved.revision !== form.revision + 1) {
+      clearObservation()
+      error.value = t(`${prefix}.saveFailed`)
+      return
+    }
+    refreshAfterConflict.value = false
+    confirmed.value = saved
+    Object.assign(form, saved)
     notice.value = t(`${prefix}.saved`)
     // A failed read must not turn a completed policy write into a failed save.
     try {
@@ -520,7 +571,7 @@ async function save() {
   } catch (cause: unknown) {
     const failure = cause as { status?: number; reason?: string }
     const changedCapacity = failure?.reason === 'MONITORING_PROBE_COVERAGE_IMPOSSIBLE'
-    if (failure?.status === 409) clearObservation()
+    if (failure?.status === 409) clearObservation(true)
     else if (changedCapacity || !previewCompleted) coverage.value = null
     error.value = t(`${prefix}.${failure?.status === 409 ? 'conflict' : changedCapacity ? 'capacityBlocked' : !previewCompleted ? 'capacityPreviewFailed' : 'saveFailed'}`)
   } finally {

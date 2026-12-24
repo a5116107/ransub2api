@@ -394,6 +394,19 @@ describe('API Client', () => {
   // --- 401 Token 刷新 ---
 
   describe('401 Token 刷新', () => {
+    it('keeps the session and does not retry a rejected team confirmation password', async () => {
+      localStorage.setItem('auth_token', 'active-session')
+      const url = '/teams/9/wallet/deposit'
+      const adapter = vi.fn().mockRejectedValue({
+        response: { status: 401, data: { code: 401, message: 'Password verification required' } },
+        config: { url, headers: {} },
+      })
+      apiClient.defaults.adapter = adapter
+      await expect(apiClient.post(url)).rejects.toMatchObject({ status: 401, code: 'TEAM_PASSWORD_REQUIRED' })
+      expect(adapter).toHaveBeenCalledOnce()
+      expect(localStorage.getItem('auth_token')).toBe('active-session')
+    })
+
     it('无 refresh_token 时 401 清除 localStorage', async () => {
       localStorage.setItem('auth_token', 'expired-token')
       // 不设置 refresh_token

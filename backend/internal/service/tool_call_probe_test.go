@@ -33,11 +33,65 @@ func toolProbeWire(round int, usage string) string {
 const toolProbeUsage = `,"usage":{"input_tokens":10,"output_tokens":2,"input_tokens_details":{"cached_tokens":4}}`
 
 func TestToolCallProbeRoundtripAndBudget(t *testing.T) {
+	first, second := toolProbeWire(1, toolProbeUsage), toolProbeWire(2, toolProbeUsage)
+	argDeltas := `data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{\"b\":11,"}` + "\n\n" +
+		`data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"\"a\":7}"}` + "\n\n"
+	textDeltas := `data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"1"}` + "\n\n" +
+		`data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"8"}` + "\n\n" +
+		`data: {"type":"response.output_text.done","item_id":"msg_1","output_index":0,"content_index":0,"text":"18"}` + "\n\n"
+	_, terminal, _ := strings.Cut(second, "\n\n")
+	splitAnswer := textDeltas + strings.Replace(terminal, `"type":"message"`, `"type":"message","id":"msg_1"`, 1)
+	frame := func(event string) string { return "data: " + event + "\n\n" }
+	reasoning := `{"type":"reasoning","id":"rs_1","encrypted_content":"fixture-secret","summary":[]}`
+	reasoningAdded := frame(`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}`)
+	reasoningDone := frame(`{"type":"response.output_item.done","output_index":0,"item":` + reasoning + `}`)
+	call := `{"type":"function_call","id":"fc_1","call_id":"call_1","name":"add_numbers","arguments":"{\"a\":7,\"b\":11}","status":"completed"}`
+	callAdded := frame(`{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"add_numbers","arguments":"","status":"in_progress"}}`)
+	argsDone := frame(`{"type":"response.function_call_arguments.done","output_index":1,"item_id":"fc_1","name":"add_numbers","arguments":"{\"a\":7,\"b\":11}"}`)
+	callDone := frame(`{"type":"response.output_item.done","output_index":1,"item":` + call + `}`)
+	fullCall := reasoningAdded + reasoningDone + callAdded + strings.ReplaceAll(argDeltas, `"output_index":0`, `"output_index":1`) + argsDone + callDone +
+		frame(`{"type":"response.completed","response":{"status":"completed","output":[`+reasoning+`,`+call+`]`+toolProbeUsage+`}}`)
+	part := `{"type":"output_text","text":"18"}`
+	message := `{"type":"message","id":"msg_1","role":"assistant","content":[` + part + `],"status":"completed"}`
+	messageAdded := frame(`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[],"status":"in_progress"}}`)
+	partAdded := frame(`{"type":"response.content_part.added","output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":""}}`)
+	partDone := frame(`{"type":"response.content_part.done","output_index":0,"item_id":"msg_1","content_index":0,"part":` + part + `}`)
+	messageDone := frame(`{"type":"response.output_item.done","output_index":0,"item":` + message + `}`)
+	fullAnswer := messageAdded + partAdded + textDeltas + partDone + messageDone +
+		frame(`{"type":"response.completed","response":{"status":"completed","output":[`+message+`]`+toolProbeUsage+`}}`) + "data: [DONE]\n\n"
 	for _, tc := range []struct {
 		name, first, second, wantStatus, reason string
 		budget, calls                           int
 	}{
-		{"complete", toolProbeWire(1, toolProbeUsage), toolProbeWire(2, toolProbeUsage), "pass", "completed", 1024, 2},
+		{"complete", first, second, "pass", "completed", 1024, 2},
+		{"split_deltas", argDeltas + first, splitAnswer, "pass", "completed", 1024, 2},
+		{"complete_lifecycle", fullCall, fullAnswer, "pass", "completed", 1024, 2},
+		{"reasoning_at_call_index", strings.Replace(fullCall, `"output_index":0`, `"output_index":1`, 1), second, "fail", "invalid_tool_call", 1024, 1},
+		{"unrelated_reasoning", strings.Replace(fullCall, `"rs_1"`, `"rs_2"`, 1), second, "fail", "invalid_tool_call", 1024, 1},
+		{"reused_output_id", strings.ReplaceAll(fullCall, `"rs_1"`, `"fc_1"`), second, "fail", "invalid_tool_call", 1024, 1},
+		{"duplicate_reasoning_done", strings.Replace(fullCall, reasoningDone, reasoningDone+reasoningDone, 1), second, "fail", "invalid_tool_call", 1024, 1},
+		{"wrong_added_call_id", strings.Replace(fullCall, `"call_1"`, `"call_2"`, 1), second, "fail", "invalid_tool_call", 1024, 1},
+		{"duplicate_arguments_done", strings.Replace(fullCall, argsDone, argsDone+argsDone, 1), second, "fail", "invalid_tool_call", 1024, 1},
+		{"late_argument_delta", strings.Replace(fullCall, argsDone, argsDone+frame(`{"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_1","delta":" "}`), 1), second, "fail", "invalid_tool_call", 1024, 1},
+		{"late_text_delta", first, strings.Replace(fullAnswer, messageDone, messageDone+frame(`{"type":"response.output_text.delta","delta":" "}`), 1), "fail", "invalid_tool_result", 1024, 2},
+		{"duplicate_part_done", first, strings.Replace(fullAnswer, partDone, partDone+partDone, 1), "fail", "invalid_tool_result", 1024, 2},
+		{"duplicate_message_done", first, strings.Replace(fullAnswer, messageDone, messageDone+messageDone, 1), "fail", "invalid_tool_result", 1024, 2},
+		{"conflicting_part_done", first, strings.Replace(fullAnswer, partDone, strings.Replace(partDone, `"18"`, `"19"`, 1), 1), "fail", "invalid_tool_result", 1024, 2},
+		{"conflicting_argument_delta", strings.Replace(argDeltas, `\"a\":7`, `\"a\":8`, 1) + first, second, "fail", "invalid_tool_call", 1024, 1},
+		{"mixed_argument_items", strings.Replace(argDeltas, "fc_1", "fc_2", 1) + first, second, "fail", "invalid_tool_call", 1024, 1},
+		{"wrong_argument_index", strings.ReplaceAll(argDeltas, `"output_index":0`, `"output_index":1`) + first, second, "fail", "invalid_tool_call", 1024, 1},
+		{"object_not_argument_string", strings.Replace(first, `"arguments":"{\"a\":7,\"b\":11}"`, `"arguments":{"a":7,"b":11}`, 1), second, "fail", "invalid_tool_call", 1024, 1},
+		{"unexpected_first_text", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"18\"}\n\n" + first, second, "fail", "invalid_tool_call", 1024, 1},
+		{"split_messages", first, strings.Replace(second, `"text":"18"`, `"text":"1"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"8"`, 1), "fail", "invalid_tool_result", 1024, 2},
+		{"conflicting_text_done", first, strings.Replace(splitAnswer, `"text":"18"`, `"text":"19"`, 1), "fail", "invalid_tool_result", 1024, 2},
+		{"mixed_answer_items", first, strings.Replace(splitAnswer, "msg_1", "msg_2", 1), "fail", "invalid_tool_result", 1024, 2},
+		{"wrong_content_index", first, strings.ReplaceAll(splitAnswer, `"content_index":0`, `"content_index":1`), "fail", "invalid_tool_result", 1024, 2},
+		{"numeric_answer", first, strings.Replace(second, `"text":"18"`, `"text":18`, 1), "fail", "invalid_tool_result", 1024, 2},
+		{"tool_delta_in_answer", first, argDeltas + second, "fail", "invalid_tool_result", 1024, 2},
+		{"duplicate_call_id", strings.Replace(first, `"call_id":"call_1"`, `"call_id":"call_1","call_id":"other"`, 1), second, "fail", "invalid_tool_call", 1024, 1},
+		{"duplicate_usage", strings.Replace(first, `"input_tokens":10`, `"input_tokens":10,"input_tokens":20`, 1), second, "deferred", "usage_unavailable", 1024, 1},
+		{"conflicting_total", toolProbeWire(1, `,"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":13}`), second, "deferred", "usage_unavailable", 1024, 1},
+		{"conflicting_cache", first, strings.Replace(second, `"cached_tokens":4`, `"cached_tokens":11`, 1), "inconclusive", "usage_unavailable", 1024, 2},
 		{"budget_reached", toolProbeWire(1, toolProbeUsage), "", "deferred", "token_budget_reached", 12, 1},
 		{"inflight_overage", toolProbeWire(1, toolProbeUsage), "", "deferred", "token_budget_reached", 1, 1},
 		{"missing_usage", toolProbeWire(1, ""), "", "deferred", "usage_unavailable", 1024, 1},
@@ -95,8 +149,18 @@ func TestToolCallProbeRoundtripAndBudget(t *testing.T) {
 			if tc.calls == 2 {
 				require.Equal(t, sessions[0], sessions[1])
 				require.Equal(t, gjson.GetBytes(bodies[0], "prompt_cache_key").String(), gjson.GetBytes(bodies[1], "prompt_cache_key").String())
-				require.Equal(t, "call_1", gjson.GetBytes(bodies[1], "input.2.call_id").String())
-				require.Equal(t, `{"sum":18}`, gjson.GetBytes(bodies[1], "input.2.output").String())
+				input := gjson.GetBytes(bodies[1], "input").Array()
+				require.GreaterOrEqual(t, len(input), 3)
+				if tc.first == fullCall {
+					require.Len(t, input, 4)
+					require.JSONEq(t, reasoning, input[1].Raw)
+				}
+				request, reply := input[len(input)-2], input[len(input)-1]
+				require.Equal(t, "function_call", request.Get("type").Str)
+				require.Equal(t, "call_1", request.Get("call_id").Str)
+				require.Equal(t, "function_call_output", reply.Get("type").Str)
+				require.Equal(t, request.Get("call_id").Str, reply.Get("call_id").Str)
+				require.Equal(t, `{"sum":18}`, reply.Get("output").Str)
 			}
 			require.Equal(t, "inconclusive", result.PelicanConfig.AvailabilityResult.Status, "tool result must not grant text admission")
 			raw, err := json.Marshal(probe)

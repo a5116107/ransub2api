@@ -108,6 +108,7 @@ func (h *SettingHandler) SetStepUpDeps(totpService *service.TotpService, userSer
 // GetSettings 获取所有系统设置
 // GET /api/v1/admin/settings
 func (h *SettingHandler) GetSettings(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	settings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -296,6 +297,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		OpsRealtimeMonitoringEnabled:                           settings.OpsRealtimeMonitoringEnabled,
 		OpsQueryModeDefault:                                    settings.OpsQueryModeDefault,
 		OpsMetricsIntervalSeconds:                              settings.OpsMetricsIntervalSeconds,
+		BalanceMergeSettlementEnabled:                          settings.BalanceMergeSettlementEnabled,
+		BalanceMergeSettlementUserIDs:                          settings.BalanceMergeSettlementUserIDs,
 		MinClaudeCodeVersion:                                   settings.MinClaudeCodeVersion,
 		MaxClaudeCodeVersion:                                   settings.MaxClaudeCodeVersion,
 		AllowUngroupedKeyScheduling:                            settings.AllowUngroupedKeyScheduling,
@@ -438,7 +441,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		SupportTicketEnabled: settings.SupportTicketEnabled,
 		SupportTicket:        settings.SupportTicket,
 
-		AffiliateEnabled: settings.AffiliateEnabled,
+		AffiliateEnabled:     settings.AffiliateEnabled,
+		AgentResellerEnabled: settings.AgentResellerEnabled,
 
 		AccountSchedulingThresholds:           settings.AccountSchedulingThresholds,
 		AllowUserViewErrorRequests:            settings.AllowUserViewErrorRequests,

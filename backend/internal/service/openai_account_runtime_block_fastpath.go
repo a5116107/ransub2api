@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tidwall/gjson"
 )
@@ -39,6 +40,52 @@ const (
 	openAIOAuth429QuotaReset
 	openAIOAuth429QuotaExhausted
 )
+
+// Only a complete, explicit upstream wallet rejection can authorize replay.
+// Do not search arbitrary text: relays may echo input or a prior error.
+func isOpenAIWallet403(account *Account, status int, body []byte) bool {
+	if status != http.StatusForbidden || account == nil || account.Platform != PlatformOpenAI ||
+		account.Type != AccountTypeAPIKey || len(body) > 32*1024 || !utf8.Valid(body) || !openAIEncryptedJSONUnambiguous(body) {
+		return false
+	}
+	envelope := gjson.ParseBytes(body)
+	if !envelope.IsObject() {
+		return false
+	}
+	for _, path := range []string{"response", "output", "usage", "status", "id", "result", "completed_at", "choices", "response_id", "input", "data", "request", "messages", "error.usage", "error.output", "error.response"} {
+		if envelope.Get(path).Exists() {
+			return false
+		}
+	}
+	for _, path := range []string{"error.code", "code", "error.type", "type"} {
+		switch strings.ToLower(strings.TrimSpace(envelope.Get(path).String())) {
+		case "", "insufficient_balance", "account_balance_insufficient", "insufficient_account_balance", "billing_error", "insufficient_quota", "permission_error", "forbidden", "error", "invalid_request_error", "upstream_error":
+		default:
+			return false
+		}
+	}
+	detail := envelope.Get("error")
+	msg := envelope.Get("message")
+	if detail.Exists() {
+		if detail.IsObject() {
+			msg = detail.Get("message")
+		} else {
+			msg = detail
+		}
+	}
+	if outer := envelope.Get("message"); detail.Exists() && outer.Exists() &&
+		(outer.Type != gjson.String || !strings.EqualFold(strings.TrimSpace(outer.Str), strings.TrimSpace(msg.Str))) {
+		return false
+	}
+	if msg.Type != gjson.String {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(msg.String())) {
+	case "insufficient account balance", "insufficient balance":
+		return !isOpenAIRequestScoped403(account, status, body) && !isCloudflareBotBlockResponse(body)
+	}
+	return false
+}
 
 // isOpenAIQuotaExhaustedResponse recognizes explicit quota codes even when the
 // provider omits a reset time. Use the same evidence for retry and replay proof.

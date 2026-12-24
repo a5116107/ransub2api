@@ -9,8 +9,9 @@
             <div class="flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.timeRange') }}:</span>
               <DateRangePicker
-                v-model:start-date="startDate"
-                v-model:end-date="endDate"
+                rolling24-hours
+                :start-date="startDate"
+                :end-date="endDate"
                 @change="onDateRangeChange"
               />
             </div>
@@ -281,7 +282,7 @@
             </p>
           </div>
           <div class="flex gap-2">
-            <button type="button" class="btn btn-secondary" :disabled="productUsageLoading" @click="loadProductModelUsage">
+            <button type="button" class="btn btn-secondary" :disabled="productUsageLoading" @click="refreshData">
               {{ t('common.refresh') }}
             </button>
             <button type="button" class="btn btn-secondary" @click="resetProductUsageFilters">
@@ -294,22 +295,23 @@
           <div class="w-full sm:w-auto sm:min-w-[220px]">
             <label class="input-label">{{ t('usage.productModels.dateRange') }}</label>
             <DateRangePicker
-              v-model:start-date="startDate"
-              v-model:end-date="endDate"
-              @change="onProductUsageDateRangeChange"
+              rolling24-hours
+              :start-date="startDate"
+              :end-date="endDate"
+              @change="onDateRangeChange"
             />
           </div>
           <div class="w-full sm:w-auto sm:min-w-[200px]">
             <label for="product-usage-key" class="input-label">{{ t('usage.productModels.key') }}</label>
-            <Select id="product-usage-key" v-model="filters.api_key_id" data-testid="product-usage-key-filter" :aria-label="t('usage.productModels.key')" :options="apiKeyOptions" @change="applyProductUsageFilters" />
+            <Select id="product-usage-key" v-model="filters.api_key_id" data-testid="product-usage-key-filter" :aria-label="t('usage.productModels.key')" :options="apiKeyOptions" @change="applyFilters" />
           </div>
           <div class="w-full sm:w-auto sm:min-w-[200px]">
             <label for="product-usage-product" class="input-label">{{ t('usage.productModels.product') }}</label>
-            <Select id="product-usage-product" v-model="filters.group_id" data-testid="product-usage-product-filter" :aria-label="t('usage.productModels.product')" :options="groupOptions" searchable @change="applyProductUsageFilters" />
+            <Select id="product-usage-product" v-model="filters.group_id" data-testid="product-usage-product-filter" :aria-label="t('usage.productModels.product')" :options="groupOptions" searchable @change="applyFilters" />
           </div>
           <div class="w-full sm:w-auto sm:min-w-[200px]">
             <label for="product-usage-model" class="input-label">{{ t('usage.productModels.model') }}</label>
-            <Select id="product-usage-model" v-model="filters.model" data-testid="product-usage-model-filter" :aria-label="t('usage.productModels.model')" :options="modelOptions" searchable creatable clearable @change="applyProductUsageFilters" />
+            <Select id="product-usage-model" v-model="filters.model" data-testid="product-usage-model-filter" :aria-label="t('usage.productModels.model')" :options="modelOptions" searchable creatable clearable @change="applyFilters" />
           </div>
         </div>
 
@@ -528,24 +530,22 @@ let chartReqSeq = 0
 let statsReqSeq = 0
 let modelStatsReqSeq = 0
 
-const formatLocalDate = (date: Date): string =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-
 const getLast24HoursRangeDates = () => {
   const end = new Date()
-  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
-  return { start: formatLocalDate(start), end: formatLocalDate(end) }
+  const start = new Date(end.getTime() - 86_400_000)
+  return { startDate: start.toISOString(), endDate: end.toISOString() }
 }
 
 const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
+  if (start.includes('T')) return 'hour'
   const startTime = new Date(`${start}T00:00:00`).getTime()
   const endTime = new Date(`${end}T00:00:00`).getTime()
   return Math.ceil((endTime - startTime) / (1000 * 60 * 60 * 24)) <= 1 ? 'hour' : 'day'
 }
 
 const defaultRange = getLast24HoursRangeDates()
-const startDate = ref(defaultRange.start)
-const endDate = ref(defaultRange.end)
+const startDate = ref(defaultRange.startDate)
+const endDate = ref(defaultRange.endDate)
 const granularity = ref<'day' | 'hour'>(getGranularityForRange(startDate.value, endDate.value))
 
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
@@ -560,8 +560,6 @@ const includeCacheRate = computed(() => showUsageCacheRate(appStore.cachedPublic
 const includeUpstreamResponseModel = computed(() => showUpstreamResponseModelToUsers(appStore.cachedPublicSettings))
 
 const filters = ref<UsageQueryParams>({
-  start_date: startDate.value,
-  end_date: endDate.value,
   request_type: undefined,
   native_compaction_v2: null,
   billing_type: null,
@@ -796,31 +794,11 @@ const formatProductUsageCount = (value: number): string =>
 const formatProductUsageCost = (value: number): string =>
   Number.isFinite(value) ? formatCurrency(value) : '—'
 
-const applyProductUsageFilters = () => {
-  productUsagePagination.page = 1
-  void loadProductModelUsage()
-}
-
-const onProductUsageDateRangeChange = (range: { startDate: string; endDate: string }) => {
-  startDate.value = range.startDate
-  endDate.value = range.endDate
-  filters.value.start_date = range.startDate
-  filters.value.end_date = range.endDate
-  granularity.value = getGranularityForRange(range.startDate, range.endDate)
-  applyProductUsageFilters()
-}
-
 const resetProductUsageFilters = () => {
-  const range = getLast24HoursRangeDates()
-  startDate.value = range.start
-  endDate.value = range.end
-  filters.value.start_date = range.start
-  filters.value.end_date = range.end
   filters.value.api_key_id = undefined
   filters.value.group_id = undefined
   filters.value.model = undefined
-  granularity.value = getGranularityForRange(range.start, range.end)
-  applyProductUsageFilters()
+  onDateRangeChange(getLast24HoursRangeDates())
 }
 
 const handleProductUsagePageChange = (page: number) => {
@@ -844,16 +822,7 @@ const refreshModelOptions = (models: ModelStat[]) => {
   modelOptionValues.value = Array.from(set).sort()
 }
 
-const applyFilters = () => {
-  pagination.page = 1
-  void loadLogs()
-  void loadStats()
-  void loadModelStats()
-  void loadChartData()
-  resetErrorRows()
-}
-
-const refreshData = () => {
+const loadData = () => {
   if (activeTab.value === 'product-models') {
     void loadProductModelUsage()
     return
@@ -865,31 +834,40 @@ const refreshData = () => {
   if (activeTab.value === 'errors') void loadErrors()
 }
 
+const applyFilters = () => {
+  pagination.page = 1
+  productUsagePagination.page = 1
+  errorPage.value = 1
+  invalidateErrorRows()
+  loadData()
+}
+
+const refreshData = () => {
+  if (startDate.value.includes('T')) {
+    const range = getLast24HoursRangeDates()
+    startDate.value = range.startDate
+    endDate.value = range.endDate
+    invalidateErrorRows()
+  }
+  loadData()
+}
+
 const resetFilters = () => {
-  const range = getLast24HoursRangeDates()
-  startDate.value = range.start
-  endDate.value = range.end
   filters.value = {
-    start_date: range.start,
-    end_date: range.end,
     request_type: undefined,
     native_compaction_v2: null,
     billing_type: null,
     billing_mode: null,
   }
-  granularity.value = getGranularityForRange(range.start, range.end)
-  applyFilters()
   if (activeTab.value === 'errors') {
     errorFilter.value = { model: '', category: '', api_key_id: null, status_code: null }
-    applyErrorFilters()
   }
+  onDateRangeChange(getLast24HoursRangeDates())
 }
 
-const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
+const onDateRangeChange = (range: { startDate: string; endDate: string }) => {
   startDate.value = range.startDate
   endDate.value = range.endDate
-  filters.value.start_date = range.startDate
-  filters.value.end_date = range.endDate
   granularity.value = getGranularityForRange(range.startDate, range.endDate)
   applyFilters()
 }
@@ -1022,7 +1000,7 @@ const exportToCSV = async () => {
     const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `usage_${exportParams.start_date}_to_${exportParams.end_date}.csv`
+    link.download = `usage_${exportParams.start_date}_to_${exportParams.end_date}.csv`.replace(/:/g, '-')
     link.click()
     window.URL.revokeObjectURL(url)
     appStore.showSuccess(t('usage.exportSuccess'))
@@ -1186,15 +1164,6 @@ const invalidateErrorRows = () => {
   errorLoading.value = false
 }
 
-const resetErrorRows = () => {
-  errorPage.value = 1
-  if (activeTab.value === 'errors') {
-    void loadErrors()
-  } else {
-    invalidateErrorRows()
-  }
-}
-
 const loadErrors = async () => {
   errorController?.abort()
   const controller = new AbortController()
@@ -1289,7 +1258,7 @@ watch(activeTab, (tab, previous) => {
   } else if (usageRefreshPending && (tab === 'usage' || tab === 'errors')) {
     usageRefreshPending = false
     void loadFilterOptions()
-    refreshData()
+    loadData()
   }
 }, { flush: 'sync' })
 
@@ -1302,7 +1271,7 @@ onMounted(() => {
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)
   void loadFilterOptions()
-  refreshData()
+  loadData()
 })
 
 onUnmounted(() => {

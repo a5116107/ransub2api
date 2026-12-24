@@ -29,7 +29,9 @@ func markQuality429Tx(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTe
 	var raw []byte
 	var seq int64
 	var revision string
-	err := tx.QueryRowContext(ctx, `SELECT quality_round_seq, quality_429_state, md5(jsonb_build_array(model_id,pelican_config)::text)
+	// The lease and completion timestamps change on every claim, even when
+	// the saved rule has not changed. Sequence gaps still break the streak.
+	err := tx.QueryRowContext(ctx, `SELECT quality_round_seq, quality_429_state, md5(jsonb_build_array(model_id,pelican_config-'_quality_latest_round')::text)
  FROM scheduled_test_plans WHERE id=$1 AND account_id=$2 AND enabled AND updated_at=$3
  AND running_until=$4 AND running_until>clock_timestamp() FOR UPDATE`, plan.ID, plan.AccountID, plan.UpdatedAt, until).Scan(&seq, &raw, &revision)
 	if err == sql.ErrNoRows {

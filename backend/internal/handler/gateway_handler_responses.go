@@ -110,6 +110,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	// （applyOpenAIReasoningEffortPolicyForRequest），合法性保持，因此走跳过校验的
 	// 变体，避免对同一份字节再全量校验一次。
 	if service.IsImageGenerationIntentForPlatformValidated("/v1/responses", reqModel, body, openAICompatibleRequestPlatform(c.Request.Context(), apiKey)) {
+		if fundingErr := apiKey.ScopedFundingError(); fundingErr != nil && service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, body) {
+			status, code, message, _ := billingErrorDetails(fundingErr)
+			h.responsesErrorResponse(c, status, code, message)
+			return
+		}
 		requestCtx = service.WithOpenAIImageGenerationIntent(requestCtx)
 	}
 	// 解析渠道级模型映射
@@ -502,6 +507,8 @@ func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastEr
 	} else if lastErr != nil && service.IsOpenAISilentRefusalErrorBody(lastErr.ResponseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		status, code, message = http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage()
+	} else if recordEmptyUpstreamPool(c, lastErr) {
+		status, code, message = http.StatusServiceUnavailable, "api_error", emptyUpstreamPoolMessage
 	} else if lastErr != nil && statusCode == http.StatusTooManyRequests {
 		status, code, message = http.StatusTooManyRequests, "rate_limit_error", "All available accounts are currently rate-limited. Please retry later."
 	}

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -447,6 +446,9 @@ func TestAntigravityCompatPreservesChatTokenLimit(t *testing.T) {
 		body string
 		want int64
 	}{
+		{name: "absent", body: `{"model":"gemini-3.1-pro-high","messages":[{"role":"user","content":"ok"}]}`, want: 8192},
+		{name: "zero", body: `{"model":"gemini-3.1-pro-high","messages":[{"role":"user","content":"ok"}],"max_tokens":0}`, want: 8192},
+		{name: "negative completion limit takes precedence", body: `{"model":"gemini-3.1-pro-high","messages":[{"role":"user","content":"ok"}],"max_tokens":12,"max_completion_tokens":-1}`, want: 8192},
 		{
 			name: "legacy max_tokens below bridge floor",
 			body: `{"model":"gemini-3.1-pro-high","messages":[{"role":"user","content":"ok"}],"max_tokens":8}`,
@@ -496,27 +498,6 @@ func TestAntigravityCompatPreservesChatTokenLimit(t *testing.T) {
 		})
 	}
 }
-
-func TestPreserveChatCompletionTokenLimitIgnoresAbsentAndNonPositiveValues(t *testing.T) {
-	tests := []struct {
-		name    string
-		request apicompat.ChatCompletionsRequest
-	}{
-		{name: "absent"},
-		{name: "zero max_tokens", request: apicompat.ChatCompletionsRequest{MaxTokens: antigravityCompatIntPtr(0)}},
-		{name: "negative max_completion_tokens takes precedence", request: apicompat.ChatCompletionsRequest{MaxTokens: antigravityCompatIntPtr(12), MaxCompletionTokens: antigravityCompatIntPtr(-1)}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			claudeRequest := &apicompat.AnthropicRequest{MaxTokens: 99}
-			preserveChatCompletionTokenLimit(&tt.request, claudeRequest)
-			require.Equal(t, 99, claudeRequest.MaxTokens)
-		})
-	}
-}
-
-func antigravityCompatIntPtr(v int) *int { return &v }
 
 func TestAntigravityCompatRoutesByMappedModelFamily(t *testing.T) {
 	gin.SetMode(gin.TestMode)

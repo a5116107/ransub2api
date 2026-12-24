@@ -76,6 +76,12 @@
                   class="settings-tab-badge"
                 />
                 <NewFeatureBadge
+                  v-if="tab.key === 'gateway' && balanceMerge"
+                  :notice-id="NEW_FEATURE_NOTICES.balanceMergeSettlement"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
                   v-if="tab.key === 'payment'"
                   :notice-id="NEW_FEATURE_NOTICES.bepusdtPayment"
                   :user-id="authStore.user?.id"
@@ -4608,6 +4614,68 @@
 
         <!-- Tab: Gateway — Claude Code, Scheduling -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
+          <div class="card">
+            <div
+              class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
+            >
+              <h2 id="settings-section-balance-merge-settlement" tabindex="-1" class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.balanceMergeSettlement.title") }}
+                <NewFeatureBadge v-if="balanceMerge" :notice-id="NEW_FEATURE_NOTICES.balanceMergeSettlement" :user-id="authStore.user?.id" class="ml-2 align-middle" />
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.balanceMergeSettlement.description") }}
+              </p>
+            </div>
+            <div v-if="balanceMerge" class="space-y-4 p-6">
+              <div class="flex items-center justify-between gap-4">
+                <div>
+                  <label
+                    for="balance-merge-settlement-toggle"
+                    class="text-sm font-medium text-gray-700 dark:text-gray-300"
+                  >
+                    {{ t("admin.settings.balanceMergeSettlement.enabled") }}
+                  </label>
+                  <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.balanceMergeSettlement.enabledHint") }}
+                  </p>
+                </div>
+                <Toggle
+                  id="balance-merge-settlement-toggle"
+                  v-model="balanceMerge.enabled"
+                  :disabled="saving"
+                  data-testid="balance-merge-settlement-toggle"
+                  :aria-label="t('admin.settings.balanceMergeSettlement.enabled')"
+                />
+              </div>
+              <div>
+                <label
+                  class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
+                  for="balance-merge-settlement-user-ids"
+                >
+                  {{ t("admin.settings.balanceMergeSettlement.userIds") }}
+                </label>
+                <input
+                  id="balance-merge-settlement-user-ids"
+                  v-model="balanceMerge.userIDsText"
+                  :disabled="saving"
+                  aria-describedby="balance-merge-settlement-user-ids-hint"
+                  type="text"
+                  class="input w-full font-mono text-sm"
+                  data-testid="balance-merge-settlement-user-ids"
+                  :placeholder="
+                    t('admin.settings.balanceMergeSettlement.userIdsPlaceholder')
+                  "
+                />
+                <p id="balance-merge-settlement-user-ids-hint" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.balanceMergeSettlement.userIdsHint") }}
+                </p>
+              </div>
+            </div>
+            <p v-else class="p-6 text-sm text-gray-600 dark:text-gray-300">
+              {{ t("admin.settings.balanceMergeSettlement.unavailable") }}
+            </p>
+          </div>
+
           <!-- Claude Code Settings -->
           <div class="card">
             <div
@@ -4736,9 +4804,9 @@
                   <div
                     v-for="(row, i) in codexFingerprintRows"
                     :key="`codex-fp-${i}`"
-                    class="mb-2 flex items-center gap-2"
+                    class="mb-2 flex flex-wrap items-center gap-2"
                   >
-                    <select v-model="row.type" class="input w-32 text-sm">
+                    <select v-model="row.type" class="input w-full text-sm sm:w-32">
                       <option value="header_exact">{{ t("admin.settings.gatewayForwarding.codexFpTypeHeaderExact") }}</option>
                       <option value="header_prefix">{{ t("admin.settings.gatewayForwarding.codexFpTypeHeaderPrefix") }}</option>
                       <option value="body_path">{{ t("admin.settings.gatewayForwarding.codexFpTypeBodyPath") }}</option>
@@ -4746,10 +4814,10 @@
                     <input
                       v-model="row.match"
                       type="text"
-                      class="input flex-1 font-mono text-sm"
+                      class="input min-w-0 flex-auto basis-full font-mono text-sm sm:flex-1"
                       :placeholder="t('admin.settings.gatewayForwarding.codexFpMatchPlaceholder')"
                     />
-                    <label class="flex shrink-0 items-center gap-1 text-xs text-gray-600 dark:text-gray-400">
+                    <label class="flex min-w-0 items-center gap-1 text-xs text-gray-600 dark:text-gray-400">
                       <input v-model="row.required" type="checkbox" />
                       {{ t("admin.settings.gatewayForwarding.codexFpRequired") }}
                     </label>
@@ -4806,12 +4874,12 @@
                   <div
                     v-for="(row, i) in codexBlacklistRows"
                     :key="`codex-bl-${i}`"
-                    class="mb-2 flex gap-2"
+                    class="mb-2 flex flex-wrap gap-2"
                   >
                     <input
                       v-model="row.originator"
                       type="text"
-                      class="input w-1/3 font-mono text-sm"
+                      class="input w-full font-mono text-sm sm:w-1/3"
                       :placeholder="
                         t(
                           'admin.settings.gatewayForwarding.codexOriginatorPlaceholder',
@@ -4821,7 +4889,7 @@
                     <input
                       v-model="row.uaContains"
                       type="text"
-                      class="input flex-1 font-mono text-sm"
+                      class="input min-w-0 flex-auto basis-full font-mono text-sm sm:flex-1"
                       :placeholder="
                         t(
                           'admin.settings.gatewayForwarding.codexUaContainsPlaceholder',
@@ -4857,12 +4925,12 @@
                   <div
                     v-for="(row, i) in codexWhitelistRows"
                     :key="`codex-wl-${i}`"
-                    class="mb-2 flex gap-2"
+                    class="mb-2 flex flex-wrap gap-2"
                   >
                     <input
                       v-model="row.originator"
                       type="text"
-                      class="input w-1/3 font-mono text-sm"
+                      class="input w-full font-mono text-sm sm:w-1/3"
                       :placeholder="
                         t(
                           'admin.settings.gatewayForwarding.codexOriginatorPlaceholder',
@@ -4872,7 +4940,7 @@
                     <input
                       v-model="row.uaContains"
                       type="text"
-                      class="input flex-1 font-mono text-sm"
+                      class="input min-w-0 flex-auto basis-full font-mono text-sm sm:flex-1"
                       :placeholder="
                         t(
                           'admin.settings.gatewayForwarding.codexUaContainsPlaceholder',
@@ -4880,7 +4948,7 @@
                       "
                     />
                     <label
-                      class="flex shrink-0 items-center gap-1 text-xs text-gray-600 dark:text-gray-400"
+                      class="flex min-w-0 items-center gap-1 text-xs text-gray-600 dark:text-gray-400"
                       :title="
                         t(
                           'admin.settings.gatewayForwarding.codexWhitelistSkipFingerprintTooltip',
@@ -7223,10 +7291,18 @@
                     <label
                       class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400"
                     >
-                      {{ t("admin.settings.customMenu.url") }}
+                      <select class="input" :value="item.url?.startsWith('oauth:') ? 'oauth' : 'url'"
+                        @change="item.url = ($event.target as HTMLSelectElement).value === 'oauth' ? 'oauth:' : ''">
+                        <option value="url">{{ t("admin.settings.customMenu.url") }}</option>
+                        <option v-if="!authStore.isSimpleMode" value="oauth">{{ t('apps.title') }} · Client ID</option>
+                      </select>
                     </label>
                     <input
-                      v-model="item.url"
+                      v-if="item.url?.startsWith('oauth:')" class="input font-mono text-sm" placeholder="Client ID"
+                      :value="item.url.slice(6)" @input="item.url = 'oauth:' + ($event.target as HTMLInputElement).value.trim()"
+                    />
+                    <input
+                      v-else v-model="item.url"
                       type="url"
                       class="input font-mono text-sm"
                       :placeholder="
@@ -8150,7 +8226,7 @@
           </div>
         </div>
 
-        <!-- Affiliate (邀请返利) feature card -->
+        <!-- Invitations and reseller pricing -->
         <div class="card">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
             <h2 id="settings-section-features-affiliate" tabindex="-1" class="text-lg font-semibold text-gray-900 dark:text-white">
@@ -8171,6 +8247,18 @@
                 </p>
               </div>
               <Toggle v-model="form.affiliate_enabled" />
+            </div>
+
+            <div v-if="typeof agentSales === 'boolean'" class="flex items-center justify-between gap-4">
+              <div>
+                <label for="agent-reseller-enabled" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.features.affiliate.sales') }}
+                </label>
+                <p id="agent-reseller-hint" class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.features.affiliate.salesHint') }}
+                </p>
+              </div>
+              <Toggle id="agent-reseller-enabled" v-model="agentSales" aria-describedby="agent-reseller-hint" />
             </div>
 
             <div v-if="form.affiliate_enabled" class="space-y-6">
@@ -9859,6 +9947,32 @@ function handleSettingsTabKeydown(event: KeyboardEvent, tab: SettingsTab): void 
 const { copyToClipboard } = useClipboard();
 
 const saving = ref(false);
+const agentSales = ref<boolean>();
+
+// Missing IDs must never turn a partial or older response into an all-user policy.
+const balanceMerge = ref<{ enabled: boolean; userIDsText: string } | null>(null);
+function readBalanceMerge(settings: SystemSettings) {
+  const enabled = settings.balance_merge_settlement_enabled;
+  const ids = settings.balance_merge_settlement_user_ids;
+  if (typeof enabled !== "boolean" || !Array.isArray(ids) ||
+      !ids.every(id => Number.isSafeInteger(id) && id > 0)) return null;
+  return { enabled, userIDsText: [...new Set(ids)].join(", ") };
+}
+
+function parseBalanceMergeUserIDs(text: string): number[] | null {
+  if (!text.trim()) return [];
+  const parts = text.split(/[\s,，]+/).filter(Boolean);
+  if (!parts.length) return null;
+  const ids = new Set<number>();
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null;
+    const id = Number(part);
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    ids.add(id);
+  }
+  return [...ids];
+}
+
 const testingSmtp = ref(false);
 const sendingTestEmail = ref(false);
 const smtpPasswordManuallyEdited = ref(false);
@@ -11807,6 +11921,8 @@ async function loadSettings() {
   loadFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
+    balanceMerge.value = readBalanceMerge(settings);
+    agentSales.value = settings.agent_reseller_enabled;
     settings.balance_forecast_enabled ??= false;
     settings.balance_forecast_threshold_hours ??= 12;
     settings.balance_forecast_max_notifications ??= 3;
@@ -12091,6 +12207,11 @@ const siteBillingModeHint = computed(() =>
 );
 
 async function saveSettings() {
+  const mergeIDs = balanceMerge.value ? parseBalanceMergeUserIDs(balanceMerge.value.userIDsText) : [];
+  if (mergeIDs === null) {
+    appStore.showError(t("admin.settings.balanceMergeSettlement.invalidUserIds"));
+    return;
+  }
   if (!Number.isFinite(form.balance_forecast_threshold_hours) || form.balance_forecast_threshold_hours <= 0 || form.balance_forecast_threshold_hours > 168 || !Number.isInteger(form.balance_forecast_max_notifications) || form.balance_forecast_max_notifications < 1 || form.balance_forecast_max_notifications > 10) {
     appStore.showError(t('admin.settings.balanceForecast.invalid'));
     return;
@@ -12292,7 +12413,15 @@ async function saveSettings() {
       return;
     }
 
+    const mergeChanged = balanceMerge.value && (
+      balanceMerge.value.enabled !== form.balance_merge_settlement_enabled ||
+      mergeIDs.join(",") !== [...new Set(form.balance_merge_settlement_user_ids)].join(",")
+    );
     const payload: UpdateSettingsRequest = {
+      ...(mergeChanged && balanceMerge.value ? {
+        balance_merge_settlement_enabled: balanceMerge.value.enabled,
+        balance_merge_settlement_user_ids: mergeIDs,
+      } : {}),
       prism_browser_enabled: form.prism_browser_enabled,
       excel_bps_enabled: form.excel_bps_enabled,
       prism_browser_base_url: form.prism_browser_base_url,
@@ -12648,8 +12777,10 @@ async function saveSettings() {
         max_open_per_user: Number(form.support_ticket_config.max_open_per_user) || 5,
         notice: form.support_ticket_config.notice,
       },
-      // Affiliate (邀请返利) feature switch
       affiliate_enabled: form.affiliate_enabled,
+      ...(typeof agentSales.value === "boolean" && agentSales.value !== form.agent_reseller_enabled
+        ? { agent_reseller_enabled: agentSales.value }
+        : {}),
       allow_user_view_error_requests: form.allow_user_view_error_requests,
       usage_show_long_context_badge: form.usage_show_long_context_badge,
       usage_show_cache_rate: form.usage_show_cache_rate,
@@ -12717,6 +12848,14 @@ async function saveSettings() {
 
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
+    );
+    agentSales.value = updated.agent_reseller_enabled;
+    const salesConfirmed = payload.agent_reseller_enabled === undefined ||
+      updated.agent_reseller_enabled === payload.agent_reseller_enabled;
+    balanceMerge.value = readBalanceMerge(updated);
+    const mergeConfirmed = !mergeChanged || (
+      balanceMerge.value?.enabled === payload.balance_merge_settlement_enabled &&
+      balanceMerge.value?.userIDsText === mergeIDs.join(", ")
     );
     savedPaymentFeeRate.value = updated.payment_recharge_fee_rate ?? savedPaymentFeeRate.value;
     adminSettingsStore.smartOpsHiddenMenuItems = [...(updated.smart_ops_hidden_menu_items ?? DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS)];
@@ -12802,7 +12941,13 @@ async function saveSettings() {
     // Refresh cached settings so sidebar/header update immediately
     await appStore.fetchPublicSettings(true);
     await adminSettingsStore.fetch(true);
-    if (wsOk) {
+    if (!mergeConfirmed) {
+      appStore.showError(t("admin.settings.balanceMergeSettlement.unconfirmed"));
+    }
+    if (!salesConfirmed) {
+      appStore.showError(t("admin.settings.features.affiliate.salesUnconfirmed"));
+    }
+    if (wsOk && mergeConfirmed && salesConfirmed) {
       appStore.showSuccess(t("admin.settings.settingsSaved"));
     }
   } catch (error: unknown) {

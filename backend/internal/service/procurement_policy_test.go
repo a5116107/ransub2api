@@ -172,30 +172,43 @@ func TestProcurementWSSendsUseTheAdmittedTurnPrice(t *testing.T) {
 
 func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 	for _, mode := range []string{OpenAIWSIngressModePassthrough, OpenAIWSIngressModeCtxPool, OpenAIWSIngressModeHTTPBridge} {
-		for _, scenario := range []string{
-			"pass", "account-remap", "next-key", "mapped-key-expired",
-			"mapped-key-cheap", "composite-account-remap", "composite-next-key", "composite-mapped-key-expired",
-			"composite-mapped-key-cheap", "mapped-key", "mapped-key-channel", "mapped-channel",
-			"mapped-channel-stale", "composite-mapped-key", "composite-mapped-key-channel", "composite-mapped-channel",
-			"composite-mapped-channel-stale", "model-switch", "key-model-mismatch", "captured-response-billing",
-			"late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook",
-			"missing-model", "disable", "canceled", "stale",
-			"wrong-group", "tools", "fast", "free-fast",
-			"composite-pass", "composite-parent-cheap", "composite-member-cheap", "composite-next-cheap",
-			"composite-next-expensive", "composite-free-fast", "composite-tools", "composite-wrong-protocol",
-			"composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch", "composite-canceled",
-			"composite-foreign-cheap", "composite-foreign-high-first", "composite-next-foreign", "functions-pass",
-			"functions-history", "functions-scope-switch", "functions-late-ceiling", "functions-stale",
-			"functions-tools", "functions-fast", "functions-free-fast", "functions-wrong-protocol",
-			"functions-canceled", "composite-functions-pass", "composite-functions-free-fast", "composite-functions-late-ceiling",
-		} {
+		scenarios := []string{
+			"pass", "account-remap", "next-key", "mapped-key-expired", "mapped-key-cheap",
+			"composite-account-remap", "composite-next-key", "composite-mapped-key-expired", "composite-mapped-key-cheap",
+			"account-map", "account-wrong-protocol", "account-wrong-wire-key", "account-withdrawn", "account-requested", "account-channel", "account-requested-cheap",
+			"account-channel-cheap", "account-requested-drop", "composite-account-requested", "composite-account-channel", "composite-account-requested-cheap",
+			"composite-account-channel-cheap", "composite-account-requested-drop", "account-missing", "account-revoked", "composite-account-map",
+			"composite-account-missing", "mapped-key", "mapped-key-channel", "mapped-channel", "mapped-channel-stale",
+			"composite-mapped-key", "composite-mapped-key-channel", "composite-mapped-channel", "composite-mapped-channel-stale", "model-switch",
+			"key-model-mismatch", "captured-response-billing", "configured-response", "configured-upstream", "late-ceiling", "wrong-protocol", "wrong-wire-key",
+			"no-hook", "missing-model", "disable", "canceled", "stale",
+			"wrong-group", "tools", "fast", "free-fast", "composite-pass",
+			"composite-parent-cheap", "composite-member-cheap", "composite-next-cheap", "composite-next-expensive", "composite-free-fast",
+			"composite-tools", "composite-wrong-protocol", "composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch",
+			"composite-canceled", "composite-foreign-cheap", "composite-foreign-high-first", "composite-next-foreign", "functions-pass",
+			"functions-history", "functions-scope-switch", "functions-late-ceiling", "functions-stale", "functions-tools",
+			"functions-fast", "functions-free-fast", "functions-wrong-protocol", "functions-canceled", "composite-functions-pass",
+			"composite-functions-free-fast", "composite-functions-late-ceiling",
+		}
+		if mode != OpenAIWSIngressModeHTTPBridge {
+			scenarios = append(scenarios, "mapped-below-threshold", "mapped-size-bridge", "mapped-smart-bridge")
+		} else {
+			scenarios = append(scenarios, "mapped-fixed-bridge")
+		}
+		for _, scenario := range scenarios {
 			t.Run(mode+"/"+scenario, func(t *testing.T) {
 				composite := strings.HasPrefix(scenario, "composite-")
 				scenario := strings.TrimPrefix(scenario, "composite-")
 				functions := strings.HasPrefix(scenario, "functions-")
 				scenario = strings.TrimPrefix(scenario, "functions-")
 				mappedTurn := strings.HasPrefix(scenario, "mapped-")
-				var writes atomic.Int32
+				dynamicBridge := scenario == "mapped-size-bridge" || scenario == "mapped-smart-bridge"
+				dispatchCheck := dynamicBridge || scenario == "mapped-below-threshold" || scenario == "mapped-fixed-bridge"
+				accountMapping := strings.HasPrefix(scenario, "account-") && scenario != "account-remap"
+				accountSale := strings.HasPrefix(scenario, "account-requested") || strings.HasPrefix(scenario, "account-channel")
+				cheapSale := accountSale && strings.HasSuffix(scenario, "-cheap")
+				var writes, httpWrites, successfulTurns atomic.Int32
+				var bridgeErr error
 				var sent, completed [2]atomic.Pointer[string]
 				recordSend := func(reader io.Reader) {
 					var request struct{ Model string }
@@ -208,7 +221,8 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				}
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					terminal := []byte(`{"type":"response.completed","response":{"id":"resp_cost","status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}`)
-					if mode == OpenAIWSIngressModeHTTPBridge {
+					if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+						httpWrites.Add(1)
 						recordSend(r.Body)
 						w.Header().Set("Content-Type", "text/event-stream")
 						_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", terminal)
@@ -259,6 +273,19 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				groupPlatforms := map[int64]string{in.Product.ID: PlatformOpenAI, billingGroup.ID: billingGroup.Platform}
 				routeModel := "gpt-fixture"
 				channelMapping := ChannelMappingResult{}
+				responsePriced := scenario == "configured-response"
+				sourceCheck := responsePriced || scenario == "configured-upstream"
+				if sourceCheck {
+					// Same model, route and ceiling: only the actual channel billing source changes.
+					source := BillingModelSourceUpstream
+					if responsePriced {
+						source = BillingModelSourceResponse
+					}
+					channel := Channel{ID: 22, Status: StatusActive, GroupIDs: []int64{billingGroup.ID}, BillingModelSource: source}
+					channels.cache.Store(populateChannelCache([]Channel{channel}, groupPlatforms))
+					channelMapping = channels.ResolveChannelMapping(WithResolvedTargetPlatform(t.Context(), PlatformOpenAI), billingGroup.ID, routeModel)
+					require.Equal(t, ChannelMappingResult{ChannelID: channel.ID, MappedModel: routeModel, BillingModelSource: source}, channelMapping)
+				}
 				if mappedTurn {
 					if scenario == "mapped-key" || scenario == "mapped-key-expired" || scenario == "mapped-key-cheap" {
 						routeModel = "gpt-next"
@@ -274,14 +301,32 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				}
 				account := in.Account
 				account.Credentials["base_url"], account.Credentials["api_key"] = upstream.URL, "sk-test"
-				if scenario == "wrong-wire-key" {
+				if scenario == "wrong-wire-key" || scenario == "account-wrong-wire-key" {
 					account.Credentials["api_key"] = "not-the-wire-key"
 				}
 				account.Extra["openai_apikey_responses_websockets_v2_mode"] = mode
-				account.Extra["openai_passthrough"], account.Extra["openai_responses_supported"] = true, true
+				account.Extra["openai_responses_supported"] = true
+				account.Extra["openai_passthrough"] = !sourceCheck && !dispatchCheck && !accountMapping && !(mappedTurn && mode == OpenAIWSIngressModeHTTPBridge)
 				if scenario == "account-remap" {
 					account.Credentials["model_mapping"] = map[string]any{"gpt-fixture": "gpt-next"}
 					account.Extra["openai_passthrough"] = mode == OpenAIWSIngressModePassthrough
+				}
+				if accountMapping {
+					if accountSale {
+						channel := Channel{ID: 22, Status: StatusActive, GroupIDs: []int64{billingGroup.ID}, BillingModelSource: BillingModelSourceRequested}
+						if strings.HasPrefix(scenario, "account-channel") {
+							channel.BillingModelSource = BillingModelSourceChannelMapped
+							channel.ModelMapping = map[string]map[string]string{PlatformOpenAI: {routeModel: "channel-alias"}}
+							channels.pricingService.pricingData["channel-alias"] = channels.pricingService.pricingData[routeModel]
+							card.Models = []string{"channel-alias"}
+						}
+						if cheapSale {
+							billingGroup.ModelPricing = []ChannelModelPricing{card}
+						}
+						channels.cache.Store(populateChannelCache([]Channel{channel}, groupPlatforms))
+					}
+					channelMapping = channels.ResolveChannelMapping(WithResolvedTargetPlatform(t.Context(), PlatformOpenAI), billingGroup.ID, routeModel)
+					account.Credentials["model_mapping"] = map[string]any{channelMapping.MappedModel: "gpt-next"}
 				}
 				snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
 				entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
@@ -289,7 +334,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				if mode == OpenAIWSIngressModeHTTPBridge {
 					protocol = "responses_http"
 				}
-				if scenario == "wrong-protocol" {
+				if scenario == "wrong-protocol" || scenario == "account-wrong-protocol" {
 					if protocol == "responses_http" {
 						protocol = "responses_ws_v2"
 					} else {
@@ -306,7 +351,20 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				}
 				nextEntry := maps.Clone(entry)
 				nextEntry["model"] = "gpt-next"
-				snapshot.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*snapshot.ReceivedAt, entry, nextEntry)
+				entries := []map[string]any{entry, nextEntry}
+				if dispatchCheck {
+					// Both protocols have a valid ceiling for the same mapped model.
+					// A rejection must come from the actual route, not a missing price.
+					httpEntry := maps.Clone(nextEntry)
+					nextEntry["protocol"], httpEntry["protocol"] = "responses_ws_v2", "responses_http"
+					entries = []map[string]any{nextEntry, httpEntry}
+				} else if accountMapping {
+					entries = entries[1:]
+					if scenario == "account-missing" {
+						entries = []map[string]any{entry}
+					}
+				}
+				snapshot.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*snapshot.ReceivedAt, entries...)
 				if functions {
 					assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["schema_version"] = 4
 				}
@@ -317,6 +375,16 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				svc := newOpenAIGatewayServiceWithSettings(t, nil)
 				svc.cfg, svc.channelService = passthroughLifecycleConfig(), channels
 				svc.cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds = 5
+				if dynamicBridge || scenario == "mapped-below-threshold" {
+					ws := &svc.cfg.Gateway.OpenAIWS
+					ws.HTTPBridgeEnabled, ws.HTTPBridgeThresholdBytes = true, 1<<20
+					switch scenario {
+					case "mapped-size-bridge":
+						ws.HTTPBridgeThresholdBytes = 1
+					case "mapped-smart-bridge":
+						ws.SmartProtocol = config.GatewayOpenAIWSSmartProtocolConfig{Enabled: true, Mode: "http"}
+					}
+				}
 				svc.cache, svc.toolCorrector = &stubGatewayCache{}, NewCodexToolCorrector()
 				svc.httpUpstream, svc.accountRepo, svc.requireLatestTurnAdmission = availabilityWSHTTPUpstream{client: upstream.Client()}, repo, true
 				if composite {
@@ -324,11 +392,25 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				}
 				defer svc.getOpenAIWSConnPool().Close()
 				parent := WithOpenAIWSTurnBillingModel(WithResolvedTargetPlatform(profitControlTestCtx(billingGroup), PlatformOpenAI), "gpt-fixture", routeModel, channelMapping)
+				if sourceCheck {
+					require.Equal(t, !responsePriced, parent.Value(openAIWSTurnBillingSourceCtxKey{}))
+				}
 				if scenario == "missing-model" {
 					parent = context.WithValue(parent, ctxkey.RequestedPublicModel, "")
 				}
 				priced, _ := svc.WithOpenAIRequestPricingContext(parent, &in.Product.ID)
-				assertions.Type[*openAIProfitControlGate](t, priced.Value(openAIProfitControlGateCtxKey{})).procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
+				gate := assertions.Type[*openAIProfitControlGate](t, priced.Value(openAIProfitControlGateCtxKey{}))
+				gate.procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
+				var checkedHTTP atomic.Bool
+				if dynamicBridge {
+					evaluate := gate.textCost
+					gate.textCost = func(ctx context.Context, a *Account, scope *AvailabilityRequestScope) *ProcurementComponentPricePreview {
+						if ctx.Value(procurementActualScopeKey{}) != nil && scope != nil && scope.Protocol == "responses_http" && scope.Model == "gpt-next" {
+							checkedHTTP.Store(true)
+						}
+						return evaluate(ctx, a, scope)
+					}
+				}
 				live, cancel := context.WithCancel(priced)
 				defer cancel()
 				var prices sync.Map
@@ -340,7 +422,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						if scenario == "next-key" && turn == 2 {
 							return "gpt-next", nil
 						}
-						if mappedTurn {
+						if mappedTurn || accountSale {
 							if scenario == "mapped-channel-stale" && turn > 1 {
 								changed := Channel{ID: 22, Status: StatusActive, GroupIDs: []int64{billingGroup.ID}, BillingModelSource: BillingModelSourceChannelMapped,
 									ModelMapping: map[string]map[string]string{PlatformOpenAI: {routeModel: "gpt-unknown"}}}
@@ -359,7 +441,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						case "mapped-key-cheap":
 							card.Models = []string{"gpt-next"}
 							group.ModelPricing = []ChannelModelPricing{card}
-						case "next-cheap", "next-expensive":
+						case "next-cheap", "next-expensive", "account-requested-drop":
 							if scenario == "next-expensive" {
 								card.InputPrice = &expensive
 							}
@@ -396,6 +478,12 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 							gate.procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
 						}
 						prices.Store(turn, next)
+						if scenario == "account-revoked" {
+							updated := *account
+							updated.Credentials = maps.Clone(account.Credentials)
+							delete(updated.Credentials, "model_mapping")
+							repo.account.Store(&updated)
+						}
 						if scenario == "late-ceiling" || scenario == "stale" || scenario == "mapped-key-expired" || scenario == "wrong-group" || scenario == "disable" {
 							updated := *account
 							updated.Extra = maps.Clone(account.Extra)
@@ -434,6 +522,12 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						return WithOpenAIAdmittedTurnPricing(ctx, assertions.Type[context.Context](t, price)), nil
 					},
 					AfterTurn: func(turn int, result *OpenAIForwardResult, err error) {
+						if dynamicBridge {
+							bridgeErr = err // Captured before smart dispatch normalizes the client close.
+						}
+						if result != nil && err == nil {
+							successfulTurns.Add(1)
+						}
 						if turn > 0 && turn < 3 {
 							finalized[turn].Add(1)
 							if err == nil && result != nil {
@@ -451,28 +545,42 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					hooks.TurnPricingContext = nil
 				}
 				body := `{"type":"response.create","model":"gpt-fixture","input":"fixture"}`
+				if dispatchCheck {
+					body = strings.TrimSuffix(body, "}") + `,"store":true}`
+				}
 				if functions {
 					body = strings.TrimSuffix(body, "}") + `,"tools":[{"type":"function","name":"lookup"}]}`
 				}
 				if scenario == "fast" || scenario == "free-fast" {
 					body = strings.TrimSuffix(body, "}") + `,"service_tier":"priority"}`
 				}
-				blockedMapping := mode == OpenAIWSIngressModeHTTPBridge && mappedTurn || scenario == "account-remap" && mode != OpenAIWSIngressModePassthrough
-				if scenario == "pass" || scenario == "no-hook" || scenario == "account-remap" || mappedTurn {
+				accountMode := mode == OpenAIWSIngressModeCtxPool || mode == OpenAIWSIngressModeHTTPBridge
+				blockedMapping := scenario == "account-remap" && mode != OpenAIWSIngressModePassthrough
+				if sourceCheck || scenario == "account-remap" || scenario == "pass" || scenario == "no-hook" || (scenario == "account-map" || scenario == "account-withdrawn" || accountSale && !cheapSale) && accountMode || mappedTurn {
 					request := httptest.NewRequest(http.MethodGet, "wss://fixture.example/v1/responses", nil)
 					forwardModel := "gpt-fixture"
-					if mappedTurn {
+					if mappedTurn || accountSale {
 						forwardModel = channelMapping.MappedModel
 					}
 					candidate := svc.WithUpstreamBillingWSCandidateRequest(priced, request, []byte(body), forwardModel, nil)
 					metadata, _ := candidate.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
 					require.NotNil(t, metadata.scope)
 					require.True(t, metadata.policyKnown)
-					gate := assertions.Type[*openAIProfitControlGate](t, priced.Value(openAIProfitControlGateCtxKey{}))
-					if blockedMapping {
+					// A pool size decision is ambiguous until normalization. Smart HTTP
+					// and passthrough size decisions are already fixed at selection.
+					if blockedMapping || responsePriced || dynamicBridge && (scenario == "mapped-smart-bridge" || mode == OpenAIWSIngressModePassthrough) {
 						require.Equal(t, "procurement_text_cost_unavailable", procurementTextCostVetoReason(candidate, gate, account))
 					} else {
-						require.Empty(t, procurementTextCostVetoReason(candidate, gate, account), "qualified WS supply must not be rejected by the candidate-only descriptor")
+						require.Empty(t, procurementTextCostVetoReason(candidate, gate, account))
+					}
+					if scenario == "account-withdrawn" {
+						updated := *account
+						updated.Extra = maps.Clone(account.Extra)
+						fresh := decodeUpstreamBillingProbeSnapshot(account.Extra)
+						fresh.Data = maps.Clone(fresh.Data)
+						fresh.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*fresh.ReceivedAt, entry)
+						updated.Extra[UpstreamBillingProbeExtraKey] = fresh
+						repo.account.Store(&updated)
 					}
 				}
 				server, done := startPassthroughLifecycleServer(t, live, svc, account, hooks)
@@ -480,7 +588,8 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				client := dialPassthroughLifecycleClientWithPayload(t, server, body)
 				defer func() { _ = client.CloseNow() }()
 				_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
-				firstRejected := scenario == "parent-cheap" || scenario == "foreign-high-first" || scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" || blockedMapping
+				firstRejected := blockedMapping || responsePriced || dynamicBridge || scenario == "parent-cheap" || scenario == "foreign-high-first" || scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" ||
+					accountMapping && (!accountMode || scenario == "account-withdrawn" || scenario == "account-wrong-protocol" || scenario == "account-wrong-wire-key" || scenario == "account-missing" || cheapSale)
 				if firstRejected {
 					require.Error(t, err)
 					require.Zero(t, writes.Load(), "no protocol or turn proof means no generation")
@@ -511,7 +620,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					require.NoError(t, err)
 					_, err = readPassthroughLifecycleFrame(t, client, 3*time.Second)
 					if scenario == "next-key" && mode == OpenAIWSIngressModeHTTPBridge || scenario == "mapped-key-expired" || scenario == "mapped-key-cheap" ||
-						scenario == "next-cheap" || scenario == "next-foreign" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" || scenario == "scope-switch" || scenario == "mapped-channel-stale" {
+						scenario == "account-requested-drop" || scenario == "next-cheap" || scenario == "next-foreign" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" || scenario == "scope-switch" || scenario == "mapped-channel-stale" || scenario == "account-revoked" {
 						require.Error(t, err)
 						require.EqualValues(t, 1, writes.Load(), "a rejected second turn must not generate")
 					} else {
@@ -526,7 +635,30 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						require.NoError(t, terminalErr)
 					} else {
 						var denied *OpenAITurnAdmissionError
-						if errors.As(terminalErr, &denied) {
+						if dynamicBridge || responsePriced {
+							admissionErr := terminalErr
+							if dynamicBridge {
+								require.True(t, checkedHTTP.Load(), "must check the actual mapped HTTP request")
+								admissionErr = bridgeErr
+							}
+							require.ErrorAs(t, admissionErr, &denied)
+							require.Equal(t, "procurement_text_cost_unavailable", denied.Reason)
+							if scenario == "mapped-smart-bridge" {
+								var closeErr *OpenAIWSClientCloseError
+								require.ErrorAs(t, terminalErr, &closeErr)
+								require.Equal(t, coderws.StatusInternalError, closeErr.StatusCode())
+							} else if dynamicBridge {
+								require.ErrorIs(t, terminalErr, denied)
+							}
+							require.EqualValues(t, 1, finalized[1].Load())
+							require.Zero(t, successfulTurns.Load())
+						} else if scenario == "account-revoked" && !firstRejected {
+							require.ErrorAs(t, terminalErr, &denied)
+							require.Equal(t, "account_binding_changed", denied.Reason)
+						} else if accountMode && (cheapSale || scenario == "account-requested-drop") {
+							require.ErrorAs(t, terminalErr, &denied)
+							require.Equal(t, "procurement_text_cost_failed", denied.Reason)
+						} else if errors.As(terminalErr, &denied) {
 							require.Contains(t, []string{"procurement_text_cost_unavailable", "procurement_text_cost_failed", "profit_upstream_rate_unavailable", "turn_pricing_unavailable"}, denied.Reason)
 						} else {
 							require.ErrorIs(t, terminalErr, context.Canceled)
@@ -541,13 +673,21 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						continue
 					}
 					want := "gpt-fixture"
-					if mappedTurn || i == 1 && (scenario == "model-switch" || scenario == "next-key") {
+					if accountMapping || mappedTurn || i == 1 && (scenario == "model-switch" || scenario == "next-key") {
 						want = "gpt-next"
 					}
 					require.Equal(t, &want, sent[i].Load(), "wire model on turn %d", i+1)
 					require.Equal(t, &want, completed[i].Load(), "usage model on turn %d", i+1)
 				}
 				if !firstRejected {
+					if dispatchCheck || sourceCheck {
+						require.EqualValues(t, 2, successfulTurns.Load())
+						if mode == OpenAIWSIngressModeHTTPBridge {
+							require.EqualValues(t, 2, httpWrites.Load())
+						} else {
+							require.Zero(t, httpWrites.Load())
+						}
+					}
 					require.EqualValues(t, 1, finalized[1].Load())
 					require.EqualValues(t, 1, finalized[2].Load())
 				}

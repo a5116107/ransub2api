@@ -64,3 +64,24 @@ func TestCustomMenuLocalizedLabelsUseCharacterLimit(t *testing.T) {
 	rejected := doUpdateSettings(t, h, map[string]any{"custom_menu_items": menuItem(strings.Repeat("界", 51))}, nil)
 	require.Equal(t, http.StatusBadRequest, rejected.Code, rejected.Body.String())
 }
+
+func TestCustomMenuOAuthClient(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	update := func(target string) *httptest.ResponseRecorder {
+		return doUpdateSettings(t, h, map[string]any{"custom_menu_items": []map[string]any{{
+			"id": "app", "label": "Sample", "url": target, "visibility": "user",
+		}}}, nil)
+	}
+	require.Equal(t, http.StatusOK, update(" oauth:Sample_01-test ").Code)
+	stored := repo.values[service.SettingKeyCustomMenuItems]
+	var items []struct {
+		URL string `json:"url"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stored), &items))
+	require.Len(t, items, 1)
+	require.Equal(t, "oauth:Sample_01-test", items[0].URL)
+	for _, target := range []string{"oauth:", "oauth:bad/id", "oauth:bad?test", "oauth:" + strings.Repeat("a", 65)} {
+		require.Equal(t, http.StatusBadRequest, update(target).Code, target)
+		require.Equal(t, stored, repo.values[service.SettingKeyCustomMenuItems])
+	}
+}

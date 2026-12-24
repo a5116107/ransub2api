@@ -40,6 +40,42 @@ func inflightCount(t *testing.T, cache *billingCache, userID int64) int64 {
 	return n
 }
 
+func TestInflightReservation_DurableMirrorCoverage(t *testing.T) {
+	_, cache, _ := newInflightTestEnv(t, true, 60)
+	ctx := t.Context()
+	reserve := func(id string, amount, balance float64, want bool) {
+		t.Helper()
+		ok, other, err := cache.ReserveInflightBalance(ctx, 42, id, amount, balance, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, want, ok)
+		require.Zero(t, other)
+		if want && id != "pg:mirror" {
+			require.NoError(t, cache.ReleaseInflightBalance(ctx, 42, id))
+		}
+	}
+	reserve("pg:mirror", 4.5, 0, true)
+	reserve("gross", .1, 4.59999999, false)
+	reserve("gross", .1, 4.6, true)
+	reserve("net:strict", .1, .09999999, false)
+	reserve("net:strict", .1, .1, true)
+
+	const scope = "apikey:42"
+	for _, tc := range []struct {
+		id    string
+		other float64
+	}{{"pg:first", 0}, {"net:strict", 1}, {"pg:second", 1}, {"ordinary", 3}} {
+		other, err := cache.ReserveInflightScope(ctx, scope, tc.id, 1, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, tc.other, other, tc.id)
+	}
+	// A surviving index without its amount is not a live quota hold.
+	_, amounts := billingInflightScopeKeys(scope)
+	require.NoError(t, cache.rdb.HDel(ctx, amounts, "pg:first").Err())
+	alive, err := cache.RenewInflightScope(ctx, scope, "pg:first", time.Minute)
+	require.NoError(t, err)
+	require.False(t, alive)
+}
+
 func TestInflightReservation_ConcurrentAdmitsOnlyWhatBalanceCovers(t *testing.T) {
 	_, cache, svc := newInflightTestEnv(t, true, 60)
 	ctx := context.Background()
@@ -121,6 +157,52 @@ func TestInflightReservation_TTLExpiryFreesLeakedReservation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), inflightCount(t, cache, user.ID))
 	release()
+}
+
+func TestInflightReservation_MixedTTLGuardsDeposit(t *testing.T) {
+	mr, cache, _ := newInflightTestEnv(t, true, 60)
+	ctx := t.Context()
+	const uid = 42
+	ok, _, err := cache.ReserveInflightBalance(ctx, uid, "long", 7, 10, time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, _, err = cache.ReserveInflightBalance(ctx, uid, "short", 1, 10, time.Second)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, cache.ReleaseInflightBalance(ctx, uid, "short"))
+	mr.FastForward(2 * time.Second)
+	wallet := &teamRepository{rdb: cache.rdb}
+	err = wallet.fenceTeamDeposit(ctx, uid, "first", "probe")
+	require.ErrorIs(t, err, errDepositInflight)
+	ok, sum, err := cache.ReserveInflightBalance(ctx, uid, "next", 4, 10, time.Second)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, 7.0, sum)
+	require.NoError(t, cache.ReleaseInflightBalance(ctx, uid, "long"))
+	require.NoError(t, wallet.fenceTeamDeposit(ctx, uid, "second", "probe"))
+	wallet.releaseTeamDeposit(uid, "second")
+}
+
+func TestInflightScopeReservation_MixedTTLRetainsAmount(t *testing.T) {
+	mr, cache, _ := newInflightTestEnv(t, true, 60)
+	ctx := t.Context()
+	for _, scope := range []string{"apikey:4", "sub:7"} {
+		_, err := cache.ReserveInflightScope(ctx, scope, "long", 3, time.Minute)
+		require.NoError(t, err)
+		_, err = cache.ReserveInflightScope(ctx, scope, "short", 1, time.Second)
+		require.NoError(t, err)
+		require.NoError(t, cache.ReleaseInflightScope(ctx, scope, "short"))
+		mr.FastForward(2 * time.Second)
+		sum, err := cache.ReserveInflightScope(ctx, scope, "next", 2, time.Second)
+		require.NoError(t, err)
+		require.Equal(t, 3.0, sum, scope)
+		ok, err := cache.RenewInflightScope(ctx, scope, "long", time.Minute)
+		require.NoError(t, err)
+		require.True(t, ok)
+		mr.FastForward(2 * time.Minute)
+		zkey, hkey := billingInflightScopeKeys(scope)
+		require.False(t, mr.Exists(zkey) || mr.Exists(hkey))
+	}
 }
 
 func TestInflightReservation_DisabledKeepsLegacyBehavior(t *testing.T) {
@@ -353,4 +435,35 @@ func TestReserveFixedCharge_ConcurrentChargesAdmitOnlyWhatAPIKeyQuotaCovers(t *t
 	require.NoError(t, err)
 	require.Zero(t, remaining)
 	require.Equal(t, int64(0), inflightCount(t, cache, user.ID))
+}
+
+func TestTeamWalletInflightFence(t *testing.T) {
+	mr, cache, _ := newInflightTestEnv(t, true, 30)
+	r := &teamRepository{rdb: cache.rdb}
+	ctx := t.Context()
+	require.NoError(t, r.fenceTeamDeposit(ctx, 17, "original", "probe"))
+	reserve := func(want error) {
+		t.Helper()
+		ok, _, err := cache.ReserveInflightBalance(ctx, 17, "ordinary", 1, 10, time.Minute)
+		require.ErrorIs(t, err, want)
+		require.Equal(t, want == nil, ok)
+	}
+	reserve(service.ErrTeamDepositInProgress)
+	mr.FastForward(31 * time.Second)
+	require.NoError(t, r.fenceTeamDeposit(ctx, 17, "next", "probe"))
+	r.releaseTeamDeposit(17, "original")
+	reserve(service.ErrTeamDepositInProgress)
+	r.releaseTeamDeposit(17, "next")
+	reserve(nil)
+	require.ErrorIs(t, r.fenceTeamDeposit(ctx, 17, "first", "probe"), errDepositInflight)
+	require.False(t, mr.Exists(billingTransferKey(17)))
+	require.ErrorIs(t, r.fenceTeamDeposit(ctx, 17, "first", "wait"), errDepositInflight)
+	mr.FastForward(4 * time.Second)
+	require.ErrorIs(t, r.fenceTeamDeposit(ctx, 17, "second", "wait"), service.ErrTeamUnsettledPersonalBilling)
+	require.ErrorIs(t, r.fenceTeamDeposit(ctx, 17, "first", "poll"), errDepositInflight)
+	reserve(service.ErrTeamDepositInProgress)
+	mr.FastForward(time.Second)
+	require.NoError(t, cache.ReleaseInflightBalance(ctx, 17, "ordinary"))
+	require.ErrorIs(t, r.fenceTeamDeposit(ctx, 17, "first", "poll"), service.ErrTeamUnsettledPersonalBilling)
+	reserve(nil)
 }

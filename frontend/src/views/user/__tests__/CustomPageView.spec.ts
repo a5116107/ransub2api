@@ -23,7 +23,7 @@ const wrappers: ReturnType<typeof mount>[] = []
 
 function mountPage() {
   const wrapper = mount(CustomPageView, {
-    global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } },
+    global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true, AppAuthorization: true } },
   })
   wrappers.push(wrapper)
   return wrapper
@@ -77,6 +77,13 @@ describe('custom page open button', () => {
   afterEach(() => {
     wrappers.splice(0).forEach(wrapper => wrapper.unmount())
     vi.unstubAllGlobals()
+  })
+
+  it('routes OAuth clients to the consent component without building a user URL', () => {
+    appStore.cachedPublicSettings.custom_menu_items[0].url = 'oauth:editor'
+    const wrapper = mountPage()
+    expect(wrapper.get('app-authorization-stub').attributes('client')).toBe('editor')
+    expect(wrapper.find('iframe, .custom-open-fab').exists()).toBe(false)
   })
 
   it.each([undefined, false, true])('honors the per-menu hide button setting %s while keeping the iframe', (hidden) => {

@@ -82,7 +82,7 @@ watch(
 function onVisibilityChange() {
   if (document.visibilityState === 'visible' && authStore.isAuthenticated) {
     void claimLotteryInvitation()
-    announcementStore.fetchAnnouncements()
+    announcementStore.fetchAnnouncements(false, 60_000)
     supportTicketStore.refresh()
   }
 }
@@ -121,7 +121,7 @@ watch(subscriptionFeatureEnabled, (enabled) => {
 
 watch(
   () => authStore.isAuthenticated,
-  (isAuthenticated, oldValue) => {
+  (isAuthenticated, oldValue, onCleanup) => {
     if (isAuthenticated) {
       void claimLotteryInvitation()
       if (authStore.isAdmin) {
@@ -139,11 +139,18 @@ watch(
       // Announcements: new login vs page refresh restore
       if (oldValue === false) {
         // New login: delay 3s then force fetch
-        setTimeout(() => announcementStore.fetchAnnouncements(true), 3000)
+        const timer = setTimeout(() => announcementStore.fetchAnnouncements(true), 3000)
+        onCleanup(() => clearTimeout(timer))
       } else {
         // Page refresh restore (oldValue was undefined)
         announcementStore.fetchAnnouncements()
       }
+
+      // A stationary tab still needs scheduled notices. The store owns the 20-minute throttle.
+      const refresh = setInterval(() => {
+        if (document.visibilityState === 'visible') void announcementStore.fetchAnnouncements()
+      }, 60_000)
+      onCleanup(() => clearInterval(refresh))
 
       // Support ticket badge (skips itself while the feature is off)
       supportTicketStore.refresh(true)

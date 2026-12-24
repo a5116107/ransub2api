@@ -5,7 +5,8 @@
  */
 
 import { apiClient } from '../client'
-import type { PaginatedResponse } from '@/types'
+import type { AgentGroupRate, AgentLedgerTotals, AgentUsageSettlement, PaginatedResponse } from '@/types'
+import { readLedger } from '../ledger'
 
 export interface AffiliateAdminEntry {
   user_id: number
@@ -266,7 +267,69 @@ export async function withdrawUserQuota(
   }
 }
 
+export interface AgentProfile {
+  user_id: number
+  email: string
+  username: string
+  is_agent: boolean
+}
+
+interface SettlementPeriod {
+  operation_id: string
+  period_start: string
+  period_end: string
+}
+
+export interface AgentSettlementBatch {
+  id: number
+  agent_user_id: number
+  period_start: string
+  period_end: string
+  amount: string
+  entry_count: number
+  replayed: boolean
+}
+
+const agents = '/admin/affiliates/agents'
+
 export const affiliatesAPI = {
+  async listAgents(search = '') {
+    return (await apiClient.get<AgentProfile[]>(agents, { params: { search } })).data
+  },
+  async setAgentEnabled(id: number, enabled: boolean) {
+    return (await apiClient.put<Pick<AgentProfile, 'user_id' | 'is_agent'>>(`${agents}/${id}`, { enabled })).data
+  },
+  async listAgentRates(id: number) {
+    return (await apiClient.get<AgentGroupRate[]>(`${agents}/${id}/groups`)).data
+  },
+  async setAgentPurchaseRate(id: number, group: number, rate: number) {
+    return (await apiClient.put<{ agent_user_id: number; group_id: number; purchase_multiplier: number }>(
+      `${agents}/${id}/groups/${group}`, { purchase_multiplier: rate },
+    )).data
+  },
+  async setAgentGroupEnabled(id: number, group: number, enabled: boolean) {
+    return (await apiClient.put<{ agent_user_id: number; group_id: number; enabled: boolean }>(
+      `${agents}/${id}/groups/${group}/enabled`, { enabled },
+    )).data
+  },
+  async listAgentLedger(id: number, beforeId?: number) {
+    return (await apiClient.get<AgentUsageSettlement[]>(`${agents}/${id}/ledger`, {
+      params: { before_id: beforeId }, transformResponse: readLedger,
+    })).data
+  },
+  async getAgentTotals(id: number) {
+    return (await apiClient.get<AgentLedgerTotals>(`${agents}/${id}/totals`, { transformResponse: readLedger })).data
+  },
+  async settleAgent(id: number, payload: SettlementPeriod) {
+    return (await apiClient.post<AgentSettlementBatch>(`${agents}/${id}/settlements`, payload, {
+      transformResponse: readLedger,
+    })).data
+  },
+  async reverseAgentUsage(id: number, entry: number, operation: string) {
+    return (await apiClient.post<{ agent_user_id: number; entry_id: number; reversed: boolean }>(
+      `${agents}/${id}/ledger/${entry}/reversals`, { operation_id: operation },
+    )).data
+  },
   listUsers,
   lookupUsers,
   updateUserSettings,

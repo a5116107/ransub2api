@@ -248,21 +248,7 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 	} else {
 		out.ModelTests = readUpstreamSection(ctx, tx, upstreamOperationsModelTests, args...)
 	}
-	if f.Model != "" && f.ModelScope != "upstream" {
-		out.Quality = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Quality uses probe model identity; public/recorded aliases cannot be inferred", QueriedAt: out.QueriedAt}
-	} else {
-		// Reuse canonical complete frozen plan/round/model classification. Only the
-		// account cohort changes; filtering by model still follows round integrity.
-		quality := `WITH ` + upstreamOperationsCohort + `, scoped AS (
-          SELECT p.account_id,r.id,r.plan_id,r.status,r.created_at,r.pelican_config,r.quality_round_id,r.quality_action,r.quality_judgment,r.error_message,` + qualityMeasuredModel + ` AS measured_model
-          FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
-          WHERE p.account_id IN (SELECT id FROM cohort) AND r.created_at >= $1 AND r.created_at < $2
-          AND ($6::bigint=0 OR EXISTS(SELECT 1 FROM account_groups ag WHERE ag.account_id=p.account_id AND ag.group_id=$6))
-          AND jsonb_typeof(r.pelican_config->'quality')='object' AND $8::text IS NOT NULL
-        ` + operationsQualityClassification
-		quality += ` SELECT jsonb_build_object('source','scheduled_test_results complete frozen plan+round+model; current account cohort', 'summary',(SELECT jsonb_build_object('rounds',count(*),'passed',count(*) FILTER(WHERE outcome='passed'),'degraded',count(*) FILTER(WHERE outcome='degraded'),'inconclusive',count(*) FILTER(WHERE outcome='inconclusive')) FROM classified),'rows',COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM (SELECT * FROM classified ORDER BY id DESC LIMIT $9 OFFSET $10)c),'[]'::jsonb),'total',(SELECT count(*) FROM classified))`
-		out.Quality = readUpstreamSection(ctx, tx, quality, args...)
-	}
+	out.Quality = readOperationsQuality(ctx, tx, out, upstreamOperationsCohort, args)
 	out.RawCache = readUpstreamSection(ctx, tx, upstreamOperationsRawCache, args...)
 	if f.Model != "" && f.ModelScope == "recorded" {
 		out.Attempts = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Per-attempt billing model is not observed; final usage aliases cannot be borrowed", QueriedAt: out.QueriedAt}
@@ -274,6 +260,22 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 		return nil, err
 	}
 	return out, nil
+}
+
+// Both dashboards classify the complete frozen round before applying a model
+// filter. The caller supplies its fixed account cohort, including channel scope.
+func readOperationsQuality(ctx context.Context, tx *sql.Tx, snapshot *service.UpstreamOperationsSnapshot, cohort string, args []any) service.ChannelOperationsSection {
+	if snapshot.Scope.Model != "" && snapshot.Scope.ModelScope != "upstream" {
+		return service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Quality uses probe model identity; public/recorded aliases cannot be inferred", QueriedAt: snapshot.QueriedAt}
+	}
+	query := `WITH ` + cohort + `, scoped AS (
+ SELECT p.account_id,r.id,r.plan_id,r.status,r.created_at,r.pelican_config,r.quality_round_id,r.quality_action,r.quality_judgment,r.error_message,` + qualityMeasuredModel + ` AS measured_model
+ FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
+ WHERE p.account_id IN (SELECT id FROM cohort) AND r.created_at >= $1 AND r.created_at < $2
+ AND ($6::bigint=0 OR EXISTS(SELECT 1 FROM account_groups ag WHERE ag.account_id=p.account_id AND ag.group_id=$6))
+ AND jsonb_typeof(r.pelican_config->'quality')='object' AND $8::text IS NOT NULL
+` + operationsQualityClassification + ` SELECT jsonb_build_object('source','scheduled_test_results complete frozen plan+round+model; current account cohort', 'summary',(SELECT jsonb_build_object('rounds',count(*),'passed',count(*) FILTER(WHERE outcome='passed'),'degraded',count(*) FILTER(WHERE outcome='degraded'),'inconclusive',count(*) FILTER(WHERE outcome='inconclusive')) FROM classified),'rows',COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM (SELECT * FROM classified ORDER BY id DESC LIMIT $9 OFFSET $10)c),'[]'::jsonb),'total',(SELECT count(*) FROM classified))`
+	return readUpstreamSection(ctx, tx, query, args...)
 }
 
 func readUpstreamSection(ctx context.Context, tx *sql.Tx, query string, args ...any) service.ChannelOperationsSection {

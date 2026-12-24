@@ -2,7 +2,15 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { channelConfigurationLocation } from '@/router/upstreamWorkbench'
+import { useAdminSettingsStore, useAuthStore } from '@/stores'
+import type { User } from '@/types'
+import AppSidebar from '../AppSidebar.vue'
 import { SMART_OPS_MENU_ITEMS } from '@/constants/smartOpsMenu'
 
 const componentPath = resolve(dirname(fileURLToPath(import.meta.url)), '../AppSidebar.vue')
@@ -50,6 +58,40 @@ describe('AppSidebar scroll position persistence', () => {
 })
 
 describe('AppSidebar collapsible groups', () => {
+  it('expands the correct group and marks a single link after redirects and nested routes', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAuthStore().user = { id: 41, role: 'admin' } as User
+    const settings = useAdminSettingsStore()
+    settings.paymentEnabled = true
+    const fetch = vi.spyOn(settings, 'fetch').mockResolvedValue(undefined)
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/admin/channel-config', redirect: to => channelConfigurationLocation(to) },
+      { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+    ] })
+    await router.push('/admin/channel-config')
+    const i18n = createI18n({ legacy: false, locale: 'zh', missingWarn: false, fallbackWarn: false })
+    const wrapper = mount(AppSidebar, { global: {
+      plugins: [pinia, router, i18n], stubs: { VersionBadge: true, FeatureSearch: true, NewFeatureBadge: true },
+    } })
+    try {
+      const current = (path: string) => {
+        expect(wrapper.findAll('nav a.sidebar-link-active').map(link => link.attributes('href'))).toEqual([path])
+        expect(wrapper.findAll('nav a[aria-current="page"]').map(link => link.attributes('href'))).toEqual([path])
+      }
+      expect(router.currentRoute.value.fullPath).toBe('/admin/upstream-overview?view=configuration')
+      current('/admin/channel-config')
+      await router.push('/admin/upstream-overview')
+      current('/admin/upstream-overview')
+      await router.push('/admin/orders/plans')
+      current('/admin/orders/plans')
+      expect(fetch).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+      fetch.mockRestore()
+    }
+  })
+
   it('lets the user collapse a group even while a child route is active', () => {
     // The expand state must come from the user's override first, falling back
     // to the active-route heuristic only when the user has not clicked yet.
@@ -93,8 +135,9 @@ describe('AppSidebar smart operations group', () => {
 
   it('keeps request capture and retains the approved guard and harvest pages', () => {
     expect(smartOpsBlock).not.toBe('')
-    expect(smartOpsBlock).toContain("item.path === '/admin/request-captures' ? () => adminSettingsStore.requestCaptureEnabled")
-    expect(smartOpsBlock).toContain("item.path === '/admin/ai-ops' ? () => authStore.isAdmin")
+    expect(smartOpsBlock).toContain('featureFlag: () => smartToolEnabled(item.path, authStore, adminSettingsStore)')
+    expect(SMART_OPS_MENU_ITEMS.map(item => item.path)).toContain('/admin/request-captures')
+    expect(SMART_OPS_MENU_ITEMS.map(item => item.path)).toContain('/admin/ai-ops')
     expect(SMART_OPS_MENU_ITEMS.map(item => item.path)).toContain('/admin/harvest-flow')
     expect(SMART_OPS_MENU_ITEMS.map(item => item.path)).toContain('/admin/token-guard')
     expect(componentSource).not.toMatch(/path: '\/admin\/(request-captures|harvest-flow)'/)

@@ -27,11 +27,23 @@ func GeminiImageGenerationDenied(group *Group, geminiBody []byte, models ...stri
 	return isGeminiImageGenerationIntent(geminiBody, models...)
 }
 
+// GeminiImageGenerationDeniedForKey keeps both ingress and mapped models on
+// the same funding capability boundary.
+func GeminiImageGenerationDeniedForKey(key *APIKey, body []byte, models ...string) bool {
+	if key == nil {
+		return false
+	}
+	if key.ScopedFundingError() != nil {
+		return isGeminiImageGenerationIntent(body, models...)
+	}
+	return GeminiImageGenerationDenied(key.Group, body, models...)
+}
+
 // geminiImageGenerationDenied 是转发层在账号模型映射之后的门禁：models 传入
 // 转发时可见的模型名（入参模型名与账号映射后的上游模型名）。命中时把请求标记为
 // 本地功能门禁，调用方负责按各自协议写出 400。
 func geminiImageGenerationDenied(c *gin.Context, geminiBody []byte, models ...string) bool {
-	if c == nil || !GeminiImageGenerationDenied(apiKeyGroup(getAPIKeyFromContext(c)), geminiBody, models...) {
+	if c == nil || !GeminiImageGenerationDeniedForKey(getAPIKeyFromContext(c), geminiBody, models...) {
 		return false
 	}
 	MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalFeatureGate)

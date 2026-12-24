@@ -281,7 +281,7 @@ func TestCodexTicketSchedulerStorageFailureDoesNotFailOpen(t *testing.T) {
 			svc.schedulerSnapshot.cfg = svc.cfg // DB fallback explicitly disabled.
 			result, _, err := svc.SelectAccountWithScheduler(context.Background(), &groupID, "", "",
 				"gpt-6-astra", nil, OpenAIUpstreamTransportAny, false)
-			require.ErrorContains(t, err, "codex ticket scheduling state unavailable")
+			require.ErrorContains(t, err, "candidate scheduling state unavailable")
 			require.Nil(t, result)
 			require.Equal(t, 1, cache.batchReads)
 		})

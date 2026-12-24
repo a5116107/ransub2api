@@ -8,12 +8,77 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+// Funded text routes share the established wallet and usage-journal paths.
+func authorizeScopedUsageRoute(c *gin.Context, key *service.APIKey, cfg *config.Config, google bool) bool {
+	fundingErr := key.ScopedFundingError()
+	if fundingErr == nil {
+		return true
+	}
+	allowed := false
+	if c.Request.Method == http.MethodPost && cfg != nil && cfg.RunMode != config.RunModeSimple &&
+		key.Group != nil && key.GroupID != nil && *key.GroupID > 0 && *key.GroupID == key.Group.ID &&
+		!key.Group.IsSubscriptionType() && (key.TeamID == nil || (*key.TeamID > 0 && !key.HasAdmittedGatewaySale() && len(key.ConfiguredGroupIDs()) == 1)) {
+		switch c.FullPath() {
+		case "/v1/messages", "/v1/responses", "/responses", "/v1/chat/completions", "/chat/completions":
+			allowed = !google && (key.Group.Platform == service.PlatformOpenAI || key.Group.Platform == service.PlatformAnthropic)
+		case "/v1beta/models/*modelAction":
+			action := c.Param("modelAction")
+			allowed = google && key.Group.Platform == service.PlatformGemini &&
+				(strings.HasSuffix(action, ":generateContent") || strings.HasSuffix(action, ":streamGenerateContent"))
+		}
+	}
+	if allowed {
+		setPinnedAPIKeyGroup(c, *key.GroupID)
+		return true
+	}
+	return rejectGatewaySale(c, fundingErr, google)
+}
+
+// Only the registered cache mutation handlers can recover a held PATCH or
+// claim a new, independently funded one. Never infer this from the raw URL.
+func isGeminiCacheMutation(c *gin.Context, google bool) bool {
+	return google && c.FullPath() == "/v1beta/cachedContents/:cacheID" &&
+		(c.Request.Method == http.MethodPatch || c.Request.Method == http.MethodDelete)
+}
+
+func captureGatewaySale(c *gin.Context, keyService *service.APIKeyService, key *service.APIKey, google bool) bool {
+	ctx, err := keyService.WithGatewaySaleAuthority(c.Request.Context(), key, c.Request.Host, isGeminiCacheMutation(c, google))
+	if err != nil {
+		return rejectGatewaySale(c, err, google)
+	}
+	c.Request = c.Request.WithContext(ctx)
+	return true
+}
+
+func rejectGatewaySale(c *gin.Context, err error, google bool) bool {
+	if google {
+		abortWithGoogleError(c, infraerrors.Code(err), infraerrors.Message(err))
+	} else {
+		AbortWithError(c, infraerrors.Code(err), infraerrors.Reason(err), infraerrors.Message(err))
+	}
+	return false
+}
+
+func completeGatewaySale(c *gin.Context, key *service.APIKey, cfg *config.Config, google bool) (*service.APIKey, bool) {
+	bound, err := service.BindGatewaySale(c.Request.Context(), key)
+	if err != nil {
+		return nil, rejectGatewaySale(c, err, google)
+	}
+	if !authorizeScopedUsageRoute(c, bound, cfg, google) {
+		return nil, false
+	}
+	c.Request = c.Request.WithContext(service.WithAdmittedGatewaySale(c.Request.Context(), bound))
+	return bound, true
+}
 
 func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyService, credential string, trustedClientIP string, key *service.APIKey, googleStyle bool) {
 	var lookup func(context.Context, string) (*service.APIKey, error)
@@ -23,14 +88,63 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 			lookup = apiKeyService.GetByKeyUncached
 		}
 	}
-	if apiKeyService != nil && lookup != nil && len(key.ConfiguredGroupIDs()) > 1 && key.GroupID != nil {
-		baseLookup, groupID := lookup, *key.GroupID
+	_, app := c.Get(AppPrincipalKey)
+	if app && key.ConcurrencyLimit > 0 {
+		host := c.Request.Host
+		listing := c.Request.Method == http.MethodGet
+		lookup = func(ctx context.Context, token string) (*service.APIKey, error) {
+			site, err := apiKeyService.AppOAuth.WithRequestSite(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			p, err := apiKeyService.AppOAuth.Authenticate(site, token)
+			if err != nil || listing && !p.Has("models:read") || !listing && !p.Has("inference:invoke") {
+				return nil, service.ErrAPIKeyNotFound
+			}
+			return p.Key, nil
+		}
+	}
+	if lookup != nil && (key.ConcurrencyLimit > 0 || isResponsesWebSocketRoute(c)) {
+		baseLookup, host, initial := lookup, c.Request.Host, key
+		cacheMutation := isGeminiCacheMutation(c, googleStyle)
+		pinGroup := len(key.ConfiguredGroupIDs()) > 1 && key.GroupID != nil
 		lookup = func(ctx context.Context, credential string) (*service.APIKey, error) {
 			latest, err := baseLookup(ctx, credential)
 			if err != nil {
 				return nil, err
 			}
-			return apiKeyService.PinAPIKeyGroup(ctx, latest, groupID)
+			ctx, err = apiKeyService.WithGatewaySaleAuthority(ctx, latest, host, cacheMutation)
+			if err != nil {
+				return nil, err
+			}
+			if pinGroup {
+				latest, err = apiKeyService.PinAPIKeyGroup(ctx, latest, *initial.GroupID)
+				if err != nil {
+					return nil, err
+				}
+			}
+			latest, err = service.BindGatewaySale(ctx, latest)
+			if err != nil {
+				return nil, err
+			}
+			if !initial.SameGatewaySaleOwner(latest) {
+				return nil, service.ErrGatewaySaleUnavailable
+			}
+			return latest, nil
+		}
+		if app && c.Request.Method == http.MethodGet {
+			// Refresh the managed key through the original application credential
+			// and sale owner after acquiring a directory slot.
+			c.Set(modelListingRefreshKey, modelListingRefresh(func(ctx context.Context) ([]*service.APIKey, error) {
+				latest, err := lookup(ctx, credential)
+				if err != nil {
+					return nil, err
+				}
+				if !validModelListingRefresh(key, latest) || latest.Group == nil || key.Group == nil || latest.Group.ID != key.Group.ID {
+					return nil, service.ErrAPIKeyNotFound
+				}
+				return []*service.APIKey{latest}, nil
+			}))
 		}
 	}
 	nextWithAPIKeyAdmissionLookup(c, lookup, credential, trustedClientIP, key, googleStyle)
@@ -40,6 +154,7 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 // owner/revalidation lifecycle preserves revocation and key-slot cancellation
 // without introducing the primary-backed API Key middleware.
 func nextWithAPIKeyAdmissionLookup(c *gin.Context, lookup func(context.Context, string) (*service.APIKey, error), credential string, trustedClientIP string, key *service.APIKey, googleStyle bool) {
+	c.Request = c.Request.WithContext(service.WithAPIKeyGroupConstraint(c.Request.Context(), key))
 	var writer *apiKeyAdmissionWriter
 	// A WS connection outlives one capacity decision: install the revalidator
 	// (and its lightweight control owner) even when the handshake key is
@@ -87,9 +202,11 @@ func newAPIKeyAuthRevalidator(lookup func(context.Context, string) (*service.API
 		if latest == nil || latest.ID != identity.keyID {
 			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Unauthorized("INVALID_API_KEY", "Invalid API key"))
 		}
+		if (latest.TeamID == nil && identity.teamID != 0) || (latest.TeamID != nil && (*latest.TeamID <= 0 || *latest.TeamID != identity.teamID)) {
+			return 0, service.NewAPIKeyQueueAuthRejected(service.ErrTeamFundingUnavailable)
+		}
 		// disabled / deleted / unknown status are unconditional rejections; an
-		// expired or exhausted key is rejected in the queue as well because the
-		// wait must not revive a dead authorization.
+		// prepaid lookup can consume no further quota. Expiry still applies.
 		if !latest.IsActive() &&
 			latest.Status != service.StatusAPIKeyExpired &&
 			latest.Status != service.StatusAPIKeyQuotaExhausted {
@@ -98,7 +215,8 @@ func newAPIKeyAuthRevalidator(lookup func(context.Context, string) (*service.API
 		if latest.Status == service.StatusAPIKeyExpired || latest.IsExpired() {
 			return 0, service.NewAPIKeyQueueAuthRejected(service.ErrAPIKeyExpired)
 		}
-		if latest.Status == service.StatusAPIKeyQuotaExhausted || latest.IsQuotaExhausted() {
+		paid, _ := ctx.Value(prepaidVideoRead{}).(*service.VideoPrecharge)
+		if (latest.Status == service.StatusAPIKeyQuotaExhausted || latest.IsQuotaExhausted()) && (paid == nil || paid.Task.APIKeyID != latest.ID || paid.Task.UserID != latest.UserID) {
 			return 0, service.NewAPIKeyQueueAuthRejected(service.ErrAPIKeyQuotaExhausted)
 		}
 		if latest.User == nil || !latest.User.IsActive() {
@@ -153,6 +271,7 @@ func newAPIKeyAuthRevalidator(lookup func(context.Context, string) (*service.API
 type apiKeyQueueInitialIdentity struct {
 	keyID              int64
 	userID             int64
+	teamID             int64
 	groupID            *int64
 	platform           string
 	subscriptionType   string
@@ -165,6 +284,8 @@ type apiKeyQueueInitialIdentity struct {
 	forcedReasoning    string
 	contextTokenLimit  int
 	allowLongContext   bool
+	primaryOnlyGroupID int64
+	allowedAccountIDs  []int64
 }
 
 func captureAPIKeyQueueIdentity(initial *service.APIKey) apiKeyQueueInitialIdentity {
@@ -173,6 +294,11 @@ func captureAPIKeyQueueIdentity(initial *service.APIKey) apiKeyQueueInitialIdent
 		return identity
 	}
 	identity.keyID = initial.ID
+	if initial.TeamID != nil {
+		identity.teamID = *initial.TeamID
+	}
+	identity.primaryOnlyGroupID = initial.PrimaryOnlyGroupID()
+	identity.allowedAccountIDs = slices.Clone(initial.AllowedAccountIDs)
 	identity.userID = initial.UserID
 	identity.modelMapping = maps.Clone(initial.ModelMapping)
 	identity.forcedReasoning = initial.ReasoningEffort
@@ -200,6 +326,15 @@ func captureAPIKeyQueueIdentity(initial *service.APIKey) apiKeyQueueInitialIdent
 // identity. A WS session opened before enforcement must re-enter admission.
 func apiKeyQueueCoreIdentityChanged(initial apiKeyQueueInitialIdentity, latest *service.APIKey) bool {
 	if latest == nil {
+		return true
+	}
+	if initial.primaryOnlyGroupID != latest.PrimaryOnlyGroupID() || len(initial.allowedAccountIDs) != len(latest.AllowedAccountIDs) {
+		return true
+	}
+	// Account selection is unordered. Keep the common unchanged path allocation-free
+	// and never sort a shared auth snapshot in place.
+	if !slices.Equal(initial.allowedAccountIDs, latest.AllowedAccountIDs) &&
+		!slices.Equal(slices.Sorted(slices.Values(initial.allowedAccountIDs)), slices.Sorted(slices.Values(latest.AllowedAccountIDs))) {
 		return true
 	}
 	// A queued request or persistent socket has already resolved its route

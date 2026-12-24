@@ -1574,6 +1574,39 @@ func (s *AccountRepoSuite) TestUpdateSessionWindow() {
 
 // --- UpdateExtra ---
 
+func (s *AccountRepoSuite) TestAutoResetStateRejectsStaleWritersAndSurvivesEdits() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "reset-credit", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+		Extra: map[string]any{service.OpenAIAutoResetCreditEnabledExtraKey: true},
+	})
+	const key = service.OpenAIAutoResetCreditStateExtraKey
+	checking := &service.OpenAIAutoResetCreditState{Status: service.OpenAIAutoResetStatusChecking, CheckedAt: "2026-12-16T01:02:03.000012Z"}
+	s.Require().NoError(s.repo.UpdateOpenAIAutoResetState(s.ctx, account.ID, nil, checking))
+	stale, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().ErrorIs(s.repo.UpdateOpenAIAutoResetState(s.ctx, account.ID, nil, checking), service.ErrAccountUpdateConflict)
+	resetting := &service.OpenAIAutoResetCreditState{Status: service.OpenAIAutoResetStatusResetting, AttemptCreditHash: "card", AttemptCycleHash: "cycle"}
+	s.Require().NoError(s.repo.UpdateOpenAIAutoResetState(s.ctx, account.ID, stale.Extra[key], resetting))
+	success := *resetting
+	success.Status = service.OpenAIAutoResetStatusSuccess
+	s.Require().NoError(s.repo.UpdateOpenAIAutoResetState(s.ctx, account.ID, resetting, &success))
+	s.Require().ErrorIs(s.repo.UpdateOpenAIAutoResetState(s.ctx, account.ID, resetting, checking), service.ErrAccountUpdateConflict)
+	stale.Extra[service.OpenAIAutoResetCredit5hDisabledExtraKey] = true
+	s.Require().NoError(s.repo.Update(s.ctx, stale))
+	saved, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(true, saved.Extra[service.OpenAIAutoResetCredit5hDisabledExtraKey])
+	state := RequireFixtureType[map[string]any](s.T(), saved.Extra[key])
+	s.Require().Equal(service.OpenAIAutoResetStatusSuccess, state["status"])
+	s.Require().Equal("card", state["attempt_credit_hash"])
+	saved.Type = service.AccountTypeAPIKey
+	s.Require().NoError(s.repo.Update(s.ctx, saved))
+	s.Require().ErrorIs(s.repo.UpdateOpenAIAutoResetState(s.ctx, account.ID, nil, checking), service.ErrAccountUpdateConflict)
+	saved, err = s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().NotContains(saved.Extra, key)
+}
+
 func (s *AccountRepoSuite) TestUpdateExtra_MergesFields() {
 	account := mustCreateAccount(s.T(), s.client, &service.Account{
 		Name:  "acc-extra",

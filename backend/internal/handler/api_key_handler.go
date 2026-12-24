@@ -106,6 +106,14 @@ func validateAPIKeyUpdateRequest(req UpdateAPIKeyRequest) error {
 	return nil
 }
 
+// Administrators can also open the policy editor from their own keys page.
+func userAPIKeyResponse(c *gin.Context, key *service.APIKey) any {
+	if role, ok := middleware2.GetUserRoleFromContext(c); ok && role == service.RoleAdmin {
+		return dto.APIKeyFromServiceAdmin(key).Localized(c.GetHeader("Accept-Language"))
+	}
+	return dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language"))
+}
+
 // List handles listing user's API keys with pagination
 // GET /api/v1/api-keys
 func (h *APIKeyHandler) List(c *gin.Context) {
@@ -153,9 +161,9 @@ func (h *APIKeyHandler) List(c *gin.Context) {
 		return
 	}
 
-	out := make([]dto.APIKey, 0, len(keys))
+	out := make([]any, 0, len(keys))
 	for i := range keys {
-		out = append(out, *dto.APIKeyFromService(&keys[i]).Localized(c.GetHeader("Accept-Language")))
+		out = append(out, userAPIKeyResponse(c, &keys[i]))
 	}
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
@@ -182,12 +190,12 @@ func (h *APIKeyHandler) GetByID(c *gin.Context) {
 	}
 
 	// 验证所有权
-	if key.UserID != subject.UserID {
+	if key.UserID != subject.UserID || key.TeamID != nil || service.IsAppBinding(key.Key) {
 		response.NotFound(c, "API key not found")
 		return
 	}
 
-	response.Success(c, dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")))
+	response.Success(c, userAPIKeyResponse(c, key))
 }
 
 // Create handles creating a new API key
@@ -307,7 +315,7 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")))
+	response.Success(c, userAPIKeyResponse(c, key))
 }
 
 // Delete handles deleting an API key

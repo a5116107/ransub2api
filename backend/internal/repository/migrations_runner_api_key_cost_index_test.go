@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"testing/fstest"
 
@@ -16,9 +15,6 @@ func TestApplyMigrationsFS_NonTransactionalMigration_APIKeyCostIndexDropsInvalid
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs(usageLogsAPIKeyCostIndexMigration).
-		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery("SELECT EXISTS \\(").
 		WithArgs(usageLogsAPIKeyCostIndex).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))

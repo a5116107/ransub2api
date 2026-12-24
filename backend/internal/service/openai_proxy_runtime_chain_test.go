@@ -27,7 +27,7 @@ import (
 func runtimeChainFixture(quarantined bool) (*OpenAIGatewayService, *Account, *Proxy) {
 	s, account := quarantineFallbackFixture()
 	if !quarantined {
-		s.getOpenAIProxyStreamCircuit().recordSuccess(account.Proxy.ID)
+		s.getOpenAIProxyStreamCircuit().recordSuccess(circuitTestKey(account.ID, account.Proxy.ID))
 	}
 	account.Proxy.FallbackMode, account.Proxy.BackupProxyID = FallbackModeProxy, i64(92)
 	backup := proxyForTest(92, "backup.invalid", 8080)
@@ -88,11 +88,45 @@ func TestRuntimeProxyChainBackupRefusalContinuesToDirect(t *testing.T) {
 			require.Zero(t, id)
 			require.False(t, proxied)
 			s.clearOpenAIProxyStreamDisconnect(account, resp)
-			require.Equal(t, quarantine, s.getOpenAIProxyStreamCircuit().isBlocked(account.Proxy.ID, time.Now()))
+			require.Equal(t, quarantine, s.getOpenAIProxyStreamCircuit().isBlocked(circuitTestKey(account.ID, account.Proxy.ID), time.Now()))
 			require.Equal(t, int64(91), *account.ProxyID)
 			require.Nil(t, account.TempUnschedulableUntil)
 		})
 	}
+}
+
+func TestRuntimeProxyChainSharedEgressIsolatedByAccount(t *testing.T) {
+	s, failed, backup := runtimeChainFixture(true)
+	peer := *failed
+	peer.ID++
+	backup.FallbackMode = FallbackModeNone
+	ctx := context.Background()
+	var routes []string
+	s.httpUpstream = &runtimeFallbackUpstream{do: func(req *http.Request, proxy string, id int64, _ int) (*http.Response, error) {
+		routes = append(routes, proxy)
+		return &http.Response{Request: req, StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}}
+	send := func(account *Account) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.invalid", strings.NewReader("one-post"))
+		require.NoError(t, err)
+		resp, err := s.doOpenAIUpstream(req, account.Proxy.URL(), account)
+		require.NoError(t, err)
+		return resp
+	}
+	// A success on the healthy peer must neither skip nor heal the first account's primary.
+	s.clearOpenAIProxyStreamDisconnect(&peer, send(&peer))
+	s.recordOpenAIProxyStreamDisconnect(failed, io.ErrUnexpectedEOF, "", send(failed))
+	require.Equal(t, []string{peer.Proxy.URL(), backup.URL()}, routes)
+	require.True(t, s.isOpenAIProxyStreamQuarantined(ctx, failed))
+	require.False(t, s.isOpenAIProxyStreamQuarantined(ctx, &peer))
+
+	// Even if the peer then loses its primary, it can still use its own backup.
+	s.recordOpenAIProxyStreamDisconnect(&peer, io.ErrUnexpectedEOF, "")
+	require.False(t, s.isOpenAIProxyStreamQuarantined(ctx, &peer))
+	s.clearOpenAIProxyStreamDisconnect(&peer, send(&peer))
+	require.Equal(t, []string{peer.Proxy.URL(), backup.URL(), backup.URL()}, routes)
+	require.True(t, s.isOpenAIProxyStreamQuarantined(ctx, failed))
 }
 
 func TestRuntimeProxyChainEveryHopMustProveUnsent(t *testing.T) {

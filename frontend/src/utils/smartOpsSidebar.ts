@@ -5,12 +5,19 @@ import { inject, type InjectionKey } from 'vue'
 export const smartToolVisibility: InjectionKey<(path: string) => boolean> = Symbol('smartToolVisibility')
 export const useSmartToolVisibility = () => inject(smartToolVisibility, () => true)
 
-export function smartToolAllowed(path: string, auth: { isAdmin: boolean; isSimpleMode: boolean }, settings: {
-  smartOpsHiddenMenuItems: readonly string[]; requestCaptureEnabled: boolean
-}) {
-  return auth.isAdmin && !settings.smartOpsHiddenMenuItems.includes(path) &&
+interface SmartToolAuth { isAdmin: boolean; isSimpleMode: boolean }
+interface SmartToolSettings { requestCaptureEnabled: boolean }
+
+export function smartToolEnabled(path: string, auth: SmartToolAuth, settings: SmartToolSettings) {
+  return auth.isAdmin &&
     (path !== '/admin/request-captures' || settings.requestCaptureEnabled) &&
-    (path !== '/admin/lottery' || !auth.isSimpleMode)
+    (!auth.isSimpleMode || (path !== '/admin/lottery' && path !== '/admin/oauth-apps'))
+}
+
+export function smartToolAllowed(path: string, auth: SmartToolAuth, settings: SmartToolSettings & {
+  smartOpsHiddenMenuItems: readonly string[]
+}) {
+  return smartToolEnabled(path, auth, settings) && !settings.smartOpsHiddenMenuItems.includes(path)
 }
 
 interface SidebarEntry {

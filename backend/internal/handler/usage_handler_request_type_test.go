@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -55,6 +56,7 @@ func (s *userUsageRepoCapture) GetStatsWithFilters(ctx context.Context, filters 
 
 func (s *userUsageRepoCapture) GetUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) ([]usagestats.TrendDataPoint, error) {
 	s.trendFilters = usagestats.UsageLogFilters{
+		StartTime: &startTime, EndTime: &endTime,
 		UserID:      userID,
 		APIKeyID:    apiKeyID,
 		AccountID:   accountID,
@@ -73,6 +75,7 @@ func (s *userUsageRepoCapture) GetModelStatsWithFilters(ctx context.Context, sta
 
 func (s *userUsageRepoCapture) GetGroupStatsWithFilters(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, requestType *int16, stream *bool, billingType *int8) ([]usagestats.GroupStat, error) {
 	s.groupFilters = usagestats.UsageLogFilters{
+		StartTime: &startTime, EndTime: &endTime,
 		UserID:      userID,
 		APIKeyID:    apiKeyID,
 		AccountID:   accountID,
@@ -86,6 +89,7 @@ func (s *userUsageRepoCapture) GetGroupStatsWithFilters(ctx context.Context, sta
 
 func (s *userUsageRepoCapture) GetUserProductModelUsage(_ context.Context, filters usagestats.UsageLogFilters, start, end time.Time, limit, offset int) ([]usagestats.ProductModelUsageStat, int64, error) {
 	s.productUsageUserID, s.productUsageFilters = filters.UserID, filters
+	s.productUsageFilters.StartTime, s.productUsageFilters.EndTime = &start, &end
 	s.productUsageLimit, s.productUsageOffset = limit, offset
 	return s.productUsageItems, s.productUsageTotal, nil
 }
@@ -107,6 +111,7 @@ func newUserUsageRequestTypeTestRouterWithSettings(repo *userUsageRepoCapture, s
 	})
 	router.GET("/usage", handler.List)
 	router.GET("/usage/stats", handler.Stats)
+	router.GET("/usage/dashboard/trend", handler.DashboardTrend)
 	router.GET("/usage/dashboard/models", handler.DashboardModels)
 	router.GET("/usage/dashboard/product-models", handler.ProductModelUsage)
 	router.GET("/usage/dashboard/snapshot-v2", handler.DashboardSnapshotV2)
@@ -506,4 +511,46 @@ func TestUserUsageListHidesUpstreamAccountID(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "public-model")
 	require.NotContains(t, rec.Body.String(), `"account_id"`)
+}
+
+func TestUserUsageTimeRange(t *testing.T) {
+	for _, tc := range []struct {
+		start, end, wantStart string
+		hours                 int
+	}{
+		{"2026-03-07T11:30:12.345-05:00", "2026-03-08T12:30:12.345-04:00", "2026-03-07T16:30:12.345Z", 24},
+		{"2026-11-01T01:00:00.000001+09:00", "2026-11-02T01:00:00.000001+09:00", "2026-10-31T16:00:00.000001Z", 24},
+		{"2026-03-08", "2026-03-08", "2026-03-08T05:00:00Z", 23},
+		{"2026-11-01", "2026-11-01", "2026-11-01T04:00:00Z", 25},
+	} {
+		t.Run(tc.start, func(t *testing.T) {
+			repo := &userUsageRepoCapture{}
+			router := newUserUsageRequestTypeTestRouter(repo)
+			query := url.Values{"start_date": {tc.start}, "end_date": {tc.end}, "timezone": {"America/New_York"}, "include_group_stats": {"true"}}.Encode()
+			for _, path := range []string{"/usage", "/usage/stats", "/usage/dashboard/product-models", "/usage/dashboard/trend", "/usage/dashboard/models", "/usage/dashboard/snapshot-v2"} {
+				w := usageGET(router, path+"?"+query)
+				require.Equal(t, http.StatusOK, w.Code, "%s: %s", path, w.Body.String())
+				if path == "/usage/dashboard/trend" || path == "/usage/dashboard/models" || path == "/usage/dashboard/snapshot-v2" {
+					require.Contains(t, w.Body.String(), `"start_date":"`+tc.start+`"`, path)
+					require.Contains(t, w.Body.String(), `"end_date":"`+tc.end+`"`, path)
+				}
+			}
+			for _, f := range []usagestats.UsageLogFilters{repo.listFilters, repo.statsFilters, repo.trendFilters, repo.groupFilters, repo.productUsageFilters} {
+				require.EqualValues(t, 42, f.UserID)
+				require.NotNil(t, f.StartTime)
+				require.NotNil(t, f.EndTime)
+				require.Equal(t, tc.wantStart, f.StartTime.UTC().Format(time.RFC3339Nano))
+				require.Equal(t, time.Duration(tc.hours)*time.Hour, f.EndTime.Sub(*f.StartTime))
+			}
+		})
+	}
+}
+
+func TestUserUsageRejectsInvalidTimeRange(t *testing.T) {
+	router := newUserUsageRequestTypeTestRouter(&userUsageRepoCapture{})
+	for _, query := range []string{"start_date=2026-03-07T16:30:12", "end_date=2026-03-07T16:30:12", "start_date=2026-03-09&end_date=2026-03-07", "start_date=2026-03-07T16:30:12Z&end_date=2026-03-07T16:30:12Z"} {
+		for _, path := range []string{"/usage", "/usage/stats", "/usage/dashboard/product-models"} {
+			require.Equal(t, http.StatusBadRequest, usageGET(router, path+"?"+query).Code, path+"?"+query)
+		}
+	}
 }

@@ -5,6 +5,7 @@ import hashlib
 import itertools
 import json
 import os
+import posixpath
 from pathlib import Path
 import re
 import shutil
@@ -14,10 +15,11 @@ import tarfile
 import tempfile
 import zipfile
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 import yaml
 from github_api import github
-from urllib.parse import quote
+from release_rehearsal import MIXED_HISTORY_FIXTURE, ROLLBACK_SQL, local_rehearse, tar_executable
 
 FULL_CONFIG = Path('.goreleaser.yaml')
 SIMPLE_CONFIG = Path('.goreleaser.simple.yaml')
@@ -28,6 +30,11 @@ CUSTOM_REPOSITORY = 'a5116107/ransub2api'
 # Match the existing updater; a valid checksum alone does not make an installable archive.
 MAX_UPDATE_DOWNLOAD_BYTES = 500 * 1024 * 1024
 MAX_UPDATE_BINARY_BYTES = 500 * 1024 * 1024
+WORKER_FILES = ('bootstrap.py', 'controller.py', 'enroll.py', 'ingress.py', 'node.py', 'schema.py')
+WORKER_BUNDLE_MIN_VERSION = (2, 29, 5)
+LEGACY_CUSTOM_MAX = (2, 25, 5, 9)
+IMAGE_NOTICES = ('THIRD_PARTY_NOTICES.md', 'LICENSES/BEpusdt-GPL-3.0.txt')
+RELEASE_FILES = (ROLLBACK_SQL, *IMAGE_NOTICES)
 
 
 def custom_version(tag):
@@ -64,16 +71,22 @@ def automatic_plan(args):
         changed = subprocess.run(['git', 'diff', '--quiet', f'{latest_tag}^{{commit}}', 'HEAD', '--', '.',
                                   ':(exclude).github/**', ':(exclude)docs/**', ':(exclude)**/*.md',
                                   ':(exclude)backend/**/*_test.go',
+                                  ':(exclude,literal)' + MIXED_HISTORY_FIXTURE,
                                   ':(exclude)backend/cmd/server/VERSION'], check=False).returncode
         if changed not in (0, 1):
             raise ValueError('could not compare production with the published source')
         result.update(reason='published application source is unchanged', image_tag=latest_tag, image_version=latest_tag[1:])
         if changed:
             tags = subprocess.check_output(['git', 'tag', '--list', f'v{base}-ransub.*'], text=True, encoding='utf-8').splitlines()
-            valid = [tag for tag in tags if CUSTOM_STABLE_RE.fullmatch(tag.removeprefix('v'))]
-            pending = subprocess.check_output(['git', 'tag', '--points-at', 'HEAD', '--list', f'v{base}-ransub.*'], text=True, encoding='utf-8').splitlines()
-            pending = [tag for tag in pending if tag in valid and tag != latest_tag]
-            tag = max(pending, key=lambda item: int(item.rsplit('.', 1)[1])) if pending else f'v{base}-ransub.{max([int(item.rsplit(".", 1)[1]) for item in valid], default=0) + 1}'
+            valid = {tag: custom_version(tag) for tag in tags if CUSTOM_STABLE_RE.fullmatch(tag.removeprefix('v'))}
+            here = subprocess.check_output(['git', 'tag', '--points-at', 'HEAD', '--list', f'v{base}-ransub.*'],
+                                           text=True, encoding='utf-8').splitlines()
+            pending = [tag for tag in here if tag in valid and valid[tag] > published_version]
+            if pending:
+                tag = max(pending, key=valid.get)
+            else:
+                revision = max((value[-1] for value in valid.values()), default=0) + 1
+                tag = f'v{base}-ransub.{revision}'
             result.update(publish='true', tag=tag, version=tag[1:], image_tag=tag, image_version=tag[1:], reason='production application changed')
     with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
         for key, value in result.items():
@@ -152,6 +165,13 @@ def plan(args):
         tagged_sha = subprocess.check_output(['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}'], text=True, encoding='utf-8').strip()
         if sha != tagged_sha:
             raise ValueError('checkout does not match the selected release tag')
+        committed = VERSION_FILE.read_text(encoding='utf-8').strip()
+        if committed != version:
+            message = (f'{VERSION_FILE} at {tag} is {committed!r}, expected {version!r}; '
+                       'commit the VERSION bump first, then tag that commit')
+            if not getattr(args, 'allow_version_mismatch', False):
+                raise ValueError(message)
+            print(f'::warning::{message}')
     if not VERSION_RE.fullmatch(version):
         raise ValueError('invalid VERSION')
     VERSION_FILE.write_text(version + '\n')
@@ -204,6 +224,7 @@ def collect(args):
     digest = sha256(source)
     if checksums.get(name) != digest:
         raise ValueError('archive does not match the build checksum')
+    verify_archive(source, target, args.version, args.sha)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, output / name)
@@ -211,9 +232,81 @@ def collect(args):
     (output / f"manifest-{args.goos}-{args.goarch}.json").write_text(json.dumps(manifest) + '\n')
 
 
-def verify(args):
+def verify_workers(archive, version):
+    # Custom revisions can ship enrolled workers before the upstream base advances.
+    if CUSTOM_STABLE_RE.fullmatch(version):
+        if custom_version('v' + version) <= LEGACY_CUSTOM_MAX:
+            return
+    elif tuple(map(int, version.split('-', 1)[0].split('.'))) < WORKER_BUNDLE_MIN_VERSION:
+        return
+    members = archive.getmembers()
+    for filename in WORKER_FILES:
+        entries = [member for member in members if member.name == 'deploy/lb-controller/' + filename]
+        if len(entries) != 1 or not entries[0].isfile() or not 0 < entries[0].size <= 256 * 1024:
+            raise ValueError('Linux archive is missing its enrolled worker runtime: ' + filename)
+
+
+def release_source(sha, name):
+    # Verification may be run from a different checkout than the selected tag.
+    if not re.fullmatch(r'[0-9a-f]{40}', sha):
+        raise ValueError('invalid release source commit')
+    return subprocess.check_output(['git', 'cat-file', 'blob', f'{sha}:{name}'])
+
+
+def requires_release_files(version):
+    return bool(CUSTOM_STABLE_RE.fullmatch(version)) and custom_version('v' + version) > LEGACY_CUSTOM_MAX
+
+
+def verify_release_files(archive, version, sha):
+    if not requires_release_files(version):
+        return
+    zipped = isinstance(archive, zipfile.ZipFile)
+    entries = [(entry.filename, entry) for entry in archive.infolist()] if zipped else [
+        (entry.name, entry) for entry in archive.getmembers()]
+    for name in RELEASE_FILES:
+        # A second entry such as ./deploy/... would overwrite the checked file on extraction.
+        matches = [(path, entry) for path, entry in entries
+                   if posixpath.normpath(path.replace('\\', '/')).casefold() == name.casefold()]
+        if len(matches) != 1 or matches[0][0] != name:
+            raise ValueError(f'missing or ambiguous release file: {name}')
+        _, entry = matches[0]
+        if zipped:
+            regular = not entry.is_dir() and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG)
+            size = entry.file_size
+        else:
+            regular, size = entry.isfile(), entry.size
+        if not regular or not 0 < size <= 256 * 1024:
+            raise ValueError(f'invalid release file: {name}')
+        with archive.open(entry) if zipped else archive.extractfile(entry) as source:
+            if source.read().replace(b'\r\n', b'\n') != release_source(sha, name).replace(b'\r\n', b'\n'):
+                raise ValueError(f'release file does not match source commit: {name}')
+
+
+def verify_archive(path, target, version, sha):
+    if path.stat().st_size > MAX_UPDATE_DOWNLOAD_BYTES:
+        raise ValueError(f'archive exceeds online updater download limit: {path.name}')
+    windows = target['goos'] == 'windows'
+    with zipfile.ZipFile(path) if windows else tarfile.open(path, 'r:gz') as archive:
+        if target['goos'] == 'linux':
+            verify_workers(archive, version)
+        if windows:
+            members = [item for item in archive.infolist() if item.filename in ('sub2api.exe', './sub2api.exe')]
+            if len(members) != 1 or members[0].is_dir() or stat.S_ISLNK(members[0].external_attr >> 16):
+                raise ValueError(f'archive must contain one regular sub2api binary: {path.name}')
+            size = members[0].file_size
+        else:
+            size = tar_executable(archive).size
+        if not 0 < size <= MAX_UPDATE_BINARY_BYTES:
+            raise ValueError(f'binary is empty or exceeds online updater binary limit: {path.name}')
+        verify_release_files(archive, version, sha)
+
+
+def verify(args, *, require_rollback=False):
+    if require_rollback and not requires_release_files(args.version):
+        raise ValueError('candidate bundle requires a release with a verified rollback SQL file')
     directory = Path(args.input)
     expected = set()
+    digests = {}
     for target in targets(args.simple):
         name = archive_name(args.version, target)
         manifest_name = f"manifest-{target['goos']}-{target['goarch']}.json"
@@ -222,25 +315,11 @@ def verify(args):
         if manifest != {'sha': args.sha, 'version': args.version, 'target': target,
                         'archive': name, 'sha256': sha256(directory / name)}:
             raise ValueError(f'build provenance or checksum mismatch: {name}')
-        archive_path = directory / name
-        if archive_path.stat().st_size > MAX_UPDATE_DOWNLOAD_BYTES:
-            raise ValueError(f'archive exceeds online updater download limit: {name}')
-        if target['goos'] == 'windows':
-            with zipfile.ZipFile(archive_path) as archive:
-                members = [item for item in archive.infolist() if item.filename in ('sub2api.exe', './sub2api.exe')]
-                if len(members) != 1 or members[0].is_dir() or stat.S_ISLNK(members[0].external_attr >> 16):
-                    raise ValueError(f'archive must contain one regular sub2api binary: {name}')
-                size = members[0].file_size
-        else:
-            with tarfile.open(archive_path, 'r:gz') as archive:
-                members = [item for item in archive.getmembers() if item.name in ('sub2api', './sub2api')]
-                if len(members) != 1 or not members[0].isfile():
-                    raise ValueError(f'archive must contain one regular sub2api binary: {name}')
-                size = members[0].size
-        if not 0 < size <= MAX_UPDATE_BINARY_BYTES:
-            raise ValueError(f'binary is empty or exceeds online updater binary limit: {name}')
+        verify_archive(directory / name, target, args.version, args.sha)
+        digests[name] = manifest['sha256']
     if {p.name for p in directory.iterdir()} != expected:
         raise ValueError('missing or unexpected release artifacts')
+    return digests
 
 
 def contexts(args):
@@ -251,19 +330,21 @@ def contexts(args):
         dest = Path(args.output) / target['goarch']
         dest.mkdir(parents=True, exist_ok=True)
         with tarfile.open(Path(args.input) / archive_name(args.version, target), 'r:gz') as archive:
-            members = [member for member in archive.getmembers() if member.name in ('sub2api', './sub2api')]
-            if len(members) != 1 or not members[0].isfile():
-                raise ValueError('archive must contain one regular sub2api binary')
-            with archive.extractfile(members[0]) as source, (dest / 'sub2api').open('wb') as output:
+            with archive.extractfile(tar_executable(archive)) as source, (dest / 'sub2api').open('wb') as output:
                 shutil.copyfileobj(source, output)
+            for name in IMAGE_NOTICES:
+                path = dest / name
+                path.parent.mkdir(exist_ok=True)
+                if requires_release_files(args.version):
+                    with archive.extractfile(name) as source:
+                        path.write_bytes(source.read())
+                else:
+                    shutil.copy2(name, path)
         (dest / 'sub2api').chmod(0o755)
         shutil.copy2('Dockerfile.goreleaser', dest / 'Dockerfile')
         (dest / 'deploy').mkdir(exist_ok=True)
         shutil.copy2('deploy/docker-entrypoint.sh', dest / 'deploy/docker-entrypoint.sh')
         shutil.copytree('backend/resources', dest / 'backend/resources', dirs_exist_ok=True)
-        shutil.copy2('THIRD_PARTY_NOTICES.md', dest / 'THIRD_PARTY_NOTICES.md')
-        (dest / 'LICENSES').mkdir(exist_ok=True)
-        shutil.copy2('LICENSES/BEpusdt-GPL-3.0.txt', dest / 'LICENSES/BEpusdt-GPL-3.0.txt')
 
 
 def local_build(args):
@@ -285,7 +366,7 @@ def local_build(args):
     # The package build alias may include test hooks; release runners only build.
     subprocess.run([pnpm, 'exec', 'vue-tsc', '-b'], cwd='frontend', check=True)
     date = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    files = subprocess.check_output(['git', 'ls-files', 'LICENSE*', 'README*', 'deploy', 'backend/resources'], text=True, encoding='utf-8').splitlines()
+    files = subprocess.check_output(['git', 'ls-files', 'LICENSE*', 'README*', 'THIRD_PARTY_NOTICES.md', 'deploy', 'backend/resources'], text=True, encoding='utf-8').splitlines()
     # Never embed an accumulated development dist or depend on deleting its files.
     # Go's build-only overlay hides old assets and maps only this Vite invocation's output.
     with tempfile.TemporaryDirectory(prefix='frontend-', dir=output) as work:
@@ -401,6 +482,7 @@ def main():
     p.add_argument('--ref', required=True)
     p.add_argument('--simple', action='store_true')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--allow-version-mismatch', action='store_true')
     p.set_defaults(run=plan)
     p = commands.add_parser('config')
     p.add_argument('mode', choices=['build', 'publish'])
@@ -436,7 +518,8 @@ def main():
     p.add_argument('--input', required=True)
     p.set_defaults(run=automatic_publish)
     p = commands.add_parser('local-rehearse')
-    for arg in ('baseline', 'candidate', 'candidate-sha', 'scratch', 'output'):
+    p.add_argument('--candidate', required=True, help='Verified local-build directory, or a development binary')
+    for arg in ('baseline', 'candidate-sha', 'scratch', 'output'):
         p.add_argument('--' + arg, required=True)
     p.add_argument('--overlap-config', action='store_true', help='Also verify concurrent old/new control-plane writes; does not authorize mixed traffic')
     p.add_argument('--overlap-requests', action='store_true', help='Also verify two-version Responses HTTP/native WebSocket shared-key capacity, cancellation, WS continuation and actual-turn settlement using an isolated upstream')
@@ -444,7 +527,19 @@ def main():
     p.add_argument('--postgres-image', default='postgres:17-alpine')
     p.add_argument('--redis-image', default='redis:7-alpine')
     p.add_argument('--l1-peer', choices=('baseline', 'candidate'), default='baseline')
-    from release_rehearsal import local_rehearse
+    p.add_argument('--announcement-rollback', action='store_true',
+                   help='Check targeted header announcements and read state across migration 433 and rollback')
+    p.add_argument('--admin-restart', action='store_true',
+                   help='Verify standalone admin restart and state retention after re-upgrade')
+    p.add_argument('--app-rollback', action='store_true',
+                   help='With --overlap-requests, check application consent, revocation and binding retirement across rollback')
+    p.add_argument('--video-recovery', action='store_true',
+                   help='With --l1-peer candidate, verify an unsent video refund across worker restart without media calls')
+    p.add_argument('--mixed-v2255-history', nargs='?', const=True, metavar='STANDARD_RESULT',
+                   help='Reproduce the 524-entry .9 history; for a bundle, supply its standard rehearsal JSON')
+    p.add_argument('--snapshot-until', metavar='YYYY-MM-DDTHH:MM:SSZ',
+                   type=lambda value: datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc),
+                   help='With --overlap-requests, check admin and personal usage windows on both candidate starts')
     p.set_defaults(run=lambda args: local_rehearse(args, verify, sha256))
     p = commands.add_parser('local-tool-smoke', help='Explicit paid two-turn tool check; reads api_key JSON from stdin')
     p.add_argument('--base-url', required=True)

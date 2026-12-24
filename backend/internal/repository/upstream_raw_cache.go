@@ -16,16 +16,20 @@ const upstreamRawCacheAggregate = `count(*) AS requests,
  max(created_at) FILTER (WHERE observed) AS latest_sample_at`
 
 // Columns and keys below are fixed implementation identifiers, never query input.
-// Check the common single-attempt case without expanding and aggregating it.
-// Multiple attempts require exactly one matching number, even across accounts.
-func upstreamUniqueAttempt(items, number string) string {
+func upstreamValidFingerprint(path string) string {
+	return `octet_length(` + path + `)=64 AND (` + path + `) COLLATE "C" !~ '[^0-9a-f]' AND ` + path + `<>repeat('0',64)`
+}
+
+// Check outer-row eligibility before expanding arrays. Only test candidate
+// fields after counting matches, so conflicting duplicates stay ambiguous.
+func upstreamUniqueAttempt(items, number, eligible string) string {
 	return `(SELECT CASE WHEN jsonb_typeof(` + items + `)='array' THEN
   CASE WHEN jsonb_array_length(` + items + `)=1 THEN
    CASE WHEN ` + items + `->0->>'number'=` + number + ` THEN ` + items + `->0 END
   WHEN jsonb_array_length(` + items + `) BETWEEN 2 AND 32 THEN (
    SELECT (array_agg(candidate))[1] FROM jsonb_array_elements(` + items + `) candidate
    WHERE candidate->>'number'=` + number + ` HAVING count(*)=1
-  ) END END AS item OFFSET 0)`
+  ) END END AS item WHERE ` + eligible + ` OFFSET 0)`
 }
 
 func upstreamWaitAggregate(column string) string {
@@ -62,8 +66,8 @@ var upstreamOperationsRawCache = `/* operations:raw_cache */ ` + upstreamOperati
  COALESCE(trace_version='1' AND identity->>'version'='1' AND identity->>'status'='observed'
   AND identity->>'account_id'=account_id::text AND identity->>'transport' IN ('http','ws_turn')
   AND identity->>'credential_source'=CASE identity->>'transport' WHEN 'http' THEN 'http_transport_handoff' ELSE 'websocket_handshake_credentials' END
-  AND identity->>'credential_fingerprint' ~ '^[0-9a-f]{64}$' AND identity->>'credential_fingerprint'<>repeat('0',64)
-  AND identity->>'route_fingerprint' ~ '^[0-9a-f]{64}$' AND identity->>'route_fingerprint'<>repeat('0',64),false) identity_known
+  AND ` + upstreamValidFingerprint("identity->>'credential_fingerprint'") + `
+  AND ` + upstreamValidFingerprint("identity->>'route_fingerprint'") + `,false) identity_known
  FROM cache_traces ` + rawCacheObservationJoins + `
  -- Evaluate fingerprint validation once before both transport joins.
  OFFSET 0
@@ -91,14 +95,16 @@ var upstreamOperationsRawCache = `/* operations:raw_cache */ ` + upstreamOperati
  THEN CASE transport WHEN 'ws_turn' THEN ` + upstreamWaitValue("ws_latency.item", "first_text") + `
  ELSE ` + upstreamWaitValue("latency.item", "post_upload_first_text_wait") + ` END END wait_first_text
  FROM identified
- LEFT JOIN LATERAL ` + upstreamUniqueAttempt("detail_attempts", "identity->>'attempt_number'") + ` physical ON identity_known AND identity->>'attempt_number' ~ '^([1-9]|[12][0-9]|3[0-2])$'
-  AND jsonb_typeof(identity->'attempt_number')='number' AND COALESCE(detail_truncated#>>'{}','false')='false'
- LEFT JOIN LATERAL ` + upstreamUniqueAttempt("detail_latency->'attempts'", "identity->>'attempt_number'") + ` latency ON transport='http' AND detail_latency->>'version'='1' AND physical.item->>'kind'='http'
+ LEFT JOIN LATERAL ` + upstreamUniqueAttempt("detail_attempts", "identity->>'attempt_number'",
+	`identity_known AND identity->>'attempt_number' ~ '^([1-9]|[12][0-9]|3[0-2])$'
+  AND jsonb_typeof(identity->'attempt_number')='number' AND COALESCE(detail_truncated#>>'{}','false')='false'`) + ` physical ON true
+ LEFT JOIN LATERAL ` + upstreamUniqueAttempt("detail_latency->'attempts'", "identity->>'attempt_number'",
+	`transport='http' AND detail_latency->>'version'='1' AND physical.item->>'kind'='http'
   AND physical.item->>'account_id'=identity->>'account_id'
   AND physical.item->>'route_fingerprint'=route_fingerprint
   AND physical.item->'upstream_credential'->>'status'='observed'
   AND physical.item->'upstream_credential'->>'source'='http_transport_handoff'
-  AND physical.item->'upstream_credential'->>'fingerprint'=credential_fingerprint
+  AND physical.item->'upstream_credential'->>'fingerprint'=credential_fingerprint`) + ` latency ON true
  LEFT JOIN LATERAL (SELECT detail_latency->'ws_turn' item) ws_latency
  ON transport='ws_turn' AND detail_ttft_mode#>>'{}'='ws_turn' AND detail_status#>>'{}'='0'
   AND detail_latency->>'version'='1'

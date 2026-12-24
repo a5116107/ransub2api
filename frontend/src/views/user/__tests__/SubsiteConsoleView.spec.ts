@@ -1,0 +1,193 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import SubsiteConsoleView from '../SubsiteConsoleView.vue'
+
+const { api, app, auth } = await vi.hoisted(async () => {
+  const { reactive } = await import('vue')
+  return {
+    api: {
+      list: vi.fn(), detail: vi.fn(), create: vi.fn(), brand: vi.fn(), domains: vi.fn(), addDomain: vi.fn(),
+      verify: vi.fn(), groups: vi.fn(), saveGroup: vi.fn(), customers: vi.fn(), ledger: vi.fn(),
+    },
+    app: reactive({ fetchPublicSettings: vi.fn(), showSuccess: vi.fn(), cachedPublicSettings: { subsites_enabled: true } }),
+    auth: reactive({ user: { id: 12 } }),
+  }
+})
+vi.mock('@/api/subsites', () => ({ subsitesAPI: api, customerPageSize: 50 }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => app }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+vi.mock('vue-i18n', async original => ({
+  ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key }),
+}))
+vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
+const active = { id: 8, owner_user_id: 12, status: 'active', site_name: 'Current' }
+const closed = { ...active, id: 6, status: 'closed', site_name: 'History' }
+const group = { group_id: 9, group_name: 'Text', display_name: '', enabled: true, purchase_multiplier: 1, sell_multiplier: 2 }
+const receipt = { id: 3, domain: 'example.org', status: 'pending', subsite_id: 8, verification_token: 'fixture-only' }
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  auth.user.id = 12
+  app.cachedPublicSettings.subsites_enabled = true
+  app.fetchPublicSettings.mockResolvedValue({ subsites_enabled: true })
+  api.list.mockResolvedValue([closed, active])
+  api.detail.mockImplementation(async id => ({ ...(id === 6 ? closed : active) }))
+  api.domains.mockImplementation(async () => [])
+  api.groups.mockImplementation(async () => [{ ...group }])
+  api.addDomain.mockResolvedValue(receipt)
+  api.saveGroup.mockResolvedValue({ updated: true })
+  api.brand.mockResolvedValue({ updated: true })
+})
+async function render() {
+  const view = mount(SubsiteConsoleView)
+  await flushPromises()
+  const get = (id: string) => view.get(`[data-testid="${id}"]`)
+  const click = async (id: string) => {
+    await get(id).trigger('click')
+    await flushPromises()
+  }
+  const submit = async () => {
+    await view.get('form').trigger('submit')
+    await flushPromises()
+  }
+  return { view, get, click, submit }
+}
+
+describe('site owner console', () => {
+  it.each([null, {}, { subsites_enabled: false }])('does not read or offer creation with settings %j', async settings => {
+    app.fetchPublicSettings.mockResolvedValue(settings)
+    const { view } = await render()
+    expect(api.list).not.toHaveBeenCalled()
+    expect(view.find('form').exists()).toBe(false)
+    expect(view.find('[role=alert]').exists()).toBe(true)
+  })
+
+  it('starts on the open site and locks closed history without enabling a duplicate application', async () => {
+    const { view, get, click } = await render()
+    expect(api.detail).toHaveBeenCalledWith(8)
+    await get('site').setValue('6')
+    await flushPromises()
+    expect(get('site_name').attributes('disabled')).toBeDefined()
+    expect(view.find('[data-testid=apply]').exists()).toBe(false)
+    await click('tab-domains')
+    expect(view.find('[data-testid=add-domain]').exists()).toBe(false)
+    await click('tab-groups')
+    expect(get('save-9').attributes('disabled')).toBeDefined()
+    expect(api.groups).toHaveBeenCalledWith(6)
+  })
+
+  it('allows reapplication only after closure, then reads the pending site and sanitized branding', async () => {
+    const pending = { ...active, status: 'pending' }
+    api.list.mockResolvedValueOnce([closed]).mockResolvedValue([closed, pending])
+    api.create.mockResolvedValue(pending)
+    const { get, submit, click } = await render()
+    api.detail.mockResolvedValue(pending)
+    await get('site-name').setValue(' Current ')
+    await submit()
+    expect(api.create).toHaveBeenCalledWith('Current')
+    expect(api.detail).toHaveBeenLastCalledWith(8)
+    await get('site_name').setValue('Renamed')
+    api.detail.mockResolvedValue({ ...pending, site_name: 'Updated' })
+    await submit()
+    expect(api.brand).toHaveBeenCalledWith(8, expect.objectContaining({ site_name: 'Renamed' }))
+    expect((get('site_name').element as HTMLInputElement).value).toBe('Updated')
+    await click('tab-groups')
+    expect(get('save-9').attributes('disabled')).toBeDefined()
+  })
+
+  it('keeps the one-time record during DNS delay and clears it on verification or site change', async () => {
+    const { get, click, submit, view } = await render()
+    await click('tab-domains')
+    await get('domain').setValue(receipt.domain)
+    await submit()
+    expect(api.addDomain).toHaveBeenCalledWith(8, receipt.domain)
+    expect(view.text()).toContain(`_sub2api-verification.${receipt.domain} TXT ${receipt.verification_token}`)
+    api.verify.mockRejectedValueOnce({ status: 400, message: 'pending DNS' }).mockResolvedValue({ verified: true })
+    await click('verify-3')
+    expect(view.text()).toContain(receipt.verification_token)
+    await click('verify-3')
+    expect(api.verify).toHaveBeenCalledWith(8, 3)
+    expect(view.text()).not.toContain(receipt.verification_token)
+    await get('domain').setValue(receipt.domain)
+    await submit()
+    await get('site').setValue('6')
+    await flushPromises()
+    expect(view.text()).not.toContain(receipt.verification_token)
+  })
+
+  it('checks precision and old purchase rate, and requires a refresh on a price conflict', async () => {
+    const { get, click, submit, view } = await render()
+    await click('tab-groups')
+    for (const input of ['', '0.999999', '1.1111111', '101']) {
+      await get('sell-9').setValue(input)
+      expect(get('save-9').attributes('disabled')).toBeDefined()
+      await submit()
+    }
+    expect(api.saveGroup).not.toHaveBeenCalled()
+    await get('sell-9').setValue('1.000001')
+    api.saveGroup.mockRejectedValueOnce({ status: 409 })
+    await submit()
+    expect(api.saveGroup).toHaveBeenCalledWith(8, { ...group, sell_multiplier: 1.000001 })
+    expect(view.get('[role=alert]').text()).toContain('conflict')
+    expect(view.find('form').exists()).toBe(false)
+    expect(app.showSuccess).not.toHaveBeenCalled()
+    await click('refresh-sites')
+    await click('tab-groups')
+    await submit()
+    expect(app.showSuccess).toHaveBeenCalledOnce()
+  })
+
+  it('pages customers and drops private records on permission change', async () => {
+    api.customers.mockResolvedValueOnce(Array.from({ length: 50 }, (_, id) => ({ id, username: 'First' })))
+      .mockResolvedValueOnce([{ id: 99, username: 'Last' }]).mockRejectedValueOnce({ status: 403 })
+    const { get, click, view } = await render()
+    await click('tab-customers')
+    await click('next')
+    expect(api.customers).toHaveBeenLastCalledWith(8, 2)
+    expect(view.text()).toContain('Last')
+    expect(view.text()).not.toContain('First')
+    expect(get('next').attributes('disabled')).toBeDefined()
+    await click('prev')
+    expect(view.text()).not.toContain('Last')
+    expect(view.find('form').exists()).toBe(false)
+  })
+
+  it('discards a late list response after the site feature is disabled', async () => {
+    let finish!: (value: unknown) => void
+    api.list.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const { view } = await render()
+    app.cachedPublicSettings.subsites_enabled = false
+    await flushPromises()
+    finish([active])
+    await flushPromises()
+    expect(api.detail).not.toHaveBeenCalled()
+    expect(view.find('form').exists()).toBe(false)
+  })
+
+  it('removes the selected site and customers when switching account', async () => {
+    api.customers.mockResolvedValueOnce([{ id: 7, username: 'PrivateCustomer' }])
+    const { view, click } = await render()
+    await click('tab-customers')
+    expect(view.text()).toContain('PrivateCustomer')
+    auth.user.id = 15
+    await flushPromises()
+    expect(view.text()).not.toContain('PrivateCustomer')
+    expect(view.find('[data-testid=site]').exists()).toBe(false)
+  })
+
+  it('reads only the chosen ledger and discards it on failed reload or changed ownership', async () => {
+    api.ledger.mockResolvedValue({ totals: { commission: '900719925474.10000199', pending: '-0.00000001', settled: '0' }, entries: [] })
+    const { view, click } = await render()
+    expect(api.ledger).not.toHaveBeenCalled()
+    await click('tab-ledger')
+    expect(view.text()).toContain('900719925474.10000199')
+    api.detail.mockResolvedValueOnce({ ...active, owner_user_id: 999 })
+    await click('refresh-sites')
+    expect(view.text()).not.toContain('900719925474.10000199')
+    expect(api.ledger).toHaveBeenCalledOnce()
+    expect(view.find('form').exists()).toBe(false)
+    api.list.mockRejectedValueOnce(new Error('offline'))
+    await click('refresh-sites')
+    expect(view.find('form').exists()).toBe(false)
+  })
+})

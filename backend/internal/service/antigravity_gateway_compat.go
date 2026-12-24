@@ -62,6 +62,9 @@ func (s *AntigravityGatewayService) ForwardAsChatCompletions(
 	defer func() {
 		recordForwardTimingOutcome(ctx, c, forwardResult != nil && forwardResult.ClientDisconnect, forwardErr)
 	}()
+	if !accountAllowedByAPIKeyGroup(ctx, account) {
+		return nil, ErrAPIKeyPrimaryGroupRequired
+	}
 	if err := CheckUpstreamModeration(ctx, c, account); err != nil {
 		return nil, err
 	}
@@ -78,7 +81,7 @@ func (s *AntigravityGatewayService) ForwardAsChatCompletions(
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 	}
 
-	responsesRequest, err := chatCompletionsToResponses(settingServiceConfig(s.settingService), &request)
+	responsesRequest, err := apicompat.ChatCompletionsToResponsesForAnthropic(&request)
 	if err != nil {
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
@@ -86,7 +89,7 @@ func (s *AntigravityGatewayService) ForwardAsChatCompletions(
 	if err != nil {
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
-	preserveChatCompletionTokenLimit(&request, claudeRequest)
+	claudeRequest.MaxTokens = min(claudeRequest.MaxTokens, antigravityCompatMaxTokens)
 	claudeRequest.Stream = request.Stream
 	claudeBody, err := json.Marshal(claudeRequest)
 	if err != nil {
@@ -116,6 +119,9 @@ func (s *AntigravityGatewayService) ForwardAsResponses(
 	defer func() {
 		recordForwardTimingOutcome(ctx, c, forwardResult != nil && forwardResult.ClientDisconnect, forwardErr)
 	}()
+	if !accountAllowedByAPIKeyGroup(ctx, account) {
+		return nil, ErrAPIKeyPrimaryGroupRequired
+	}
 	if err := CheckUpstreamModeration(ctx, c, account); err != nil {
 		return nil, err
 	}
@@ -163,19 +169,6 @@ func (s *AntigravityGatewayService) validateAntigravityCompatAccount(c *gin.Cont
 		"invalid_request_error",
 		"native OAuth account required for antigravity compatibility mode",
 	)
-}
-
-func preserveChatCompletionTokenLimit(request *apicompat.ChatCompletionsRequest, claudeRequest *apicompat.AnthropicRequest) {
-	if request == nil || claudeRequest == nil {
-		return
-	}
-	limit := request.MaxTokens
-	if request.MaxCompletionTokens != nil {
-		limit = request.MaxCompletionTokens
-	}
-	if limit != nil && *limit > 0 {
-		claudeRequest.MaxTokens = min(*limit, antigravityCompatMaxTokens)
-	}
 }
 
 func (s *AntigravityGatewayService) forwardAntigravityCompat(

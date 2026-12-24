@@ -257,3 +257,28 @@ func TestUpdateSettingsSubscriptionEnabledIsWritableAndKeptWhenOmitted(t *testin
 	require.Equal(t, "false", repo.values[service.SettingKeySubscriptionEnabled],
 		"a payload without subscription_enabled must not flip the stored value back to true")
 }
+
+func TestUpdateSettingsAgentResellerSwitch(t *testing.T) {
+	const key = "agent_reseller_enabled"
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{service.SettingKeyAffiliateEnabled: "false"})
+	save := func(payload map[string]any, want int) string {
+		t.Helper()
+		rec := doUpdateSettings(t, h, payload, nil)
+		require.Equal(t, want, rec.Code)
+		return rec.Body.String()
+	}
+	save(map[string]any{"site_name": "old client"}, 200)
+	require.NotContains(t, repo.values, key)
+	require.Contains(t, save(map[string]any{key: true}, 200), `"agent_reseller_enabled":true`)
+	require.Equal(t, "false", repo.values[service.SettingKeyAffiliateEnabled])
+	save(map[string]any{"affiliate_enabled": true}, 200)
+	save(map[string]any{key: nil}, 400)
+	save(map[string]any{key: "false"}, 400)
+	require.Equal(t, "true", repo.values[key])
+	require.Contains(t, save(map[string]any{key: false}, 200), `"agent_reseller_enabled":false`)
+	require.Equal(t, "false", repo.values[key])
+	require.Equal(t, "true", repo.values[service.SettingKeyAffiliateEnabled])
+	h, repo = newStepUpSwitchTestHandler(t, map[string]string{service.SettingKeyStepUpEnabled: "true", key: "false"})
+	save(map[string]any{key: true}, 401)
+	require.Equal(t, "false", repo.values[key])
+}

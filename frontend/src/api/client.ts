@@ -180,6 +180,11 @@ apiClient.interceptors.response.use(
         })
       }
 
+      // A rejected team action password does not invalidate the login session.
+      if (status === 401 && /^\/teams\/\d+(?:\/|$)/.test(url) && apiData.message === 'Password verification required') {
+        return Promise.reject({ status, code: 'TEAM_PASSWORD_REQUIRED', message: apiData.message })
+      }
+
       // 401: Try to refresh the token if we have a refresh token
       // This handles TOKEN_EXPIRED, INVALID_TOKEN, TOKEN_REVOKED, etc.
       if (status === 401 && !originalRequest._retry) {

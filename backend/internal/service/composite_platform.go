@@ -128,6 +128,17 @@ func CompositeRouteSourceFromContext(ctx context.Context) (string, bool) {
 	return source, true
 }
 
+// Account-defined composite aliases are owned only by explicit source keys.
+// Use this rule for both schedulers and for the configured capacity diagnosis.
+func accountOwnsCompositeModel(ctx context.Context, account *Account) bool {
+	source, _ := CompositeRouteSourceFromContext(ctx)
+	if source != CompositeRouteSourceAccount {
+		return true
+	}
+	model, ok := RequestedPublicModelFromContext(ctx)
+	return !ok || (account != nil && explicitModelMappingClaims(*account, model))
+}
+
 // DetectModelPlatform maps common public model IDs to the concrete provider
 // platform used by sub2api. It intentionally returns false for ambiguous model
 // names so composite groups fail closed instead of guessing.

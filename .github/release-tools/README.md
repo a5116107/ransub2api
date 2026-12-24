@@ -8,6 +8,14 @@ Go caches are isolated by target and refreshed on each source commit, with fallb
 
 All build jobs use the commit resolved by `prepare`, including a manual release's selected tag. Helper scripts come from the workflow revision and are passed as a run-local artifact, so older application tags do not need to contain the new scripts. The workflow serializes release runs to prevent simultaneous updates to moving image tags.
 
+Manual tag builds require the tagged commit's `backend/cmd/server/VERSION` to match the tag. Only an explicit manual recovery may set `allow_version_mismatch=true` (`plan --allow-version-mismatch`) to embed a retained older tag's version. Releases do not rewrite VERSION on the default branch after publication. The existing automatic custom channel continues embedding its selected revision through `main.Version` and recording that exact version and source commit in the checked release manifest; rebuilding that source manually must select the same version explicitly.
+
+Linux archives require all six regular, nonempty `deploy/lb-controller` worker scripts for custom releases newer than `2.25.5-ransub.9` and standard releases from `2.29.5`. Custom revisions are compared numerically even when the committed VERSION still uses an older upstream base. Collection, verification, image preparation and local publication enforce this rule, including duplicate, linked and oversized-file rejection. Earlier archives, including `2.25.5-ransub.9`, remain accepted for rollback. Worker release metadata and migration catalogs come exclusively from `a5116107/ransub2api`, using its `ransub2api-<commit>` source archive root. Stable `X.Y.Z` and `X.Y.Z-ransub.N` versions compare numerically; worker/schema downgrades remain blocked. Enrollment reuses root-approved site inventories or an explicit `SUB2API_LB_SITE`; it does not create a new site or enable mixed-version traffic.
+
+For custom stable releases newer than `2.25.5-ransub.9`, keep the selected Git commit available during collection and verification. Every target must carry a single regular, nonempty `deploy/check-v2255-rollback.sql`, `THIRD_PARTY_NOTICES.md` and `LICENSES/BEpusdt-GPL-3.0.txt` matching that commit (LF/CRLF accepted). Image preparation copies both licensing files from the verified archive, not a possibly different checkout. A recomputed archive checksum is not a substitute. Rebuild a rejected candidate from the correct commit; leave published rollback packages intact. Run the **new** rollback check before starting a legacy binary.
+
+The matching server provides `-check-migrations` for read-only schema/history checks and `-migrate-only` to apply pending migrations and exit. These commands read the existing `CONFIG_FILE`/`DATA_DIR` and `DATABASE_*` settings without starting HTTP, Redis, background workers or administrator/JWT seeders. `database.migration_mode=validate` (or `DATABASE_MIGRATION_MODE=validate`) prevents followers from applying migrations or entering setup on normal startup; run the explicit migration command once before starting them. This setting constrains schema migration, not all application writes. Keep the published migration SQL and verify full application rollback separately; a schema check alone does not establish billing-queue or mixed-version compatibility.
+
 ## Validate without publication
 
 From a branch containing this workflow:
@@ -17,15 +25,15 @@ gh workflow run release.yml --ref <branch> \
   -f tag=<branch> -f dry_run=true -f simple_release=false
 ```
 
-A dry run builds all selected archives and both runtime images, verifies artifact provenance and produces the final checksum file. It exports images locally as OCI archives instead of pushing them. It skips registry logins, GitHub Release publication, DockerHub description updates, Telegram notifications and VERSION synchronization. Test the simple path separately with `simple_release=true`.
+A dry run builds all selected archives and both runtime images, verifies artifact provenance and produces the final checksum file. It exports images locally as OCI archives instead of pushing them. It skips registry logins, GitHub Release publication, DockerHub description updates and Telegram notifications. Test the simple path separately with `simple_release=true`.
 
 Dry-run artifacts are available in the Actions run, including `release-dry-run-report`. Compare job start/end times, GoReleaser's build duration and cache restore results. Do not present an initial cold-cache run as a warmed-cache benchmark; publishing network time is not measured by dry runs.
 
-Helper checks:
+Run the helper checks locally using Python and Bash 4+. On Windows the shell fixtures use Git Bash from Git for Windows. Image tests record Docker arguments locally. The installer tests use a disposable directory and local archive fixtures. Linux checks the on-disk executable bits. Windows checks the requested file mode.
 
 ```bash
 python -m pip install -r .github/release-tools/requirements-release.txt
-python -m unittest discover -s .github/release-tools -p 'test_release_matrix.py'
+python -B -m unittest discover -s .github/release-tools
 bash -n .github/release-tools/release-images.sh
 ```
 
@@ -42,11 +50,11 @@ The user-owned public channel is `a5116107/ransub2api`. Its `production` branch 
 
 A one-time local `python -B .github/release-tools/sync_upstream.py --bootstrap-tracking` transitions an existing raw tracking branch to the owner workflow policy. It uses existing owner credentials, a normal fast-forward push and a `[skip ci]` commit, without storing a long-lived token in GitHub. Subsequent scheduled pushes use the ephemeral `github.token`; the script verifies unchanged workflow files before pushing. Upstream history rewrites stop synchronization. Git failures show sanitized stderr.
 
-The helper preserves an unmerged `integration/upstream-stable` candidate. If that candidate is already merged, the next release is proposed from the new tracking tip instead of creating an empty PR from the old candidate. Review semantic conflicts and run local regression, migration and rollback checks before promotion. Scheduled upstream synchronization does not merge, compile, publish or deploy. Imported test workflows retain manual triggers.
+The helper preserves an unmerged `integration/upstream-stable` candidate. When it lacks the tracking commit, the generated title stays version-neutral and the review snapshot marks `requires_integration`. Reviewers should check the listed candidate SHA and any individually ported changes. Only the tracking branch mirrors upstream application files. The helper updates the marked section of the description and its own titles, preserves manual notes, and leaves the tracking PR open until the review branch includes the tracked commit. The scheduled job runs the helper from `production`. If that candidate is already merged, the next release is proposed from the new tracking tip instead of creating an empty PR from the old candidate. Review semantic conflicts and run local regression, migration and rollback checks before promotion. Scheduled upstream synchronization does not merge, compile, publish or deploy. Imported test workflows retain manual triggers.
 
 After accepted application changes reach the owner's `production` branch, `release.yml` automatically selects the next `X.Y.Z-ransub.N`, builds the embedded frontend and Linux amd64 archive, verifies checksums/source identity and the packaged executable, publishes its GHCR revision image, then publishes the public stable Release and promotes the image's `latest` tag. The frontend is type-checked and built directly; the package's test-containing build alias and all test CI are excluded. Feature/tracking branches and pushed tags do not trigger production publication. This does not merge upstream code, deploy, restart services or send announcements.
 
-A 15-minute scheduled check recovers skipped push events (including `[skip ci]` and bot pushes). GitHub schedules can be delayed. It reads `production`, compares application sources with the latest published custom tag, and does nothing for already-published, documentation/tooling-only or backend Go-test-only (`*_test.go`) changes. Runtime source, embedded data, migrations, resources and dependencies still count as application changes, including when changed alongside tests. Versions come from the committed VERSION base plus the next available custom revision; promotion rejects downgrades, unrelated histories and stale production builds. Concurrent release runs are serialized. Partial draft uploads may be repaired only for the same unpublished source/tag; published release assets remain immutable. If production advances during upload, the draft stays unpublished and its image does not become `latest`.
+A 15-minute scheduled check recovers skipped push events (including `[skip ci]` and bot pushes). GitHub schedules can be delayed. It reads `production`, compares application sources with the latest published custom tag, and does nothing for already-published, documentation/tooling-only or backend Go-test-only (`*_test.go`) changes. Runtime source, embedded data, migrations, resources and dependencies still count as application changes, including when changed alongside tests. Versions come from the committed VERSION base plus the next available custom revision. Only a higher unpublished revision already pointing to the same source can be reused. Automatic promotion rejects downgrades, unrelated histories and stale production builds. Concurrent release runs are serialized. Partial draft uploads may be repaired only for the same unpublished source/tag; published release assets remain immutable. If production advances during upload, the draft stays unpublished and its image does not become `latest`.
 
 The same check compares the stable revision image with `latest` and repairs a missing/stale image pointer without rebuilding or issuing another Release. This recovers an interrupted image promotion after Release publication; matching images are left unchanged.
 
@@ -71,21 +79,120 @@ To recover a missing GHCR runtime image for a locally published release, manuall
 
 ## Local upgrade, rollback and shared-state rehearsal
 
-Use the existing CLI with a saved, verified Linux amd64 custom release and a locally built candidate:
+For release acceptance, use the **directory** produced by `local-build --simple`,
+not a separately compiled binary. The following example uses a retained `.9`
+baseline and a candidate that includes the rollback SQL, migrations and features
+exercised below. Set the candidate directory, full 40-character source SHA and
+new evidence paths for your run. Run from a checkout containing both commits.
 
 ```powershell
-python .github/release-tools/release_matrix.py local-rehearse `
-  --baseline H:/Root/DevCache/releases/ransub2api/2.21.0-ransub.3 `
-  --candidate CANDIDATE_BINARY --candidate-sha CANDIDATE_SHA `
-  --scratch H:/Root/DevCache/tmp/sub2api-v2211-verify `
-  --output H:/Root/DevCache/evidence/sub2api-v2211-integration/mixed-shared-state.json
+$standard = 'H:/Root/DevCache/evidence/upgrade-standard.json'
+$mixed = 'H:/Root/DevCache/evidence/upgrade-mixed.json'
+$common = @(
+  '--baseline', 'H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.9',
+  '--candidate', 'CANDIDATE_BUILD_DIRECTORY', '--candidate-sha', 'CANDIDATE_SHA',
+  '--scratch', 'H:/Root/DevCache/scratch/sub2api-verify',
+  '--postgres-image', 'postgres:18.1-alpine3.23', '--redis-image', 'redis:8.4-alpine',
+  '--overlap-config', '--overlap-requests', '--l1-peer', 'candidate',
+  '--announcement-rollback', '--admin-restart', '--app-rollback', '--video-recovery',
+  '--snapshot-until', '2026-12-14T12:46:19Z'
+)
+python -B .github/release-tools/release_matrix.py local-rehearse @common --output $standard
+if ($LASTEXITCODE) { throw 'Inspect the standard rehearsal before continuing' }
+python -B .github/release-tools/release_matrix.py local-rehearse @common --output $mixed --mixed-v2255-history $standard
+if ($LASTEXITCODE) { throw 'Inspect the mixed rehearsal' }
 ```
 
-The candidate must be Linux amd64 with its full source SHA in `-version`. The baseline manifest/archive hash and both binary identities are checked before creating the fixture. The command requires a local Docker daemon and already available `python:3.11-slim`, `postgres:17-alpine` and `redis:7-alpine` images; it never pulls images or accesses production. Override the image options only with compatible locally installed images. The runtime image needs Python 3.11 or later for the standard-library loopback HTTP client and `/proc/1/exe` digest check.
+The CLI verifies both archives and their manifests, the candidate's `checksums.txt`
+and the rollback SQL against the selected source. Each tar must contain one
+regular root `sub2api` and no other updater-selectable executable. Each program's
+`-version` must match its manifest version and commit. The candidate executable
+and rollback check come from the same verified archive. The report records both
+archive and executable hashes, the LF-normalized `rollback_sql_sha256` and the
+loaded executable digest at each start.
+
+For development only, `--candidate` also accepts a standalone Linux amd64
+binary. This mode uses the checkout's rollback SQL and verifies the commits,
+not a candidate release bundle. Do not use its result for release acceptance.
+
+Keep scratch and evidence outside **both** release directories. Use a new result
+file in an existing directory. Existing output files (including links) and
+reserved scratch binary paths are rejected. Startup and Docker diagnostics redact
+known fixture credentials before truncation. A Docker cleanup failure fails the
+run and retains extracted files for recovery. A replaced or modified scratch
+binary is retained and reported as a cleanup failure.
+
+If Docker creation times out or returns an invalid ID, the run still fails. Cleanup uses the pending name only for inspection. Both the candidate SHA and the unique run label must match before removal by full ID. A missing or inconclusive lookup after a lost receipt leaves `removed=false` and the pending name in the report: check for late creation before retrying. Never delete by name alone, even for a repeat run of the same commit.
+
+Resolve the active Docker context before inspecting images. An explicit `DOCKER_CONTEXT` takes precedence over `DOCKER_HOST`; otherwise an explicit host overrides the saved context. Only an absolute local Unix socket or local Windows named pipe is accepted. Pin this endpoint for every operation through cleanup, even if the selected context later changes. The two network-disabled `-version` probes are tracked containers too: check the exit status before reading their output and include both in cleanup, including on timeout. A failed probe stops before the database or fixture network is created.
+
+The candidate must be Linux amd64 with exactly one complete source SHA in the `-version` commit field. The baseline manifest/archive hash and both binary identities are checked before creating the fixture. The command requires a local Docker daemon and already available `python:3.11-slim`, `postgres:17-alpine` and `redis:7-alpine` images; it never pulls images or accesses production. Override the image options only with compatible locally installed images. The runtime image needs Python 3.11 or later for the standard-library loopback HTTP client and `/proc/1/exe` digest check.
 
 An internal Docker network and tmpfs-backed data isolate the fixture; no port is published. Synthetic admin/account data completes normal fixture onboarding, without changing the production guard or user acknowledgements. Stages are baseline → stopped baseline → candidate → stopped candidate → old binary rollback → stopped rollback → candidate again. Each stage verifies the actual running binary hash, health and authenticated API access. Checks cover unchanged old migration checksums, account credentials/pricing and paused performance-monitor state, a legacy-shaped save retaining the candidate's TPS target, an ordinary account edit after rollback, and idempotent re-upgrade.
 
-After the serial stages, both binaries run concurrently against the same PostgreSQL and Redis. A non-exclusive standard group and an assigned synthetic API Key exercise the normal group-assignment guard. Three rounds concurrently dispatch legacy Key-name saves and candidate context-policy saves, then verify protected account/monitor fields and Key limits. With process-local L1 disabled only in this fixture, alternating read-only `/v1/usage` requests verify versioned Redis snapshots and the candidate's current policy. The checks require unchanged migration history and the single seeded historical bill to remain unchanged; they send no generation requests. The `mixed_shared_state` result records this narrower acceptance separately from `mixed_version_isolation_verified`, which remains false.
+When the upgrade introduces `416_company_teams.sql`, the rehearsal creates a team,
+deposits 2.00000001, creates and rotates a team Key and checks its separation from
+personal Keys. The [read-only rollback check](../../deploy/check-v2255-rollback.sql)
+must still report `team_keys` after disabling the Key and the feature. Only the
+fixture's own disposable Key is soft-deleted. The check must return `[]` after
+shutdown. The check reports `app_keys` for every non-deleted `app:` record,
+including disabled ones. Retire managed bindings on a compatible version,
+retain the binding history for late usage and investigate any unbound records.
+`gemini_cache_mutations` blocks rollback for pending cache updates or deletes,
+even after lease expiry. Drain them on the compatible version before stopping
+workers. Run the check again with writes stopped.
+For candidates with the custom 429 migration, the stopped-writer rehearsal
+checks a synthetic PATCH and a stale DELETE before and after cache expiry.
+Only the isolated fixture is retired, and only with its expected token.
+The rehearsal then checks that `personal_leases` blocks legacy, active,
+review and both zero and positive bounded reservations. With PostgreSQL
+clear, it separately exercises the wallet and quota indexes, their amount
+records and the transfer lock in the disposable Redis DB 0. Any remaining
+key or inconclusive check stops the rollback. The standard and mixed results
+must each contain the cache and funding checks (`gemini_cache_rollback`,
+`funding_rollback`); a previous pass without them is insufficient. These are
+local interlocks, not proof of supplier recovery, a live admin downgrade or
+production writer isolation. Follow the [drained rollback procedure](../../docs/api-key-multi-group.md#升级与旧版回退)
+for the actual primary, Redis databases and workers; never remove business
+records to obtain an empty check.
+For candidates with application consent enabled, add `--app-rollback` to
+`--overlap-requests`. This uses a group that has already served the fixture's
+text model. The historical bill alone supplies no proof of availability.
+The rehearsal creates an application, approves consent and exchanges its code
+using S256. It checks the owner and group, expects `401 invalid_token` after
+revocation, and requires `app_keys` to block rollback with the Key active and
+again after disabling it in the disposable database. Deleting the fixture
+application through the management API retires its binding. The same retired
+binding must survive legacy writes and re-upgrade. The old access token must
+then return `403 app_disabled`. `app_rollback` records only the outcomes.
+
+A `video_precharges` result blocks rollback until every intent is
+`settled` or `refunded`, has `final_at` set and has cleared `cache_dirty`.
+Reconcile through the original service and retain the financial records.
+When the candidate adds migration 423, the rehearsal stops the candidate
+and inserts two synthetic records into the disposable database. It verifies
+that review, a missing final timestamp and a pending cache acknowledgement
+each prevent rollback. After the check clears, the original settled and
+refunded records must match exactly after legacy writes and re-upgrade.
+`video_rollback` covers record preservation only. No media request is sent.
+
+For candidates with the precharge worker, run `local-rehearse` with
+`--video-recovery --l1-peer candidate`. The original worker claims an expired,
+unsent reservation while its synthetic subscription is absent. After that
+container stops, the two replacement containers share the database and Redis.
+The rehearsal restores the subscription and expires only the fixture's lease.
+`video_recovery` requires one refund against the original weekly and monthly
+windows, an unchanged new daily window, a terminal cache acknowledgement and
+unchanged usage, claim and quote counts. This runs on a single Docker host
+without posting or polling a media job.
+
+Rollback and re-upgrade must preserve the personal Key edit, the exact
+combined wallet balance after verified usage charges, one deposit ledger entry
+and the deleted Key's state.
+Replaying the deposit must return the original transaction. See `team_rollback`,
+`rollback_blockers` and the [operator procedure](../../docs/api-key-multi-group.md#升级与旧版回退).
+
+After the serial stages, both binaries run concurrently against the same PostgreSQL and Redis. A non-exclusive standard group and an assigned synthetic API Key exercise the normal group-assignment guard. Three rounds concurrently dispatch legacy Key-name saves and candidate context-policy saves, then verify protected account/monitor fields and Key limits. With process-local L1 disabled only in this fixture, alternating read-only `/v1/usage` requests verify versioned Redis snapshots and the candidate's current policy. These read-only probes must preserve migration history and every pre-existing billing count, including any rows from `--overlap-requests`. The original bill is checked by request ID and content at all four serial stages. The `mixed_shared_state` result records this narrower acceptance separately from `mixed_version_isolation_verified`, which remains false.
 
 Both nodes then restart with L1 enabled and a 600-second TTL. After warming them, eviction of only the fixture's L2 entry must leave both nodes able to authenticate without repopulating Redis, proving process-local reuse. Disabling the Key through the old node must make both reject it with HTTP 401; restoring it through the candidate must make both return HTTP 200 again. Each transition has a three-second observation bound, well before cache expiry. The candidate policy and protected state must survive recovery. These results are recorded separately in `mixed_l1_invalidation`.
 
@@ -93,7 +200,75 @@ The L1 phase also removes subscription permissions only on its disposable Redis,
 
 The default `--l1-peer baseline` checks the old and new binaries together. For recovery after a fully drained upgrade, use `--l1-peer candidate`: only the final L1 pair uses two candidate processes; all earlier serial upgrade/rollback and shared-state stages still exercise both versions. `mixed_l1_invalidation.peer_kind` distinguishes the profiles. A passing candidate pair does not replace a failed baseline-compatibility result or permit an incompatible old node to continue serving strict products. The current subscriber surfaces Redis protocol errors to the existing service retry loop, reports acknowledged reconnects to invalidate stale L1 epochs, checks an idle socket after three seconds and bounds a missing heartbeat response to five more seconds. Cancellation closes pending reads. These are local recovery bounds, not a production revocation SLA. With source `06b1305e5`, the two-candidate profile passed the complete local exercise. Pairing the same candidate with the retained `2.21.0-ransub.3` binary recovered only one of two subscriptions and failed the recovery observation. Keep this failure visible and drain/replace old nodes before relying on the new behavior; no mixed-version isolation or production acceptance is inferred.
 
-This proves a serial, drained rollout, shared configuration/authentication compatibility and cross-node L1 Key revocation/recovery on newly initialized disposable data. It does not prove strict scheduling/admission enforcement by old nodes, all cache/network failure modes, a restored production-data upgrade, upstream model quality or cache lifetime. Retain those acceptance items separately; passing shared-state probes do not authorize mixed-version production routing. Resource IDs and outcomes are written to the requested result; cleanup verifies ownership before removing only its containers/network and extracted baseline. Unknown ownership, Docker errors and failed cleanup remain failures with retained evidence. The caller owns the candidate binary and removes it after verification; release archives are retained.
+This proves a serial, drained rollout, shared configuration/authentication compatibility and cross-node L1 Key revocation/recovery on newly initialized disposable data. It does not prove strict scheduling/admission enforcement by old nodes, all cache/network failure modes, a restored production-data upgrade, upstream model quality or cache lifetime. Retain those acceptance items separately; passing shared-state probes do not authorize mixed-version production routing. Resource IDs and outcomes are written to the requested result; cleanup verifies ownership before removing its containers, network and extracted binaries. Unknown ownership, Docker errors and failed cleanup remain failures with retained evidence. Both release archives and any caller-supplied development binary are retained.
+
+### Optional mixed migration history
+
+For the `2.25.5-ransub.9` archive from `6a1a140fa`, run standard history first,
+then pass its JSON to `--mixed-v2255-history` as shown above. Both runs must
+use the same baseline and candidate (archives, binaries, versions and commits)
+and rollback SQL. The CLI checks the standard result's migration, startup,
+login, rollback, re-upgrade and cleanup evidence and records its file digest as
+`standard_result_sha256`. A standalone development binary uses the flag without
+a result path and does not link the runs.
+
+After the baseline creates 520 migration records in the
+disposable database, the rehearsal inserts the [four legacy records](../../backend/internal/repository/testdata/v2255_mixed_history.sql)
+used by the PostgreSQL integration test. It checks the SHA-256 of the full
+524-entry filename-to-checksum map, encoded as compact JSON with sorted keys.
+A mismatch stops the rehearsal before the candidate starts. The original
+checksums must survive upgrade, rollback and re-upgrade. The result includes
+`mixed_history_sha256`. The automatic release check excludes this exact test
+fixture. Changes to adjacent SQL files and runtime migrations still count.
+Omit the flag to exercise the standard archive history.
+Both runs use synthetic business data. Keep the production copy check separate.
+
+### Optional announcement rollback
+
+For an upgrade from the pre-433 release, add `--announcement-rollback`.
+The isolated API fixture checks that an old notice defaults off, enables it,
+rejects a stale edit (HTTP 409), marks it read, and rejects visibility of
+another audience's notice. It edits the
+first notice with the old application and checks the edit, opt-in and read state
+on re-upgrade before explicitly disabling the header. No public route is used.
+
+### Optional standalone restart
+
+Add `--admin-restart` for candidates with the in-process restart notifier. After
+re-upgrade the isolated administrator requests a restart. The candidate must
+return an operation ID, drain and exit successfully without a Docker stop.
+The rehearsal replaces that container, verifies its executable, logs in again
+and compares migration checksums, account settings and billing counts before
+continuing shared-state checks. This does not exercise a production supervisor.
+
+### Optional admin workbench and personal usage snapshots
+
+Add `--overlap-requests --snapshot-until 2026-12-14T12:46:19Z` to `local-rehearse`.
+Use a UTC cutoff at least 24 hours in the past. The original synthetic bill moves
+into the middle of that fixed 24-hour window. Settled text turns populate a
+separate rolling 24-hour window ending at the PostgreSQL clock.
+
+After the text requests and again after re-upgrade, the candidate reads both
+windows through the authenticated admin snapshot API. Each response must echo
+the requested interval, contain all seven ready sections and include the exact
+nonzero bill count. Each account / requested model / upstream model / service tier
+bucket must match the stored requests, input/output tokens and cache read/write
+tokens in `usage_logs`, including unknown dimensions. Split or merged buckets
+must fail even when the account total is unchanged. Without supplier receipts,
+supplier groups must stay pending. Results persist aggregate counts only.
+`workbench` records four aggregate results. On both candidate starts, also
+check the personal `/usage` list, statistics, product breakdown and hourly
+snapshot through the fixture owner's authenticated user routes. Use adjacent
+24-hour RFC3339 windows of the same historical model with the synthetic bill
+exactly on their boundary. Also query three one-microsecond intervals just
+before, at and after that instant. Expected counts are 0/1 and 0/1/0 on
+all four routes; this detects truncated dates even if the chart echoes the
+original timestamps. Verify the request ID, model, input/output and total
+tokens, standard and actual cost, and the chart's exact hour (the fixture
+DB session uses UTC, not the requested New York calendar zone). No extra
+bills are inserted. `personal_usage` stores only the stage and aggregate
+counts. These checks cover isolated data.
+Production volumes and public login still require separate verification.
 
 ### Optional mixed-version control-plane check
 
@@ -173,6 +348,24 @@ no cost. Failure evidence retains the physical-release boundary
 separately from settlement. The fixed `.5`/`.6` pair fails this check because its
 ordinary, non-smart passthrough omits unfinished-turn usage; do not relax the
 assertion or use that pair for a mixed-traffic rollout.
+
+`billing_counts` records cumulative usage, deduplication claims and quotes.
+The seeded historical bill contributes one usage row only. The HTTP cases add
+8 settlements, the WS admission and continuation cases add 18, and cancellation
+recovery adds 8 successful and 4 partial settlements. The expected counts are
+`1/0/0 → 9/8/8 → 27/26/26 → 39/38/38` before the team phase.
+
+When the upgrade introduces teams, `--overlap-requests` also starts a second
+candidate after the baseline peer stops. On both candidates, team and personal
+Keys take turns holding the same upstream slot. The HTTP cases include two
+client disconnects. The team lease must remain until the upstream finishes,
+and a local rejection must leave no extra lease or billing record. Each wallet
+pays for four requests. `team_overlap` reports charges in units of 0.00000001 USD.
+The rehearsal reconciles both wallet balances against the original deposit,
+member quota and daily usage. Totals reach `47/46/46` with this phase.
+The last totals must survive rollback, re-upgrade and both cache checks.
+Without the request option they stay `1/0/0`. The old binary remains stopped
+while any team Key exists. The test never enables mixed-version team traffic.
 
 `websocket_overlap.status=compatible` covers only
 `native_responses_websocket_capacity_continuation_and_settlement` for the exact

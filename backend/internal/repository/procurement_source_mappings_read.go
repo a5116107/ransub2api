@@ -254,7 +254,7 @@ func readSourceRegistrations(ctx context.Context, tx *sql.Tx, search, platform s
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var entries []sourceMappingRow
 	for rows.Next() {
 		if len(entries) == limit {

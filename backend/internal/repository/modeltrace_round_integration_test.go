@@ -369,12 +369,13 @@ func testModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T, 
 		router.ServeHTTP(w, req)
 		return w
 	}
-	input := map[string]any{"account_id": accountID, "model_id": "public-model", "enabled": false, "cron_expression": "0 0 1 1 *", "max_results": 20,
-		"pelican_config": &service.PelicanTestConfig{QuestionKind: service.ModelTraceQuestionKind, ParallelCount: 1, ReasoningEffort: "low", ModelTrace: &service.ModelTraceProbeSettings{Version: 1, EvidenceValidForSeconds: 3600},
-			ModelTraceResult: &service.ModelTraceResult{Status: "complete"}}}
+	trace := &service.ModelTraceProbeSettings{Version: 1, EvidenceValidForSeconds: 3600}
 	if protocol == "responses_ws_v2" {
-		input["pelican_config"].(*service.PelicanTestConfig).ModelTrace.Version = 2
+		trace.Version = 2
 	}
+	input := map[string]any{"account_id": accountID, "model_id": "public-model", "enabled": false, "cron_expression": "0 0 1 1 *", "max_results": 20,
+		"pelican_config": &service.PelicanTestConfig{QuestionKind: service.ModelTraceQuestionKind, ParallelCount: 1, ReasoningEffort: "low", ModelTrace: trace,
+			ModelTraceResult: &service.ModelTraceResult{Status: "complete"}}}
 	created := request(http.MethodPost, "/plans", input)
 	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
 	var plan service.ScheduledTestPlan

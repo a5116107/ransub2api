@@ -174,7 +174,7 @@ func RegisterAdminRoutes(
 		registerPromptAuditRoutes(admin, h)
 
 		// 邀请返利（专属用户管理）
-		registerAffiliateRoutes(admin, h)
+		registerAffiliateRoutes(admin, h, stepUpAuth)
 
 		// 操作审计日志
 		registerAuditLogRoutes(admin, h, stepUpAuth)
@@ -751,6 +751,14 @@ func registerPromoCodeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 }
 
 func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
+	admin.GET("/collaboration/settings", h.Admin.Setting.GetCollaborationSettings)
+	admin.PUT("/collaboration/settings", gin.HandlerFunc(stepUpAuth), h.Admin.Setting.SaveCollaborationSettings)
+	admin.GET("/subsites", h.Admin.Subsite.List)
+	admin.PUT("/subsites/:id/status", gin.HandlerFunc(stepUpAuth), h.Admin.Subsite.SetStatus)
+	admin.GET("/subsites/:id/groups", h.Admin.Subsite.Groups)
+	admin.PUT("/subsites/:id/groups", gin.HandlerFunc(stepUpAuth), h.Admin.Subsite.SetGroup)
+	admin.POST("/subsites/:id/settle", gin.HandlerFunc(stepUpAuth), h.Admin.Subsite.Settle)
+
 	adminSettings := admin.Group("/settings")
 	registerScopedAdminKeyRoutes(adminSettings, h, stepUpAuth)
 	{
@@ -875,6 +883,13 @@ func registerSystemRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	system := admin.Group("/system")
 	{
 		system.GET("/version", h.Admin.System.GetVersion)
+		system.GET("/load-balancer", h.Admin.System.LoadBalancerState)
+		system.GET("/load-balancer/releases", h.Admin.System.LoadBalancerReleases)
+		system.POST("/load-balancer/refresh", h.Admin.System.LoadBalancerRefresh)
+		system.POST("/load-balancer/tasks", h.Admin.System.LoadBalancerAction)
+		system.POST("/load-balancer/tasks/:id/cancel", h.Admin.System.LoadBalancerCancel)
+		system.POST("/load-balancer/tasks/:id/drain-decision", h.Admin.System.LoadBalancerDrainDecision)
+		system.POST("/load-balancer/tasks/:id/reconcile", h.Admin.System.LoadBalancerReconcile)
 		system.GET("/mihomo", h.Admin.System.GetMihomo)
 		system.POST("/mihomo", h.Admin.System.ManageMihomo)
 		system.PUT("/mihomo/download-mode", h.Admin.System.SetMihomoDownloadMode)
@@ -1194,12 +1209,23 @@ func registerChannelMonitorRoutes(admin *gin.RouterGroup, h *handler.Handlers, s
 }
 
 // registerAffiliateRoutes 注册邀请返利的管理端路由（专属用户配置）
-func registerAffiliateRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+func registerAffiliateRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
 	affiliates := admin.Group("/affiliates")
 	{
 		affiliates.GET("/invites", h.Admin.Affiliate.ListInviteRecords)
 		affiliates.GET("/rebates", h.Admin.Affiliate.ListRebateRecords)
 		affiliates.GET("/transfers", h.Admin.Affiliate.ListTransferRecords)
+
+		agents := affiliates.Group("/agents", func(c *gin.Context) { c.Header("Cache-Control", "private, no-store") })
+		agents.GET("", h.Admin.Affiliate.ListAgents)
+		agents.PUT("/:user_id", gin.HandlerFunc(stepUpAuth), h.Admin.Affiliate.SetAgentEnabled)
+		agents.GET("/:user_id/groups", h.Admin.Affiliate.ListAgentGroupRates)
+		agents.PUT("/:user_id/groups/:group_id", gin.HandlerFunc(stepUpAuth), h.Admin.Affiliate.SetAgentPurchaseMultiplier)
+		agents.PUT("/:user_id/groups/:group_id/enabled", gin.HandlerFunc(stepUpAuth), h.Admin.Affiliate.SetAgentGroupEnabled)
+		agents.GET("/:user_id/ledger", h.Admin.Affiliate.AgentLedger)
+		agents.GET("/:user_id/totals", h.Admin.Affiliate.AgentTotals)
+		agents.POST("/:user_id/settlements", gin.HandlerFunc(stepUpAuth), h.Admin.Affiliate.SettleAgent)
+		agents.POST("/:user_id/ledger/:entry_id/reversals", gin.HandlerFunc(stepUpAuth), h.Admin.Affiliate.ReverseAgentUsage)
 
 		users := affiliates.Group("/users")
 		{

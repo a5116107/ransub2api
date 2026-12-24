@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -63,6 +65,209 @@ func newGeminiCacheBillingGatewayForTest(t *testing.T) (*GatewayService, *openAI
 	return svc, usageRepo
 }
 
+func cacheExtensionFixture() (*GeminiCachedContent, *RecordUsageInput) {
+	group := &Group{ID: 33, Platform: PlatformGemini, RateMultiplier: 1, Hydrated: true}
+	user := &User{ID: 621}
+	key := &APIKey{ID: 821, UserID: user.ID, User: user, GroupID: &group.ID, Group: group}
+	record := &GeminiCachedContent{ID: 1, PublicID: "abc", UserID: user.ID, APIKeyID: key.ID, GroupID: group.ID,
+		AccountID: 713, Model: "gemini-2.5-pro", UpstreamModel: "models/gemini-2.5-pro", TotalTokenCount: 1_000_000,
+		ExpireTime: time.Now().Truncate(time.Microsecond).Add(time.Hour)}
+	return record, &RecordUsageInput{Result: &ForwardResult{Model: record.Model}, APIKey: key,
+		User: user, Account: &Account{ID: record.AccountID, Platform: PlatformGemini}, RequestPayloadHash: "patch"}
+}
+
+func TestGeminiCacheExtensionPriceChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		price float64
+	}{{"raised", 9e-6}, {"lowered", 1e-6}, {"removed", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			svc, logs := newGeminiCacheBillingGatewayForTest(t)
+			record, in := cacheExtensionFixture()
+			const alias = "test-cache-alias"
+			record.Model, record.UpstreamModel, in.Result.Model = alias, "models/"+alias, alias
+			pricing := svc.billingService.pricingService
+			setPrice := func(unit float64) {
+				pricing.mu.Lock()
+				defer pricing.mu.Unlock()
+				if unit == 0 {
+					delete(pricing.pricingData, alias)
+					return
+				}
+				card := *pricing.pricingData["gemini-2.5-pro"]
+				card.CacheStorageCostPerTokenPerHour = unit
+				pricing.pricingData[alias] = &card
+			}
+			setPrice(4.5e-6)
+			limit := record.ExpireTime.Add(time.Hour)
+			next := *in
+			require.NoError(t, svc.PinCacheExtensionPrice(ctx, in, record, limit))
+			quote, err := svc.QuoteUsageCost(ctx, in)
+			require.NoError(t, err)
+			require.Equal(t, 4.5, quote)
+			setPrice(tc.price)
+			in.APIKey.Group.RateMultiplier = 2
+			in.Result.CacheStorageTokenHours /= 2
+			quote, err = svc.QuoteUsageCost(ctx, in)
+			require.NoError(t, err)
+			require.Equal(t, 2.25, quote)
+			require.NoError(t, svc.RecordUsage(ctx, in))
+			require.Equal(t, 2.25, logs.lastLog.TotalCost)
+			require.Equal(t, quote, logs.lastLog.ActualCost)
+			err = svc.PinCacheExtensionPrice(ctx, &next, record, limit)
+			if tc.price == 0 {
+				require.ErrorIs(t, err, ErrModelPricingUnavailable)
+				require.Empty(t, next.Result.RequestID)
+				require.Nil(t, next.cacheExtension)
+				return
+			}
+			require.NoError(t, err)
+			require.NotEqual(t, in.Result.RequestID, next.Result.RequestID)
+			quote, err = svc.QuoteUsageCost(ctx, &next)
+			require.NoError(t, err)
+			require.Equal(t, tc.price*2_000_000, quote)
+		})
+	}
+}
+
+func TestGeminiCacheExtensionRoundingAndAgent(t *testing.T) {
+	svc, _ := newGeminiCacheBillingGatewayForTest(t)
+	record, in := cacheExtensionFixture()
+	record.TotalTokenCount = 1
+	site := int64(11)
+	in.APIKey.AgentPricing = &AgentBillingSnapshot{AgentUserID: 700, GroupID: record.GroupID, SubsiteID: &site,
+		CustomerRateMultiplier: .5, PurchaseMultiplier: 1, SellMultiplier: 2}
+	in.Account.GroupRateMultiplier = testPtrFloat64(2)
+	// 6 seconds at 4.5e-6 = 7.5e-9 base -> 1e-8 -> 2e-8 after sale.
+	limit := record.ExpireTime.Add(6 * time.Second)
+	require.NoError(t, svc.PinCacheExtensionPrice(t.Context(), in, record, limit))
+	amount, err := svc.QuoteUsageCost(t.Context(), in)
+	require.NoError(t, err)
+	require.Equal(t, 2e-8, amount)
+	in.Result.CacheStorageTokenHours /= 2
+	amount, err = svc.QuoteUsageCost(t.Context(), in)
+	require.NoError(t, err)
+	require.Zero(t, amount, "3.75e-9 rounds to zero before sale; never halve the rounded quote")
+	site++
+	_, err = svc.QuoteUsageCost(t.Context(), in)
+	require.ErrorIs(t, err, ErrUsageBillingRequestConflict)
+	require.ErrorIs(t, svc.RecordUsage(t.Context(), in), ErrUsageBillingRequestConflict)
+}
+
+func TestGeminiCacheExtensionSubscriptionPeak(t *testing.T) {
+	svc, logs := newGeminiCacheBillingGatewayForTest(t)
+	record, in := cacheExtensionFixture()
+	g := in.APIKey.Group
+	g.SubscriptionType, g.PeakRateEnabled = SubscriptionTypeSubscription, true
+	g.PeakStart, g.PeakEnd, g.PeakRateMultiplier = "14:00", "18:00", 2
+	in.Subscription = &UserSubscription{ID: 94, UserID: in.User.ID, GroupID: g.ID}
+	in.PricingAt = time.Date(2026, 6, 29, 15, 30, 0, 0, timezone.Location())
+	in.Account.GroupRateMultiplier = testPtrFloat64(3)
+	require.NoError(t, svc.PinCacheExtensionPrice(t.Context(), in, record, record.ExpireTime.Add(time.Hour)))
+	g.PeakRateEnabled = false
+	in.Account.GroupRateMultiplier = nil
+	in.Subscription.GroupID++
+	require.ErrorIs(t, svc.RecordUsage(t.Context(), in), ErrUsageBillingRequestConflict)
+	in.Subscription.GroupID--
+	require.NoError(t, svc.RecordUsage(t.Context(), in))
+	require.Equal(t, 27.0, logs.lastLog.ActualCost)
+	require.Equal(t, 6.0, logs.lastLog.RateMultiplier)
+	require.EqualValues(t, BillingTypeSubscription, logs.lastLog.BillingType)
+}
+
+func TestGeminiCacheExtensionRejectsInvalidAdmission(t *testing.T) {
+	svc, logs := newGeminiCacheBillingGatewayForTest(t)
+	for _, rate := range []float64{-1, math.NaN(), math.Inf(1), 1e12} {
+		record, in := cacheExtensionFixture()
+		in.APIKey.Group.RateMultiplier = rate
+		require.ErrorIs(t, svc.PinCacheExtensionPrice(t.Context(), in, record, record.ExpireTime.Add(time.Hour)), ErrUsageBillingRequestConflict)
+		require.Nil(t, in.cacheExtension)
+		require.Zero(t, in.PricingAt)
+		require.Empty(t, in.Result.RequestID)
+	}
+	record, in := cacheExtensionFixture()
+	limit := record.ExpireTime.Add(time.Hour)
+	in.APIKey.TeamID = &record.ID
+	require.ErrorIs(t, svc.PinCacheExtensionPrice(t.Context(), in, record, limit), ErrTeamFundingUnavailable)
+	in.APIKey.TeamID = nil
+	require.ErrorIs(t, svc.PinCacheExtensionPrice(t.Context(), in, record, record.ExpireTime), ErrUsageBillingRequestConflict)
+	record.TotalTokenCount = 0
+	require.ErrorIs(t, svc.PinCacheExtensionPrice(t.Context(), in, record, limit), ErrUsageBillingRequestConflict)
+	require.Zero(t, logs.calls)
+}
+
+func TestGeminiCacheExtensionRejectsMismatch(t *testing.T) {
+	for name, change := range map[string]func(*RecordUsageInput){
+		"missing result": func(in *RecordUsageInput) { in.Result = nil },
+		"nan":            func(in *RecordUsageInput) { in.Result.CacheStorageTokenHours = math.NaN() },
+		"infinity":       func(in *RecordUsageInput) { in.Result.CacheStorageTokenHours = math.Inf(1) },
+		"over limit":     func(in *RecordUsageInput) { in.Result.CacheStorageTokenHours++ },
+		"zero":           func(in *RecordUsageInput) { in.Result.CacheStorageTokenHours = 0 },
+		"tokens":         func(in *RecordUsageInput) { in.Result.Usage.InputTokens++ },
+		"penalty":        func(in *RecordUsageInput) { in.Result.ProbePenaltyEligible = true },
+		"request":        func(in *RecordUsageInput) { in.Result.RequestID = GeminiCachedContentPatchUsageRequestID("abc") },
+		"payload":        func(in *RecordUsageInput) { in.RequestPayloadHash = "other" },
+		"time":           func(in *RecordUsageInput) { in.PricingAt = in.PricingAt.Add(time.Second) },
+		"model":          func(in *RecordUsageInput) { in.Result.Model = "other" },
+		"upstream":       func(in *RecordUsageInput) { in.Result.UpstreamModel = "other" },
+		"channel":        func(in *RecordUsageInput) { in.ChannelID++ },
+		"quota":          func(in *RecordUsageInput) { in.QuotaPlatform = PlatformOpenAI },
+		"user":           func(in *RecordUsageInput) { in.User.ID++ },
+		"account":        func(in *RecordUsageInput) { in.Account.ID++ },
+		"key":            func(in *RecordUsageInput) { in.APIKey.ID++ },
+		"group":          func(in *RecordUsageInput) { in.APIKey.Group.ID++ },
+		"lease":          func(in *RecordUsageInput) { in.APIKey.FundingLeaseID = "new" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, logs := newGeminiCacheBillingGatewayForTest(t)
+			record, in := cacheExtensionFixture()
+			limit := record.ExpireTime.Add(time.Hour)
+			require.NoError(t, svc.PinCacheExtensionPrice(t.Context(), in, record, limit))
+			change(in)
+			_, err := svc.QuoteUsageCost(t.Context(), in)
+			require.ErrorIs(t, err, ErrUsageBillingRequestConflict)
+			require.ErrorIs(t, svc.RecordUsage(t.Context(), in), ErrUsageBillingRequestConflict)
+			require.ErrorIs(t, svc.PinCacheExtensionPrice(t.Context(), in, record, limit), ErrUsageBillingRequestConflict)
+			require.Zero(t, logs.calls)
+		})
+	}
+}
+
+func TestGeminiCacheExtensionWriteBinding(t *testing.T) {
+	for name, change := range map[string]func(*GeminiCacheWrite){
+		"create":         func(w *GeminiCacheWrite) { w.Mutation = nil },
+		"other mutation": func(w *GeminiCacheWrite) { other := *w.Record; w.Mutation.record = &other },
+		"other cache":    func(w *GeminiCacheWrite) { w.Record.PublicID = "other" },
+		"other row":      func(w *GeminiCacheWrite) { w.Record.ID++ },
+		"model":          func(w *GeminiCacheWrite) { w.Record.Model = "other" },
+		"upstream":       func(w *GeminiCacheWrite) { w.Record.UpstreamModel = "models/other" },
+		"tokens":         func(w *GeminiCacheWrite) { w.Record.TotalTokenCount++ },
+		"channel":        func(w *GeminiCacheWrite) { w.Record.ChannelUsage.ChannelID++ },
+		"baseline":       func(w *GeminiCacheWrite) { w.Mutation.baseline = w.Mutation.baseline.Add(time.Second) },
+		"expiry":         func(w *GeminiCacheWrite) { w.ExpireTime = w.ExpireTime.Add(-time.Microsecond) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			svc, logs := newGeminiCacheBillingGatewayForTest(t)
+			cache, _ := newGeminiCachedContentServiceForTest(t, 200, `{}`)
+			record, in := cacheExtensionFixture()
+			stored := *record
+			require.NoError(t, cache.repo.Create(ctx, &stored))
+			w := &GeminiCacheWrite{Record: record, ExpireTime: record.ExpireTime.Add(time.Hour)}
+			require.NoError(t, svc.PinCacheExtensionPrice(ctx, in, record, w.ExpireTime))
+			m, err := cache.BeginMutation(ctx, record)
+			require.NoError(t, err)
+			w.Mutation = m
+			change(w)
+			require.ErrorIs(t, cache.PersistUsage(ctx, svc, w, in), ErrUsageBillingRequestConflict)
+			require.False(t, w.Staged())
+			require.Equal(t, record.ExpireTime, stored.ExpireTime)
+			require.Zero(t, logs.calls)
+		})
+	}
+}
+
 func TestGeminiCachedContentStoragePriceFollowsBillingModel(t *testing.T) {
 	ctx := context.Background()
 	svc, usageRepo := newGeminiCacheBillingGatewayForTest(t)
@@ -78,7 +283,9 @@ func TestGeminiCachedContentStoragePriceFollowsBillingModel(t *testing.T) {
 	}
 	require.True(t, svc.CacheStoragePriced(ctx, mapped))
 	want := (1000*0.00000125 + tokenHours*0.0000045) * 2
-	require.InDelta(t, want, svc.QuoteUsageCost(ctx, mapped), 1e-12, "存储与 token 同按计费模型（请求模型）定价")
+	quote, err := svc.QuoteUsageCost(ctx, mapped)
+	require.NoError(t, err)
+	require.InDelta(t, want, quote, 1e-12, "存储与 token 同按计费模型（请求模型）定价")
 	require.NoError(t, svc.RecordUsage(ctx, mapped))
 	require.InDelta(t, want, usageRepo.lastLog.ActualCost, 1e-12, "报价与实际计费同口径")
 
@@ -87,7 +294,9 @@ func TestGeminiCachedContentStoragePriceFollowsBillingModel(t *testing.T) {
 		APIKey: apiKey,
 	}
 	require.True(t, svc.CacheStoragePriced(ctx, alias))
-	require.InDelta(t, tokenHours*0.0000005*2, svc.QuoteUsageCost(ctx, alias), 1e-12, "计费模型无存储价时回退到实际转发模型")
+	quote, err = svc.QuoteUsageCost(ctx, alias)
+	require.NoError(t, err)
+	require.InDelta(t, tokenHours*0.0000005*2, quote, 1e-12, "计费模型无存储价时回退到实际转发模型")
 
 	unpriced := &RecordUsageInput{
 		Result: &ForwardResult{Model: "customer-alias", UpstreamModel: "unknown-upstream", CacheStorageTokenHours: tokenHours},
@@ -206,6 +415,46 @@ func TestGeminiCachedContentTTLRoundsUpToWholeSeconds(t *testing.T) {
 	req, err = ParseGeminiCachedContentCreateRequest([]byte(`{"model":"gemini-3.8-flash","expireTime":"2026-10-09T08:00:10.2Z"}`), now, 24*time.Hour)
 	require.NoError(t, err)
 	require.Equal(t, 11*time.Second, req.TTL, "expireTime 折算的有效期与发往上游的整秒 ttl 一致")
+
+	ttl, err = ParseGeminiCachedContentPatchRequest([]byte(`{"expireTime":"2026-10-09T08:00:10.2Z"}`), "expireTime", now, 24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, 10200*time.Millisecond, ttl, "延期以绝对时刻为上限，不能把上游整秒余量算进账单")
+}
+
+func TestGeminiCachedContentAbsoluteExpiryBounds(t *testing.T) {
+	now := time.Date(2026, 10, 9, 8, 0, 0, 0, time.UTC)
+	last := time.Duration(math.MaxInt64).Truncate(time.Second)
+	for _, tc := range []struct {
+		name   string
+		expire time.Time
+		valid  bool
+	}{
+		{"last whole second", now.Add(last), true},
+		{"one nanosecond over", now.Add(last + time.Nanosecond), false},
+		{"saturated difference", time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), false},
+	} {
+		stamp := tc.expire.Format(time.RFC3339Nano)
+		t.Run("create/"+tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"model":"gemini-3.8-flash","expireTime":%q}`, stamp)
+			req, err := ParseGeminiCachedContentCreateRequest([]byte(body), now, last)
+			if !tc.valid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, last, req.TTL)
+		})
+		t.Run("patch/"+tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"expire_time":%q}`, stamp)
+			ttl, err := ParseGeminiCachedContentPatchRequest([]byte(body), "expire_time", now, last)
+			if !tc.valid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, last, ttl)
+		})
+	}
 }
 
 func TestGeminiCachedContentCreateKeepsNumbersVerbatim(t *testing.T) {

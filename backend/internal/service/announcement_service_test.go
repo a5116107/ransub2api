@@ -42,6 +42,25 @@ func (*announcementRepoStub) ListActive(context.Context, time.Time) ([]Announcem
 	return nil, nil
 }
 
+func TestAnnouncementUpdateChecksExactEditVersion(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1776790020, 123456000)
+	repo := &announcementRepoStub{item: &Announcement{UpdatedAt: now, ShowInHeader: true}}
+	svc := NewAnnouncementService(repo, nil, nil, nil)
+	stale := now.Add(-time.Microsecond)
+	disabled := false
+	input := &UpdateAnnouncementInput{ExpectedUpdatedAt: &stale, ShowInHeader: &disabled}
+	_, err := svc.Update(ctx, 1, input)
+	require.ErrorIs(t, err, ErrAnnouncementUpdateConflict)
+	require.True(t, repo.item.ShowInHeader)
+
+	utc := now.UTC()
+	input.ExpectedUpdatedAt = &utc
+	updated, err := svc.Update(ctx, 1, input)
+	require.NoError(t, err)
+	require.False(t, updated.ShowInHeader)
+}
+
 func TestAnnouncementServiceCreateRejectsEqualStartEndTimes(t *testing.T) {
 	repo := &announcementRepoStub{}
 	svc := NewAnnouncementService(repo, nil, nil, nil)
@@ -78,4 +97,29 @@ func TestAnnouncementServiceUpdateRejectsEqualStartEndTimes(t *testing.T) {
 		EndsAt:   &endsAt,
 	})
 	require.ErrorIs(t, err, ErrAnnouncementInvalidSchedule)
+}
+
+func TestAnnouncementHeaderOptInIsIndependentOfNotifyMode(t *testing.T) {
+	ctx := context.Background()
+	svc := NewAnnouncementService(&announcementRepoStub{}, nil, nil, nil)
+	a, err := svc.Create(ctx, &CreateAnnouncementInput{Title: "维护通知", Content: "今晚维护"})
+	require.NoError(t, err)
+	require.False(t, a.ShowInHeader)
+
+	enabled := true
+	a, err = svc.Update(ctx, 1, &UpdateAnnouncementInput{ShowInHeader: &enabled})
+	require.NoError(t, err)
+	require.True(t, a.ShowInHeader)
+	require.Equal(t, AnnouncementNotifyModeSilent, a.NotifyMode)
+
+	mode := AnnouncementNotifyModePopup
+	a, err = svc.Update(ctx, 1, &UpdateAnnouncementInput{NotifyMode: &mode})
+	require.NoError(t, err)
+	require.True(t, a.ShowInHeader)
+
+	enabled = false
+	a, err = svc.Update(ctx, 1, &UpdateAnnouncementInput{ShowInHeader: &enabled})
+	require.NoError(t, err)
+	require.False(t, a.ShowInHeader)
+	require.Equal(t, AnnouncementNotifyModePopup, a.NotifyMode)
 }

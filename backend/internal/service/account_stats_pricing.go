@@ -6,6 +6,29 @@ import (
 	"time"
 )
 
+type accountStatsPricingOptions struct {
+	reasoningEffort string
+	steps           []UsageTokens
+}
+
+// For a token card, tier each step by its own context. A per-request card
+// uses the original request count, even for several compression steps.
+func priceAccountStatsSteps(tokens UsageTokens, steps []UsageTokens, price func(UsageTokens) *float64) *float64 {
+	if len(steps) == 0 {
+		return price(tokens)
+	}
+	total := 0.0
+	for _, step := range steps {
+		if cost := price(step); cost != nil {
+			total += *cost
+		}
+	}
+	if total <= 0 {
+		return nil
+	}
+	return &total
+}
+
 // resolveAccountStatsCost 计算账号统计定价费用。
 // 返回 nil 表示不覆盖，使用默认公式（total_cost × account_rate_multiplier）。
 //
@@ -22,7 +45,7 @@ import (
 // longContextPricingEnabled 表示上游是否对本次请求收取长上下文费率，用于优先级 3；
 // 由 accountStatsLongContextPricingEnabled 按账号开关得出，不受分组售价开关影响。
 // upstreamPriceFactor 是上游按实际请求端点计价的倍数（见 ForwardResult.UpstreamPriceMultiplier），用于优先级 3。
-// reasoningEffort 是最终转发等级；按账号统计定价中配置的等级倍率计费。
+// options 保留转发等级和独立的压缩步骤，客户总价仅在优先级 2 使用一次。
 func resolveAccountStatsCost(
 	ctx context.Context,
 	channelService *ChannelService,
@@ -37,11 +60,11 @@ func resolveAccountStatsCost(
 	pricingAt time.Time,
 	longContextPricingEnabled bool,
 	upstreamPriceFactor float64,
-	reasoningEfforts ...string,
+	options ...accountStatsPricingOptions,
 ) *float64 {
-	reasoningEffort := ""
-	if len(reasoningEfforts) > 0 {
-		reasoningEffort = reasoningEfforts[0]
+	var policy accountStatsPricingOptions
+	if len(options) > 0 {
+		policy = options[0]
 	}
 	if channelService == nil || upstreamModel == "" {
 		return nil
@@ -54,7 +77,7 @@ func resolveAccountStatsCost(
 	platform := channelService.GetGroupPlatform(ctx, groupID)
 
 	// 优先级 1：自定义规则（始终尝试）
-	if cost := tryCustomRules(channel, accountID, groupID, platform, upstreamModel, tokens, requestCount, reasoningEffort); cost != nil {
+	if cost := tryCustomRules(channel, accountID, groupID, platform, upstreamModel, tokens, requestCount, policy); cost != nil {
 		return cost
 	}
 
@@ -69,7 +92,9 @@ func resolveAccountStatsCost(
 
 	// 优先级 3：模型定价文件（LiteLLM）默认价格
 	if billingService != nil {
-		cost := tryModelFilePricing(billingService, upstreamModel, tokens, serviceTier, pricingAt, longContextPricingEnabled, reasoningEffort)
+		cost := priceAccountStatsSteps(tokens, policy.steps, func(step UsageTokens) *float64 {
+			return tryModelFilePricing(billingService, upstreamModel, step, serviceTier, pricingAt, longContextPricingEnabled, policy.reasoningEffort)
+		})
 		if cost != nil && upstreamPriceFactor > 0 {
 			*cost *= upstreamPriceFactor
 		}
@@ -114,11 +139,11 @@ func tryModelFilePricing(billingService *BillingService, model string, tokens Us
 func tryCustomRules(
 	channel *Channel, accountID, groupID int64,
 	platform, model string, tokens UsageTokens, requestCount int,
-	reasoningEfforts ...string,
+	options ...accountStatsPricingOptions,
 ) *float64 {
-	reasoningEffort := ""
-	if len(reasoningEfforts) > 0 {
-		reasoningEffort = reasoningEfforts[0]
+	var policy accountStatsPricingOptions
+	if len(options) > 0 {
+		policy = options[0]
 	}
 	modelLower := strings.ToLower(model)
 	for _, rule := range channel.AccountStatsPricingRules {
@@ -129,9 +154,13 @@ func tryCustomRules(
 		if pricing == nil {
 			continue // 规则匹配但模型不在规则定价中，继续下一条
 		}
-		cost := calculateStatsCost(pricing, tokens, requestCount)
+		var steps []UsageTokens
+		if pricing.BillingMode == "" || pricing.BillingMode == BillingModeToken {
+			steps = policy.steps
+		}
+		cost := priceAccountStatsSteps(tokens, steps, func(step UsageTokens) *float64 { return calculateStatsCost(pricing, step, requestCount) })
 		if cost != nil {
-			*cost *= reasoningEffortBillingMultiplier(reasoningEffort, pricing.ReasoningEffortMultipliers)
+			*cost *= reasoningEffortBillingMultiplier(policy.reasoningEffort, pricing.ReasoningEffortMultipliers)
 		}
 		return cost
 	}
@@ -283,12 +312,8 @@ func applyAccountStatsCost(
 	totalCost float64,
 	pricingAt time.Time,
 	longContextPricingEnabled bool,
-	upstreamPriceFactors ...float64,
+	upstreamPriceFactor float64, steps ...UsageTokens,
 ) {
-	upstreamPriceFactor := 1.0
-	if len(upstreamPriceFactors) > 0 {
-		upstreamPriceFactor = upstreamPriceFactors[0]
-	}
 	model := upstreamModel
 	if model == "" {
 		model = requestedModel
@@ -306,7 +331,7 @@ func applyAccountStatsCost(
 		reasoningEffort = *usageLog.ReasoningEffort
 	}
 	usageLog.AccountStatsCost = resolveAccountStatsCost(
-		ctx, cs, bs, accountID, groupID, model, tokens, requestCount, totalCost, serviceTier, pricingAt, longContextPricingEnabled, upstreamPriceFactor, reasoningEffort,
+		ctx, cs, bs, accountID, groupID, model, tokens, requestCount, totalCost, serviceTier, pricingAt, longContextPricingEnabled, upstreamPriceFactor, accountStatsPricingOptions{reasoningEffort: reasoningEffort, steps: steps},
 	)
 }
 

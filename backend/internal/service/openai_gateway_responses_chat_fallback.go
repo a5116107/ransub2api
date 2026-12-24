@@ -170,7 +170,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
-		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
+		respBody, upstreamMsg := s.readOpenAIUpstreamError(account, resp)
 		if compact {
 			logger.L().Warn("openai responses chat fallback: deepseek compact upstream error",
 				zap.Int64("account_id", account.ID),

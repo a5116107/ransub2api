@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -1466,9 +1467,34 @@ func (s *adminServiceImpl) AdminUpdateAPIKeySettings(ctx context.Context, keyID 
 	}
 
 	groupID := input.GroupID
-	fields := APIKeyUpdateFields{GroupID: groupID != nil, ModelMapping: input.ModelMapping != nil, ReasoningEffort: input.ReasoningEffort != nil, AllowLongContext: input.AllowLongContext != nil, ContextTokenLimit: input.ContextTokenLimit != nil, RateLimitUsage: input.ResetRateLimitUsage}
+	if groupID != nil && IsAppBinding(apiKey.Key) {
+		return nil, ErrInsufficientPerms
+	}
+	// User group replacement and a direct admin edit must both leave the
+	// funding group of a team key unchanged, including on unbind.
+	if apiKey.TeamID != nil && groupID != nil {
+		if apiKey.GroupID == nil || *groupID != *apiKey.GroupID {
+			return nil, ErrTeamInvalidInput
+		}
+		groupID = nil
+	}
+	fields := APIKeyUpdateFields{
+		GroupID:           groupID != nil,
+		AllowedAccountIDs: input.AllowedAccountIDs != nil,
+		ModelMapping:      input.ModelMapping != nil,
+		ReasoningEffort:   input.ReasoningEffort != nil,
+		AllowLongContext:  input.AllowLongContext != nil,
+		ContextTokenLimit: input.ContextTokenLimit != nil,
+		RateLimitUsage:    input.ResetRateLimitUsage,
+	}
 	if fields.IsEmpty() {
 		return &AdminUpdateAPIKeyGroupIDResult{APIKey: apiKey}, nil
+	}
+	if input.AllowedAccountIDs != nil {
+		if err := s.validateNewAPIKeyAccounts(ctx, apiKey.AllowedAccountIDs, *input.AllowedAccountIDs); err != nil {
+			return nil, err
+		}
+		apiKey.AllowedAccountIDs = slices.Clone(*input.AllowedAccountIDs)
 	}
 	if input.ModelMapping != nil {
 		apiKey.ModelMapping = make(map[string]string, len(*input.ModelMapping))

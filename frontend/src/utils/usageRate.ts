@@ -40,7 +40,7 @@ export const resolveUsageStatsWindow = (
   }
 }
 
-// Mirrors the backend's parseUsageDateBoundary: an RFC3339 value is an exact
+// Mirrors the backend's ParseUsageDateBoundary: an RFC3339 value is an exact
 // instant; a calendar date is local midnight, and an end date covers its whole
 // day. The API client sends the browser timezone, so local time matches.
 const parseBoundary = (value: string, end: boolean): number | null => {

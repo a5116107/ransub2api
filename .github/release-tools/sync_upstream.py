@@ -33,17 +33,20 @@ def git(*args, check=True, env=None):
     return command('git', *args, check=check, env=env)
 
 
-def gh_json(*args):
-    if args[0] == 'api':
-        return github('GET', args[1])
-    if args[:2] == ('pr', 'list'):
-        head = args[args.index('--head') + 1]
-        return github('GET', f'repos/{REPOSITORY}/pulls?state=open&base={BASE}&head=a5116107:{head}')
-    return json.loads(command('gh', *args).stdout)
+def open_reviews(head):
+    owner = REPOSITORY.split('/')[0]
+    return github('GET', f'repos/{REPOSITORY}/pulls?state=open&base={BASE}&head={owner}:{head}')
+
+
+def is_ancestor(source, target):
+    code = git('merge-base', '--is-ancestor', source, target, check=False).returncode
+    if code not in (0, 1):
+        raise RuntimeError('could not determine upstream ancestry')
+    return code == 0
 
 
 def integration_status(base, source):
-    if git('merge-base', '--is-ancestor', source, base, check=False).returncode == 0:
+    if is_ancestor(source, base):
         return 'integrated'
     merged = git('merge-tree', '--write-tree', base, source, check=False)
     if merged.returncode not in (0, 1):
@@ -63,7 +66,7 @@ def tracking_candidate(base, source, tag, bootstrap=False):
     message = git('show', '-s', '--format=%B', previous).stdout
     recorded = re.search(r'^Upstream-Commit: ([0-9a-f]{40})$', message, re.MULTILINE)
     prior_source = recorded[1] if recorded else previous
-    if git('merge-base', '--is-ancestor', prior_source, source, check=False).returncode:
+    if not is_ancestor(prior_source, source):
         raise ValueError('upstream history is not fast-forward; tracking branch retained')
     if not recorded and not bootstrap:
         raise ValueError('tracking workflow policy needs one local --bootstrap-tracking run')
@@ -99,24 +102,81 @@ def review_candidate(base, source, status):
         return TRACKING, source, status, True
     git('fetch', '--no-tags', 'origin', f'refs/heads/{INTEGRATION}')
     candidate = git('rev-parse', 'FETCH_HEAD^{commit}').stdout.strip()
-    contains_source = git('merge-base', '--is-ancestor', source, candidate, check=False).returncode == 0
+    contains_source = is_ancestor(source, candidate)
     if not contains_source:
         # A previously merged candidate has nothing left to review. Propose the
         # new tracking tip rather than opening an empty PR from that ancestor.
-        if git('merge-base', '--is-ancestor', candidate, base, check=False).returncode == 0:
+        if is_ancestor(candidate, base):
             return TRACKING, source, status, True
         return INTEGRATION, candidate, 'requires_integration', False
     return INTEGRATION, candidate, integration_status(base, candidate), True
 
 
+REVIEW_START = '<!-- ransub-upstream:start -->'
+REVIEW_END = '<!-- ransub-upstream:end -->'
+PENDING_TITLE = 'chore: review custom integration candidate [skip ci]'
+# Recognize only the old bot header, leaving any maintainer notes intact.
+LEGACY_HEADER = re.compile(
+    rf'Upstream: {re.escape(UPSTREAM)} v\d+\.\d+\.\d+\r?\n\r?\n'
+    r'Pinned upstream commit: `[0-9a-f]{40}`\r?\n\r?\n'
+    r'Custom base at preview: `[0-9a-f]{40}`\r?\n\r?\n'
+    r'Merge preview: \*\*\w+\*\*\.\r?\n\r?\n'
+    r'Review branch: `(?:integration|upstream)/[\w-]+` at `[0-9a-f]{40}`; pinned upstream included: `(?:True|False)`\.\r?\n\r?\n'
+    r'Owner workflow policy is retained; application sources match the pinned upstream\. '
+    r'An unmerged prepared candidate is never overwritten\. An already merged candidate yields to the new tracking tip\.')
+
+
+def review_changes(result, existing=None):
+    """Keep a moving tracking target separate from the reviewed source."""
+    existing = existing or {}
+    candidate = result['candidate_sha']
+    if existing and existing['head']['sha'] != candidate:
+        raise RuntimeError('review branch changed during preview')
+    tag = result['tag']
+    title = f'chore: integrate upstream {tag} [skip ci]'
+    if not result['upstream_in_candidate']:
+        title = PENDING_TITLE
+        scope = (f'The {tag} tracking commit is absent from the candidate history. '
+                 'Check individually ported changes before attributing a version to this candidate.')
+    elif result['review_head'] == TRACKING:
+        scope = 'The tracking branch mirrors upstream application sources with owner workflows.'
+    else:
+        scope = 'The candidate includes the tracking commit and may contain custom changes.'
+    block = (f'{REVIEW_START}\n'
+             f'Review snapshot `{result["review_head"]}` at `{candidate}` against `{BASE}` at `{result["base_sha"]}`.\n\n'
+             f'Tracking target {UPSTREAM} {tag} (`{result["upstream_sha"]}`) on `{TRACKING}` at `{result["tracking_sha"]}`.\n\n'
+             f'**{result["status"]}**. {scope}\n{REVIEW_END}')
+    body = existing.get('body') or ''
+    if REVIEW_START in body or REVIEW_END in body:
+        if body.count(REVIEW_START) != 1 or body.count(REVIEW_END) != 1 or body.index(REVIEW_END) < body.index(REVIEW_START):
+            raise ValueError('ambiguous upstream review markers')
+        body = body[:body.index(REVIEW_START)] + block + body[body.index(REVIEW_END) + len(REVIEW_END):]
+    elif LEGACY_HEADER.search(body):
+        body = LEGACY_HEADER.sub(block, body, count=1)
+    else:
+        if not existing:
+            body = ('Review custom scheduling, session/cache ownership, shared-Key limits, regional video ownership '
+                    'and account performance. Run local regressions and migration/rollback checks before promotion. '
+                    'This sync does not merge, build, publish or deploy.')
+        body = block + ('\n\n' + body if body else '')
+    changes = {}
+    old_title = existing.get('title')
+    if old_title != title and (old_title in (None, PENDING_TITLE) or
+                               re.fullmatch(r'chore: integrate upstream v\d+\.\d+\.\d+ \[skip ci\]', old_title)):
+        changes['title'] = title
+    if body != existing.get('body'):
+        changes['body'] = body
+    return changes
+
+
 def sync(dry_run=False, bootstrap_tracking=False):
-    repository = gh_json('api', f'repos/{REPOSITORY}')
+    repository = github('GET', f'repos/{REPOSITORY}')
     if repository['full_name'] != REPOSITORY or repository['default_branch'] != BASE:
         raise ValueError('unexpected repository identity or default branch')
     origin = git('remote', 'get-url', '--push', 'origin').stdout.strip()
     if origin.removesuffix('.git') not in (f'https://github.com/{REPOSITORY}', f'git@github.com:{REPOSITORY}'):
         raise ValueError('origin is not the confirmed user-owned repository')
-    release = gh_json('api', f'repos/{UPSTREAM}/releases/latest')
+    release = github('GET', f'repos/{UPSTREAM}/releases/latest')
     tag = release['tag_name']
     if release.get('draft') or release.get('prerelease') or not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
         raise ValueError('upstream did not provide a stable version tag')
@@ -139,33 +199,19 @@ def sync(dry_run=False, bootstrap_tracking=False):
     head, candidate, status, contains_source = review_candidate(base, tracked, status)
     result['tracking_sha'] = tracked
     result.update(status=status, review_head=head, candidate_sha=candidate, upstream_in_candidate=contains_source)
-    title = f'chore: integrate upstream {tag} [skip ci]'
-    body = (f'Upstream: {UPSTREAM} {tag}\n\n'
-            f'Pinned upstream commit: `{source}`\n\n'
-            f'Custom base at preview: `{base}`\n\n'
-            f'Merge preview: **{status}**.\n\n'
-            f'Review branch: `{head}` at `{candidate}`; pinned upstream included: `{contains_source}`.\n\n'
-            'Owner workflow policy is retained; application sources match the pinned upstream. '
-            'An unmerged prepared candidate is never overwritten. An already merged candidate yields to the new tracking tip.\n\n'
-            'This sync does not merge production, build, release, or deploy. '
-            'Retain custom scheduling, session/cache ownership, shared-Key limits, '
-            'regional video ownership, and account performance monitoring. '
-            'Resolve semantic conflicts, run local regressions and migration/rollback '
-            'checks, then publish a custom stable release. No CI was requested.\n')
-    existing = gh_json('pr', 'list', '--repo', REPOSITORY, '--base', BASE,
-                       '--head', head, '--state', 'open', '--json', 'number,url')
+    existing = open_reviews(head)
     if existing:
-        github('PATCH', f'repos/{REPOSITORY}/pulls/{existing[0]["number"]}', {'title': title, 'body': body})
-        result['pull_request'] = existing[0]['url']
+        request = existing[0]
+        changes = review_changes(result, request)
+        if changes:
+            github('PATCH', f'repos/{REPOSITORY}/pulls/{request["number"]}', changes)
     else:
-        request = github('POST', f'repos/{REPOSITORY}/pulls', {'title': title, 'body': body, 'base': BASE, 'head': head})
-        result['pull_request'] = request['html_url']
-    if head == INTEGRATION:
-        superseded = gh_json('pr', 'list', '--repo', REPOSITORY, '--base', BASE,
-                             '--head', TRACKING, '--state', 'open', '--json', 'number,url')
-        for request in superseded:
-            github('PATCH', f"repos/{REPOSITORY}/pulls/{request['number']}",
-                   {'state': 'closed', 'body': 'Superseded by the resolved integration review: ' + result['pull_request']})
+        request = github('POST', f'repos/{REPOSITORY}/pulls', {**review_changes(result), 'base': BASE, 'head': head})
+    result['pull_request'] = request['html_url']
+    if head == INTEGRATION and contains_source:
+        for prior in open_reviews(TRACKING):
+            if prior['head']['sha'] == tracked:
+                github('PATCH', f'repos/{REPOSITORY}/pulls/{prior["number"]}', {'state': 'closed'})
     return result
 
 

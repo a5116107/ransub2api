@@ -977,6 +977,15 @@ func lockAndMergeAccountProbeExtra(
 		extra = preserveCommittedCodexUsage(extra, currentExtra)
 	}
 	extra = service.MergeExcelBPS403Marker(extra, currentExtra)
+	// Full account saves share this row lock with automatic reset transitions.
+	// A stale edit must never restore a retired state or lose a pending attempt.
+	delete(extra, service.OpenAIAutoResetCreditStateExtraKey)
+	if state, ok := currentExtra[service.OpenAIAutoResetCreditStateExtraKey]; ok && account.Platform == service.PlatformOpenAI && account.Type == service.AccountTypeOAuth && !account.IsShadow() {
+		if extra == nil {
+			extra = make(map[string]any)
+		}
+		extra[service.OpenAIAutoResetCreditStateExtraKey] = state
+	}
 	// Isolation is server-owned. A normal save must use the latest value read
 	// under this row lock, including absence after a legitimate restoration.
 	// Never revive, erase or replace it from a client/service snapshot.
@@ -3273,9 +3282,23 @@ func (r *accountRepository) AutoPauseExpiredAccounts(ctx context.Context, now ti
 	return int64(len(accountIDs)), nil
 }
 
+var _ service.OpenAIAutoResetStateRepository = (*accountRepository)(nil)
+
+func (r *accountRepository) UpdateOpenAIAutoResetState(ctx context.Context, id int64, expected any, next *service.OpenAIAutoResetCreditState) error {
+	previous, err := json.Marshal(expected)
+	if err != nil {
+		return err
+	}
+	return r.updateExtra(ctx, id, map[string]any{service.OpenAIAutoResetCreditStateExtraKey: next}, previous)
+}
+
 func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates map[string]any) error {
+	return r.updateExtra(ctx, id, updates, nil)
+}
+
+func (r *accountRepository) updateExtra(ctx context.Context, id int64, updates map[string]any, expectedResetState []byte) error {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.UpdateExtra(ctx, id, updates)
+		return scoped.updateExtra(ctx, id, updates, expectedResetState)
 	}
 	if hasCodexWindowUpdates(updates) {
 		_, err := r.UpdateCodexUsageSnapshot(ctx, id, updates)
@@ -3317,12 +3340,14 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	if service.ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
 	}
-	result, err := client.ExecContext(
-		ctx,
-		"UPDATE accounts SET extra = "+extraExpression+", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL",
-		string(payload), id,
-	)
-
+	query := "UPDATE accounts SET extra = " + extraExpression + ", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL"
+	args := []any{string(payload), id}
+	if expectedResetState != nil {
+		query += ` AND platform = 'openai' AND type = 'oauth' AND parent_account_id IS NULL
+            AND COALESCE(extra -> 'codex_auto_reset_credit_state', 'null'::jsonb) = $3::jsonb`
+		args = append(args, string(expectedResetState))
+	}
+	result, err := client.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -3332,6 +3357,9 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		return err
 	}
 	if affected == 0 {
+		if expectedResetState != nil {
+			return service.ErrAccountUpdateConflict
+		}
 		return service.ErrAccountNotFound
 	}
 	if durableSchedulerChange {

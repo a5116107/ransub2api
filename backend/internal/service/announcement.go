@@ -37,6 +37,7 @@ const (
 
 var (
 	ErrAnnouncementNotFound        = domain.ErrAnnouncementNotFound
+	ErrAnnouncementUpdateConflict  = infraerrors.Conflict("ANNOUNCEMENT_UPDATE_CONFLICT", "announcement changed; reopen it before saving")
 	ErrAnnouncementInvalidTarget   = domain.ErrAnnouncementInvalidTarget
 	ErrAnnouncementNilInput        = infraerrors.BadRequest("ANNOUNCEMENT_INPUT_REQUIRED", "announcement input is required")
 	ErrAnnouncementInvalidTitle    = infraerrors.BadRequest("ANNOUNCEMENT_TITLE_INVALID", "announcement title is invalid")

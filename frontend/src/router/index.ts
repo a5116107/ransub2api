@@ -206,6 +206,24 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/app-oauth/authorize',
+    name: 'AppOAuthAuthorize',
+    component: () => import('@/features/appOAuth/AppOAuthView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Authorize application', titleKey: 'apps.authorize' }
+  },
+  {
+    path: '/settings/app-grants',
+    name: 'AppGrants',
+    component: () => import('@/features/appOAuth/AppOAuthView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Authorized apps', titleKey: 'apps.grants' }
+  },
+  {
+    path: '/admin/oauth-apps',
+    name: 'OAuthApps',
+    component: () => import('@/features/appOAuth/AppOAuthView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'OAuth apps', titleKey: 'apps.title' }
+  },
+  {
     path: '/keys',
     name: 'Keys',
     component: () => import('@/views/user/KeysView.vue'),
@@ -267,6 +285,36 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Prize Draw Management', titleKey: 'lottery.adminTitle' }
   },
   {
+    path: '/teams',
+    name: 'Teams',
+    component: () => import('@/views/user/TeamsView.vue'),
+    meta: { requiresAuth: true, title: 'Teams', titleKey: 'teams.title' }
+  },
+  {
+    path: '/teams/invite/:token',
+    name: 'TeamInviteAccept',
+    component: () => import('@/views/user/TeamsView.vue'),
+    meta: { requiresAuth: true, title: 'Team invitation', titleKey: 'teams.invitation' }
+  },
+  {
+    path: '/teams/:id',
+    name: 'TeamWorkspace',
+    component: () => import('@/views/user/TeamsView.vue'),
+    meta: { requiresAuth: true, title: 'Team', titleKey: 'teams.workspace' }
+  },
+  {
+    path: '/my-sites',
+    name: 'SubsiteConsole',
+    component: () => import('@/views/user/SubsiteConsoleView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Subsites',
+      titleKey: 'companySites.title',
+      descriptionKey: 'companySites.description'
+    }
+  },
+  {
     path: '/affiliate',
     name: 'Affiliate',
     component: () => import('@/views/user/AffiliateView.vue'),
@@ -274,8 +322,8 @@ const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: false,
       title: 'Affiliate',
-      titleKey: 'affiliate.title',
-      descriptionKey: 'affiliate.description'
+      titleKey: 'affiliate.pageTitle',
+      descriptionKey: 'affiliate.pageDescription'
     }
   },
   {
@@ -449,6 +497,12 @@ const routes: RouteRecordRaw[] = [
   },
 
   // ==================== Admin Routes ====================
+  {
+    path: '/admin/load-balancer',
+    name: 'AdminLoadBalancer',
+    component: () => import('@/views/admin/LoadBalancerView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'loadBalancer.title', descriptionKey: 'loadBalancer.description' }
+  },
   {
     path: '/admin',
     redirect: '/admin/dashboard'
@@ -803,8 +857,31 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/collaboration',
+    name: 'Collaboration',
+    component: () => import('@/views/admin/CollaborationView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Teams and subsites',
+      titleKey: 'companySites.adminTitle'
+    }
+  },
+  {
     path: '/admin/affiliates',
     redirect: '/admin/affiliates/invites'
+  },
+  {
+    path: '/admin/affiliates/agents',
+    name: 'AdminAgentReseller',
+    component: () => import('@/views/admin/affiliates/AdminAgentResellerView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Agent sales',
+      titleKey: 'admin.affiliates.agents.title',
+      descriptionKey: 'admin.affiliates.agents.description'
+    }
   },
   {
     path: '/admin/affiliates/invites',
@@ -1158,6 +1235,9 @@ router.beforeEach(async (to, _from, next) => {
   // 简易模式下限制访问某些页面
   if (authStore.isSimpleMode) {
     const restrictedPaths = [
+      '/app-oauth/authorize',
+      '/settings/app-grants',
+      '/admin/oauth-apps',
       '/admin/subscriptions',
       '/admin/redeem',
       '/subscriptions',

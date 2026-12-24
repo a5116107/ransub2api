@@ -30,6 +30,9 @@ type ProcurementComponentPriceInput struct {
 	// request. Administrative previews have no key snapshot and cannot infer it
 	// from either caller context or the key's current editable configuration.
 	apiKeyMappedModel string
+	// A WS turn can have an HTTP supplier declaration. Only the terminal
+	// evaluator identifies this case; ordinary HTTP previews keep HTTP pricing.
+	wsHTTPBridge bool
 }
 
 type ProcurementComponentPriceEvaluator func(context.Context, ProcurementComponentPriceInput) *ProcurementComponentPricePreview
@@ -94,25 +97,27 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		if !procurementTextCostScopeSupported(&group, account, public, appliedKeyModel, scope, mapping) {
 			return nil
 		}
-		mappedModels := mapping.Mapped || routeModel != public || public != scope.Model
-		if scope.Protocol == "responses_ws_v2" && mappedModels {
-			billingKnown, _ := ctx.Value(openAIWSTurnBillingSourceCtxKey{}).(bool)
-			if !captured || !billingKnown {
-				return nil // HTTP or connection-only metadata cannot attest to a mapped WS turn.
-			}
-		}
-		if mappedModels && scope.Protocol != "responses_ws_v2" {
-			// A WS-to-HTTP bridge cannot borrow a native HTTP quote. During
-			// selection the scope describes the predicted wire, not the ingress.
-			// Check each possible transport, then trust only the actual send path.
-			nativeHTTP, physical := ctx.Value(procurementPhysicalHTTPKey{}).(bool)
-			bridge := physical && !nativeHTTP
-			if !physical {
+		mappedModels := procurementTextModelMapped(public, appliedKeyModel, scope.Model, mapping)
+		// Candidate scope describes the incoming frame; the send guard replaces
+		// it with the actual transport. Neither can stand in for the other.
+		bridge := false
+		if mappedModels {
+			nativeHTTP, ingressKnown := ctx.Value(procurementPhysicalHTTPKey{}).(bool)
+			wsIngress := !nativeHTTP
+			if !ingressKnown {
 				candidate, _ := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
-				bridge = candidate.scope != nil && candidate.scope.Protocol == "responses_ws_v2"
+				wsIngress = candidate.scope != nil && candidate.scope.Protocol == "responses_ws_v2"
 			}
-			if bridge {
-				return nil
+			bridge = wsIngress && scope.Protocol != "responses_ws_v2"
+			if bridge && (scope.Protocol != "responses_http" || scope.Capability != "text" || account.Platform != PlatformOpenAI ||
+				account.ResolveOpenAIResponsesWebSocketV2Mode(OpenAIWSIngressModeOff) != OpenAIWSIngressModeHTTPBridge || account.IsOpenAIPassthroughEnabled()) {
+				return nil // Dynamic conversions do not prove a fixed HTTP bridge contract.
+			}
+			if bridge || scope.Protocol == "responses_ws_v2" {
+				billingKnown, _ := ctx.Value(openAIWSTurnBillingSourceCtxKey{}).(bool)
+				if !captured || !billingKnown {
+					return nil // HTTP or connection-only metadata cannot attest to a mapped WS turn.
+				}
 			}
 		}
 		started := time.Now()
@@ -124,14 +129,17 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		// means no surcharge, not a zero sales price.
 		return channels.ProcurementComponentPrice(ctx, ProcurementComponentPriceInput{Account: account, Product: &group, Channel: channel,
 			Request: ProfitPreviewRequestScope{AccountID: account.ID, PublicModel: public, Scope: *scope}, ProductPreview: projection,
-			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started, settlementTiers: procurementTextSettlementTiers(&group, account, *scope), apiKeyMappedModel: appliedKeyModel})
+			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started,
+			settlementTiers: procurementTextSettlementTiers(&group, account, *scope), apiKeyMappedModel: appliedKeyModel, wsHTTPBridge: bridge})
 	}
 }
 
-// One supported native descriptor for strict administrative prices and final
-// sends. HTTP text may apply key, channel and account mappings. Native WS text
-// only permits key/channel mappings ending at the physical model; its actual
-// turn and wire evidence is checked separately. Prices grant no membership.
+func procurementTextModelMapped(public, key, wire string, mapping ChannelMappingResult) bool {
+	return mapping.Mapped || public != wire || key != "" && key != public
+}
+
+// Administrative quotes and terminal admission share the same mapping rules.
+// A price never replaces the turn and physical wire checks or grants membership.
 func procurementTextCostScopeSupported(group *Group, account *Account, public, appliedKeyModel string, scope *AvailabilityRequestScope, mapping ChannelMappingResult) bool {
 	if group == nil || account == nil || scope == nil || public == "" || account.Type != AccountTypeAPIKey ||
 		group.Platform != account.Platform && group.Platform != PlatformComposite {
@@ -152,11 +160,18 @@ func procurementTextCostScopeSupported(group *Group, account *Account, public, a
 		}
 		forwardModel = mapping.MappedModel
 	}
-	if scope.Protocol == "responses_ws_v2" && (mapping.Mapped || public != scope.Model || appliedKeyModel != "" && appliedKeyModel != public) &&
+	accountMapped := forwardModel != scope.Model
+	ws := scope.Protocol == "responses_ws_v2"
+	wsMapped := ws && procurementTextModelMapped(public, appliedKeyModel, scope.Model, mapping)
+	if (accountMapped || wsMapped) &&
 		(scope.Capability != "text" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil) {
 		return false
 	}
-	if forwardModel != scope.Model && (scope.Capability != "text" || scope.Protocol == "responses_ws_v2" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil) {
+	// ctx_pool applies account mapping after the channel. WS passthrough does
+	// not, and the separate HTTP passthrough flag changes the shared resolver.
+	// A missing account mode must not inherit a guessed server default.
+	if ws && accountMapped && (account.ResolveOpenAIResponsesWebSocketV2Mode(OpenAIWSIngressModeOff) != OpenAIWSIngressModeCtxPool ||
+		account.IsOpenAIPassthroughEnabled()) {
 		return false
 	}
 	// Forward applies the channel mapping before the account mapping. A rule on
@@ -211,8 +226,12 @@ func procurementTextSettlementTiers(group *Group, account *Account, scope Availa
 
 type procurementPhysicalHTTPKey struct{}
 
+func (gate *openAIProfitControlGate) requiresTextCost() bool {
+	return gate != nil && gate.procurementPolicy != nil && gate.procurementPolicy.TextCost == "required"
+}
+
 func procurementTextCostVetoReason(ctx context.Context, gate *openAIProfitControlGate, account *Account) string {
-	if gate == nil || gate.procurementPolicy == nil || gate.procurementPolicy.TextCost != "required" {
+	if !gate.requiresTextCost() {
 		return ""
 	}
 	actual, physical := ctx.Value(procurementActualScopeKey{}).(func() *AvailabilityRequestScope)
@@ -233,6 +252,9 @@ func procurementTextCostVetoReason(ctx context.Context, gate *openAIProfitContro
 		return ""
 	}
 	if !physical {
+		if candidate, _ := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate); candidate.wsMappedRouteChanged {
+			return "procurement_text_cost_unavailable"
+		}
 		return upstreamCandidateScopeVetoReason(ctx, account, func(scope *AvailabilityRequestScope) string {
 			if scope == nil {
 				return ""
@@ -421,7 +443,12 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	fields := mapping.ToUsageFields(in.Request.PublicModel, model)
 	fields.APIKeyMappedModel = in.apiKeyMappedModel
 	if in.Account.Platform == PlatformOpenAI {
-		_, model, _ = openAIUsageBillingModels(&OpenAIForwardResult{Model: model, BillingModel: model, UpstreamModel: model}, fields)
+		result := OpenAIForwardResult{Model: model, BillingModel: model, UpstreamModel: model}
+		if in.Request.Scope.Protocol == "responses_ws_v2" || in.wsHTTPBridge {
+			result.Model = in.Request.PublicModel
+			fields, result.BillingModel = mapping.OpenAIWSTurnBilling(nil, in.Request.PublicModel, routeModel, model)
+		}
+		_, model, _ = openAIUsageBillingModels(&result, fields)
 	} else {
 		forwardModel := routeModel
 		if mapping.Mapped {

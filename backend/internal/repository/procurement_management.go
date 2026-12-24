@@ -391,6 +391,23 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	return out, nil
 }
 
+// Lock saved scopes in the same order for automatic management and reconciliation.
+// Missing accounts are re-evaluated by the preview, not treated as live bindings.
+func lockSavedProcurementAccounts(ctx context.Context, tx *sql.Tx, scopes []service.ProcurementMembershipScopeSelection) ([]int64, error) {
+	ids := make([]int64, 0, len(scopes))
+	for _, scope := range scopes {
+		ids = append(ids, scope.Request.AccountID)
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	for _, id := range ids {
+		if err := lockLiveAccountForGroupBindings(ctx, tx, id); err != nil && !errors.Is(err, service.ErrAccountNotFound) {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
 func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id int64, command *service.ProcurementManagementCommand, pricing ...service.ProcurementComponentPriceEvaluator) (out *service.ProcurementManagementState, err error) {
 	if err := procurementManagementAccess(ctx, id); err != nil {
 		return nil, err
@@ -433,20 +450,14 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 	var confirmationDeadline time.Time
 	outboxType, outboxGroupID := service.SchedulerOutboxEventGroupChanged, &id
 	var outboxPayload any
-	if command.Mode == "auto" {
+	switch command.Mode {
+	case "auto":
 		if len(pricing) != 1 {
 			return nil, service.ErrProcurementManagementUnavailable
 		}
-		ids := []int64{}
-		for _, selection := range current.Scopes {
-			ids = append(ids, selection.Request.AccountID)
-		}
-		slices.Sort(ids)
-		ids = slices.Compact(ids)
-		for _, accountID := range ids {
-			if err = lockLiveAccountForGroupBindings(ctx, tx, accountID); err != nil && !errors.Is(err, service.ErrAccountNotFound) {
-				return nil, err
-			}
+		ids, err := lockSavedProcurementAccounts(ctx, tx, current.Scopes)
+		if err != nil {
+			return nil, err
 		}
 		preview, err := buildProcurementManagementPreview(ctx, tx, id, nil, command.ObservedAt, service.ProcurementManagementEvidence{ExpandedSources: command.Version == 6, PrepareAuto: true, DiscoverSources: command.DiscoverSources, Pricing: pricing[0]})
 		if err != nil {
@@ -482,19 +493,12 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 		}
 		outboxType, outboxGroupID = service.SchedulerOutboxEventAccountBulkChanged, nil
 		outboxPayload = map[string]any{"account_ids": ids, "group_ids": []int64{id}}
-	} else if command.Mode == "reconcile" {
+	case "reconcile":
 		if current.Version != 2 || current.Mode != "review" || current.ScopeState != "saved" {
 			return nil, service.ErrProcurementManagementConflict
 		}
-		ids := make([]int64, 0, len(current.Scopes))
-		for _, scope := range current.Scopes {
-			ids = append(ids, scope.Request.AccountID)
-		}
-		slices.Sort(ids)
-		for _, accountID := range slices.Compact(ids) {
-			if err = lockLiveAccountForGroupBindings(ctx, tx, accountID); err != nil && !errors.Is(err, service.ErrAccountNotFound) {
-				return nil, err
-			}
+		if _, err := lockSavedProcurementAccounts(ctx, tx, current.Scopes); err != nil {
+			return nil, err
 		}
 		input := service.ProcurementManagementEvidence{ReconcileSaved: true}
 		if len(pricing) == 1 {
@@ -521,7 +525,7 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 		// buckets are refreshed in one durable notification after commit.
 		outboxType, outboxGroupID = service.SchedulerOutboxEventAccountBulkChanged, nil
 		outboxPayload = map[string]any{"account_ids": changed, "group_ids": []int64{id}}
-	} else {
+	default:
 		if current.Version == 2 && command.Mode == "review" && command.Version != 2 {
 			return nil, service.ErrProcurementManagementConflict
 		}

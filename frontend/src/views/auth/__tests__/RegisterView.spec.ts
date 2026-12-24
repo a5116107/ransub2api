@@ -223,6 +223,31 @@ describe('RegisterView', () => {
     ).toBeTruthy()
   })
 
+  it('submits an agent invitation without enabling recharge rebates', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({
+      ...publicSettings,
+      affiliate_enabled: false,
+      agent_reseller_enabled: true,
+      turnstile_enabled: false
+    })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('agent-buyer@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('#affiliate_code').setValue(' SELLER01 ')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledWith(expect.objectContaining({ aff_code: 'SELLER01' }))
+  })
+
+  it('keeps the referral field hidden on legacy servers with rebates disabled', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, affiliate_enabled: false })
+    const wrapper = mountRegister()
+    await flushPromises()
+    expect(wrapper.find('#affiliate_code').exists()).toBe(false)
+  })
+
   it('uses the mandatory invitation field without duplicating the affiliate field', async () => {
     getPublicSettingsMock.mockResolvedValueOnce({
       ...publicSettings,

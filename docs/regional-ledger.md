@@ -6,7 +6,11 @@
 
 主站 `Primary.Issue` 在同一事务中从用户可花费余额扣除额度并保存永久租约身份。重复相同租约不会再扣款；同 ID 不同用户、区域、组、金额、价格授权或时间拒绝。多个区域争抢同一余额通过用户行锁和余额条件更新协调。租约金额用 nano USD 整数，要求为 10 的整数倍以对齐既有 NUMERIC(20,8)。所有 SQL 金额通过精确十进制字符串传入，不经 float64；超范围和不合法精度拒绝。时间要求微秒精度以保留 PostgreSQL 的幂等身份。
 
-租约只是区域获准花费的额度。`PrimaryRequests.Reserve`与`Primary.Issue`共用SQL资金和预算权威，避免主站请求与区域grant分别扩大余额；`RegionalBudgetScope`在原事务内锁定预算：API Key、订阅和用户平台按下游销售金额，账号总/日/周按`Price.video`标准基础费用（非真实采购价）独立预留与结算，免费销售也占账号预算。区域grant可分别配置销售`amount`和账号`account_amount`，对应`granted_nano_usd`与`account_granted_nano_usd`；账号值省略/零值仅沿用原grant的数值上限，两者都受原控制scope约束。启用须具备切换与旧用量导入证据，缺少权威时拒绝，不回退旧异步余额缓存；完整多Pod和生产切换仍属独立验收。
+`PrimaryRequests.Reserve` 和 `Primary.Issue` 使用同一条条件更新预留个人余额。可用额为 `users.balance` 减去该用户 `billing_balance_pending` 全部分片的待扣金额。取消请求只退回这笔预留，不改动待清算金额。
+
+发放额度、预留和启动时，资金服务在各自数据库中按[个人鉴权](regional-auth-runtime.md)的口径复核。团队 Key、分站用户、适用代理定价的用户和持有未结个人转账租约的用户均被排除。已预留但尚未启动的请求，若复核明确拒绝，可在确认未启动后退款。已经发送的请求仍按原预留结算。重放同一笔已发额度不会重新授权或扣款。两端业务表的同步需单独验证。
+
+`RegionalBudgetScope` 在原事务内锁定预算。API Key、订阅和用户平台按下游销售金额，账号总/日/周按`Price.video`标准基础费用（非真实采购价）独立预留与结算，免费销售也占账号预算。区域grant可分别配置销售`amount`和账号`account_amount`，对应`granted_nano_usd`与`account_granted_nano_usd`；账号值省略/零值仅沿用原grant的数值上限，两者都受原控制scope约束。启用须具备切换与旧用量导入证据，缺少权威时拒绝，不回退旧异步余额缓存；完整多Pod和生产切换仍属独立验收。
 
 ## 区域请求与恢复
 

@@ -450,6 +450,8 @@ describe('useAppStore', () => {
         turnstile_enabled: false,
         turnstile_site_key: '',
         site_name: 'Updated Site',
+        teams_enabled: true,
+        subsites_enabled: false,
         site_logo: '',
         site_subtitle: '',
         api_base_url: '',
@@ -473,6 +475,8 @@ describe('useAppStore', () => {
       await store.fetchPublicSettings(true)
 
       expect((window as any).__APP_CONFIG__.table_default_page_size).toBe(1000)
+      expect(window.__APP_CONFIG__?.teams_enabled).toBe(true)
+      expect(store.cachedPublicSettings?.subsites_enabled).toBe(false)
       expect((window as any).__APP_CONFIG__.table_page_size_options).toEqual([20, 100, 1000])
       expect(localStorage.getItem('table-page-size')).toBeNull()
       expect(localStorage.getItem('table-page-size-source')).toBeNull()

@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -16,42 +17,52 @@ from unittest.mock import patch
 
 import yaml
 
+import release_rehearsal as rehearsal
+
 ROOT = Path(__file__).resolve().parents[2]
+CUSTOM_FILES = {'deploy/check-v2255-rollback.sql': b'SELECT 1;\n', 'THIRD_PARTY_NOTICES.md': b'Notice\n',
+                'LICENSES/BEpusdt-GPL-3.0.txt': b'License\n'}
 spec = importlib.util.spec_from_file_location('release_matrix', Path(__file__).with_name('release_matrix.py'))
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 
 class ReleaseMatrixTest(unittest.TestCase):
+    def run_bash(self, script, *args, check=True, **env):
+        bash = 'bash'
+        if os.name == 'nt':
+            # The Windows system bash launches WSL, which has a separate filesystem and environment.
+            git = shutil.which('git')
+            self.assertIsNotNone(git, 'Git for Windows is required for the shell fixtures')
+            bash = Path(git).resolve().parents[1] / 'bin' / 'bash.exe'
+            self.assertTrue(bash.is_file(), f'Git Bash missing at {bash}')
+        process_env = dict(os.environ, BASH_ENV='')
+        process_env.pop('PUBLISH_LATEST', None)
+        process_env.update(env)
+        result = subprocess.run([bash, '--noprofile', '--norc', '-s', '--', *args],
+                                input=script.encode('utf-8'), capture_output=True, env=process_env)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        return result
+
+    def image_commands(self, version, *, simple, repository='ExampleOwner/sub2api',
+                       dry_run=False, hub='skip', **options):
+        script = (ROOT / '.github/release-tools/release-images.sh').read_text(encoding='utf-8')
+        result = self.run_bash('docker() { printf "%s\\n" "$*"; }\n' + script,
+                               RUNNER_TEMP=self.temp.name, RELEASE_VERSION=version, RELEASE_SHA='a' * 40,
+                               GITHUB_REPOSITORY=repository, DRY_RUN=str(dry_run).lower(),
+                               SIMPLE_RELEASE=str(simple).lower(), DOCKERHUB_USERNAME=hub,
+                               **options)
+        return result.stdout.decode('utf-8')
+
     def test_custom_stable_image_publishes_revision_and_latest(self):
-        fake_bin = Path('bin')
-        fake_bin.mkdir()
-        docker = fake_bin / 'docker'
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
-        docker.chmod(0o755)
-        env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
-               'DOCKER_LOG': str(Path('docker.log').resolve()), 'RUNNER_TEMP': self.temp.name,
-               'RELEASE_VERSION': '2.19.2-ransub.1', 'RELEASE_SHA': 'a' * 40,
-               'GITHUB_REPOSITORY': 'a5116107/ransub2api', 'DRY_RUN': 'false',
-               'SIMPLE_RELEASE': 'true', 'DOCKERHUB_USERNAME': 'skip'}
-        subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
-        log = Path('docker.log').read_text(encoding='utf-8')
+        log = self.image_commands('2.19.2-ransub.1', simple=True, repository=release.CUSTOM_REPOSITORY)
         self.assertIn('ghcr.io/a5116107/ransub2api:2.19.2-ransub.1', log)
         self.assertIn('ghcr.io/a5116107/ransub2api:latest', log)
 
     def test_automatic_image_is_not_latest_before_release_publication(self):
-        fake_bin = Path('bin')
-        fake_bin.mkdir()
-        docker = fake_bin / 'docker'
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
-        docker.chmod(0o755)
-        env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
-               'DOCKER_LOG': str(Path('docker.log').resolve()), 'RUNNER_TEMP': self.temp.name,
-               'RELEASE_VERSION': '9.8.7-ransub.3', 'RELEASE_SHA': 'a' * 40,
-               'GITHUB_REPOSITORY': release.CUSTOM_REPOSITORY, 'DRY_RUN': 'false',
-               'SIMPLE_RELEASE': 'true', 'DOCKERHUB_USERNAME': 'skip', 'PUBLISH_LATEST': 'false'}
-        subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
-        log = Path('docker.log').read_text()
+        log = self.image_commands('9.8.7-ransub.3', simple=True, repository=release.CUSTOM_REPOSITORY,
+                                  PUBLISH_LATEST='false')
         self.assertIn('--push', log)
         self.assertIn(':9.8.7-ransub.3', log)
         self.assertNotIn(':latest', log)
@@ -99,6 +110,7 @@ class ReleaseMatrixTest(unittest.TestCase):
             run.assert_not_called()
 
     def test_local_build_uses_selected_version_and_bypasses_package_test_hooks(self):
+        sources = self.fixture_release_sources()
         def build(command, **kwargs):
             if command[:4] == ['pnpm', 'exec', 'vite', 'build']:
                 frontend = Path(command[command.index('--outDir') + 1])
@@ -108,10 +120,11 @@ class ReleaseMatrixTest(unittest.TestCase):
                 Path(command[command.index('-o') + 1]).write_bytes(b'fixture binary')
             return subprocess.CompletedProcess(command, 0)
 
-        with patch.object(subprocess, 'check_output', side_effect=['', 'a' * 40, '']), \
+        with patch.object(subprocess, 'check_output', side_effect=['', 'a' * 40, sources]) as git, \
                 patch.object(shutil, 'which', return_value='pnpm'), \
                 patch.object(subprocess, 'run', side_effect=build) as command:
             release.local_build(argparse.Namespace(output='build', simple=True, version='9.8.7-ransub.3'))
+        self.assertIn('THIRD_PARTY_NOTICES.md', git.call_args_list[-1].args[0])
         commands = [call.args[0] for call in command.call_args_list]
         self.assertEqual(commands[0], ['pnpm', 'exec', 'vue-tsc', '-b'])
         self.assertEqual(commands[1][:6], ['pnpm', 'exec', 'vite', 'build', '--config', 'vite.config.ts'])
@@ -120,6 +133,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         release.verify(argparse.Namespace(input='build/input', version='9.8.7-ransub.3', sha='a' * 40, simple=True))
 
     def test_local_build_embeds_only_fresh_frontend_without_deleting_old_outputs(self):
+        sources = self.fixture_release_sources()
         dist = Path('backend/internal/web/dist').resolve()
         dist.mkdir(parents=True)
         obsolete = dist / 'obsolete.js'
@@ -143,7 +157,7 @@ class ReleaseMatrixTest(unittest.TestCase):
                 Path(command[command.index('-o') + 1]).write_bytes(b'fixture binary')
             return subprocess.CompletedProcess(command, 0)
 
-        with patch.object(subprocess, 'check_output', side_effect=['', 'a' * 40, '']), \
+        with patch.object(subprocess, 'check_output', side_effect=['', 'a' * 40, sources]), \
                 patch.object(shutil, 'which', return_value='pnpm'), \
                 patch.object(subprocess, 'run', side_effect=build):
             release.local_build(argparse.Namespace(output='build', simple=True, version='9.8.7-ransub.3'))
@@ -205,6 +219,30 @@ class ReleaseMatrixTest(unittest.TestCase):
                     with patch.object(release, 'targets', return_value=[target]), self.assertRaises(ValueError):
                         release.verify(argparse.Namespace(**{**vars(args), 'input': str(directory)}))
 
+    def test_tar_verification_rejects_other_updater_executables(self):
+        target = release.targets(True)[0]
+        for extra in ('nested/sub2api', 'sub2api.exe', 'nested/sub2api.exe', './a/../sub2api'):
+            with self.subTest(extra=extra):
+                archive = Path('linux.tar.gz')
+                with tarfile.open(archive, 'w:gz') as out:
+                    for name in (extra, 'sub2api'):
+                        entry = tarfile.TarInfo(name)
+                        entry.size = 1
+                        out.addfile(entry, io.BytesIO(b'x'))
+                with self.assertRaisesRegex(ValueError, 'one regular sub2api'):
+                    release.verify_archive(archive, target, '2.25.5-ransub.9', 'a' * 40)
+
+    def test_tar_verification_ignores_an_unrelated_directory_named_like_the_binary(self):
+        archive = Path('linux.tar.gz')
+        with tarfile.open(archive, 'w:gz') as out:
+            directory = tarfile.TarInfo('docs/sub2api/')
+            directory.type = tarfile.DIRTYPE
+            out.addfile(directory)
+            entry = tarfile.TarInfo('sub2api')
+            entry.size = 1
+            out.addfile(entry, io.BytesIO(b'x'))
+        release.verify_archive(archive, release.targets(True)[0], '2.25.5-ransub.9', 'a' * 40)
+
     def test_local_build_releases_fresh_frontend_after_compiler_failure(self):
         observed = {}
 
@@ -245,7 +283,23 @@ class ReleaseMatrixTest(unittest.TestCase):
         Path('backend/cmd/server').mkdir(parents=True)
         release.VERSION_FILE.write_text('9.8.7\n')
 
-    def fixture_artifacts(self, simple=False, version='9.8.7'):
+    def fixture_release_sources(self):
+        self.enterContext(patch.object(release, 'release_source', side_effect=lambda sha, name: CUSTOM_FILES[name]))
+        files = list(CUSTOM_FILES)
+        for name, data in CUSTOM_FILES.items():
+            Path(name).parent.mkdir(exist_ok=True)
+            Path(name).write_bytes(data)
+        for name in release.WORKER_FILES:
+            path = Path('deploy/lb-controller') / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('# fixture worker\n')
+            files.append(path.as_posix())
+        return '\n'.join(files)
+
+    def fixture_artifacts(self, simple=False, version='9.8.7', worker_runtime=True):
+        required = release.CUSTOM_STABLE_RE.fullmatch(version) and worker_runtime
+        if required:
+            self.enterContext(patch.object(release, 'release_source', side_effect=lambda sha, name: CUSTOM_FILES[name]))
         directory = Path('release-input')
         directory.mkdir()
         for target in release.targets(simple):
@@ -257,9 +311,22 @@ class ReleaseMatrixTest(unittest.TestCase):
                     info.size = 7
                     info.mode = 0o755
                     out.addfile(info, io.BytesIO(b'fixture'))
+                    if required:
+                        for filename, data in CUSTOM_FILES.items():
+                            entry = tarfile.TarInfo(filename)
+                            entry.size = len(data)
+                            out.addfile(entry, io.BytesIO(data))
+                    if target['goos'] == 'linux' and worker_runtime:
+                        for worker in release.WORKER_FILES:
+                            entry = tarfile.TarInfo('deploy/lb-controller/'+worker)
+                            entry.size = 4
+                            out.addfile(entry, io.BytesIO(b'pass'))
             else:
                 with zipfile.ZipFile(archive, 'w') as out:
                     out.writestr('sub2api.exe', b'fixture')
+                    if required:
+                        for filename, data in CUSTOM_FILES.items():
+                            out.writestr(filename, data)
             metadata = {'version': version, 'sha': 'a' * 40, 'target': target,
                         'archive': name, 'sha256': release.sha256(archive)}
             (directory / f"manifest-{target['goos']}-{target['goarch']}.json").write_text(json.dumps(metadata))
@@ -307,6 +374,16 @@ class ReleaseMatrixTest(unittest.TestCase):
         subprocess.run(['git', 'commit', '-qm', 'Repair test lifecycle'], check=True)
         self.assertEqual(self.automatic_plan()['publish'], 'false')
 
+    def test_automatic_plan_ignores_only_the_mixed_journal_fixture(self):
+        self.production_history(changed=False)
+        fixture = Path('backend/internal/repository/testdata/v2255_mixed_history.sql')
+        fixture.parent.mkdir(parents=True)
+        for source, publish in ((fixture, 'false'), (fixture.with_name('other.sql'), 'true')):
+            source.write_text('SELECT 1;\n')
+            subprocess.run(['git', 'add', source], check=True)
+            subprocess.run(['git', 'commit', '-qm', 'Add SQL file'], check=True)
+            self.assertEqual(self.automatic_plan()['publish'], publish)
+
     def test_automatic_plan_publishes_runtime_changes_alongside_go_tests(self):
         self.production_history(changed=False)
         source = Path('backend/internal/handler/fixture_test.go')
@@ -336,6 +413,11 @@ class ReleaseMatrixTest(unittest.TestCase):
     def test_automatic_plan_reuses_unpublished_tag_at_exact_source(self):
         self.production_history()
         subprocess.run(['git', 'tag', 'v9.8.7-ransub.3'], check=True)
+        self.assertEqual(self.automatic_plan()['tag'], 'v9.8.7-ransub.3')
+
+    def test_automatic_plan_ignores_stale_revision_on_new_source(self):
+        self.production_history()
+        subprocess.run(['git', 'tag', 'v9.8.7-ransub.1'], check=True)
         self.assertEqual(self.automatic_plan()['tag'], 'v9.8.7-ransub.3')
 
     def test_automatic_plan_does_not_reuse_tag_at_other_source(self):
@@ -392,6 +474,170 @@ class ReleaseMatrixTest(unittest.TestCase):
         (output / 'checksums.txt').write_text(checksums)
         Path('notes.md').write_text('Fixture release\n')
         return argparse.Namespace(input=str(output), notes='notes.md', automatic=True)
+
+    def rehearsal_bundles(self):
+        self.publication_fixture()
+        manifest = Path('release/release-manifest.json')
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()), 'targets': release.targets(True),
+                                        'build_type': 'release'}))
+        old = self.fixture_artifacts(True, '2.25.5-ransub.9', worker_runtime=False)
+        Path('old').mkdir()
+        Path(old.input).rename('old/input')
+        manifest = Path('old/input/manifest-linux-amd64.json')
+        data = json.loads(manifest.read_text())
+        data['sha'] = '6a1a140fa5955af33152b49bc23098a821eeae2d'
+        manifest.write_text(json.dumps(data))
+        Path('old/release-manifest.json').write_text(json.dumps(dict(repository=release.CUSTOM_REPOSITORY,
+            version=old.version, simple=True, sha=data['sha'])))
+        self.enterContext(patch.object(rehearsal.Rehearsal, 'preflight'))
+        self.enterContext(patch.object(rehearsal.Rehearsal, 'version', autospec=True,
+            side_effect=lambda run, binary: f"Sub2API {old.version} (commit: {data['sha']}, built: now)"
+            if binary == run.baseline else
+            'Sub2API 9.8.7-ransub.3 (commit: ' + 'a' * 40 + ', built: now)'))
+        return argparse.Namespace(candidate='release', candidate_sha='a' * 40, baseline='old', scratch='scratch',
+                                  output='standard.json', mixed_v2255_history=False)
+
+    def test_rehearsal_uses_verified_archive_and_sql_and_binds_both_histories(self):
+        args = self.rehearsal_bundles()
+        def exercise(run):
+            self.assertEqual(run.candidate.read_bytes(), b'fixture')
+            with patch.object(run, 'sql', return_value='[]') as sql:
+                run.require_drained()
+                sql.assert_called_once_with('SELECT 1;\n')
+            for stage in ('baseline', 'candidate', 'rollback', 'candidate_again'):
+                origin = 'baseline' if stage in ('baseline', 'rollback') else 'candidate'
+                run.result['stages'].append(dict(stage=stage, health=True, login=True, fixture_onboarding=True,
+                                                 loaded_sha256=run.result[origin + '_binary_sha256']))
+            run.result['cleanup'].append(dict(kind='network', removed=True))
+            count = 524 if args.mixed_v2255_history else 520
+            run.result.update(passed=True, before_migrations=count, after_migrations=count + 39,
+                              old_checksums_preserved=True, rollback_read_write=True, reupgrade_idempotent=True)
+        with patch.object(rehearsal.Rehearsal, 'exercise', exercise):
+            release.local_rehearse(args, release.verify, release.sha256)
+            standard = Path(args.output)
+            result = json.loads(standard.read_text())
+            self.assertEqual(result['candidate_archive_sha256'], release.sha256(next(Path('release/input').glob('*.tar.gz'))))
+            self.assertEqual(result['candidate_binary_sha256'], hashlib.sha256(b'fixture').hexdigest())
+            self.assertEqual(result['rollback_sql_sha256'], hashlib.sha256(b'SELECT 1;\n').hexdigest())
+            args.mixed_v2255_history, args.output = str(standard), 'mixed.json'
+            release.local_rehearse(args, release.verify, release.sha256)
+            self.assertEqual(json.loads(Path(args.output).read_text())['standard_result_sha256'], release.sha256(standard))
+        self.assertFalse(any(Path(args.scratch).iterdir()))
+        cases = {key: {k: v for k, v in result.items() if k != key} for key in (
+            'candidate_archive_sha256', 'candidate_binary_sha256', 'rollback_sql_sha256', 'baseline_archive_sha256',
+            'baseline_binary_sha256', 'source', 'passed', 'before_migrations', 'old_checksums_preserved',
+            'rollback_read_write', 'reupgrade_idempotent', 'stages', 'cleanup', 'after_migrations')}
+        cases['not_clean'] = {**result, 'cleanup': [{'kind': 'network', 'removed': False}]}
+        cases['no_cleanup'] = {**result, 'cleanup': []}
+        cases['repacked'] = {**result, 'candidate_archive_sha256': 'c' * 64}
+        cases['mixed'] = {**result, 'mixed_history_sha256': 'd' * 64}
+        for idx, stage in enumerate(result['stages']):
+            stages = result['stages'].copy()
+            stages[idx] = {**stage, 'loaded_sha256': 'f' * 64}
+            cases[stage['stage']] = {**result, 'stages': stages}
+        for key, invalid in cases.items():
+            with self.subTest(key=key), patch.object(rehearsal.Rehearsal, 'version') as version:
+                args.output = 'reject-' + key + '.json'
+                Path('different.json').write_text(json.dumps(invalid))
+                args.mixed_v2255_history = 'different.json'
+                with self.assertRaisesRegex(RuntimeError, 'standard|rehearsal failed'):
+                    release.local_rehearse(args, release.verify, release.sha256)
+                version.assert_not_called()
+                self.assertIn('standard result', json.loads(Path(args.output).read_text())['error'])
+                self.assertFalse(any(Path(args.scratch).iterdir()))
+
+    def test_rehearsal_requires_each_funding_and_cache_check_from_both_histories(self):
+        self.enterContext(patch.dict(CUSTOM_FILES, {rehearsal.ROLLBACK_SQL: (ROOT / rehearsal.ROLLBACK_SQL).read_bytes()}))
+        args = self.rehearsal_bundles()
+        cache = dict(patch_blocked=True, stale_delete_blocked=True, expired_delete_blocked=True, drained=True)
+        funding = dict(legacy_blocked=True, active_blocked=True, review_blocked=True, bounded_zero_blocked=True,
+                       bounded_positive_blocked=True, wallet_index_blocked=True, wallet_amount_blocked=True,
+                       scope_index_blocked=True, scope_amount_blocked=True, transfer_blocked=True,
+                       postgres_drained=True, redis_drained=True)
+        evidence = {'gemini_cache_rollback': cache, 'funding_rollback': funding}
+
+        def exercise(run):
+            with patch.object(run, 'sql', return_value='[]'):
+                run.require_drained()
+            for stage in ('baseline', 'candidate', 'rollback', 'candidate_again'):
+                role = 'baseline' if stage in ('baseline', 'rollback') else 'candidate'
+                run.result['stages'].append(dict(stage=stage, health=True, login=True, fixture_onboarding=True,
+                                                 loaded_sha256=run.result[role + '_binary_sha256']))
+            run.result['cleanup'].append(dict(kind='network', removed=True))
+            run.result.update(passed=True, before_migrations=520, after_migrations=559, old_checksums_preserved=True,
+                              rollback_read_write=True, reupgrade_idempotent=True, **evidence)
+
+        with patch.object(rehearsal.Rehearsal, 'exercise', exercise):
+            release.local_rehearse(args, release.verify, release.sha256)
+            standard = json.loads(Path(args.output).read_text())
+            args.output = 'missing.json'
+            evidence.clear()
+            with self.assertRaisesRegex(RuntimeError, 'local rehearsal failed'):
+                release.local_rehearse(args, release.verify, release.sha256)
+            self.assertIn('candidate result', json.loads(Path(args.output).read_text())['error'])
+        args.mixed_v2255_history = 'invalid.json'
+        for section in ('gemini_cache_rollback', 'funding_rollback'):
+            cases = [{k: v for k, v in standard.items() if k != section}]
+            cases.extend({**standard, section: {**standard[section], key: 1}} for key in standard[section])
+            for index, invalid in enumerate(cases):
+                with self.subTest(section=section, index=index), patch.object(rehearsal.Rehearsal, 'version') as version:
+                    args.output = f'reject-{section}-{index}.json'
+                    Path(args.mixed_v2255_history).write_text(json.dumps(invalid))
+                    with self.assertRaisesRegex(RuntimeError, 'local rehearsal failed'):
+                        release.local_rehearse(args, release.verify, release.sha256)
+                    version.assert_not_called()
+                    self.assertIn('standard result', json.loads(Path(args.output).read_text())['error'])
+
+    def test_rehearsal_preserves_replaced_scratch_binary_on_cleanup(self):
+        args = self.rehearsal_bundles()
+        def replace(run):
+            run.candidate.rename('displaced')
+            run.candidate.write_bytes(b'other owner')
+            raise RuntimeError('interrupted')
+        with patch.object(rehearsal.Rehearsal, 'exercise', replace), self.assertRaisesRegex(RuntimeError, 'failed'):
+            release.local_rehearse(args, release.verify, release.sha256)
+        self.assertEqual(Path('scratch/candidate-sub2api').read_bytes(), b'other owner')
+        self.assertFalse(Path('scratch/baseline-sub2api').exists())
+        self.assertIn('candidate', json.loads(Path(args.output).read_text())['cleanup_error'])
+
+    def test_rehearsal_preserves_scratch_overwritten_in_place(self):
+        args = self.rehearsal_bundles()
+        def replace(run):
+            run.baseline.write_bytes(b'changed')  # Same inode and length as the extracted fixture.
+            raise RuntimeError('interrupted')
+        with patch.object(rehearsal.Rehearsal, 'exercise', replace), self.assertRaisesRegex(RuntimeError, 'failed'):
+            release.local_rehearse(args, release.verify, release.sha256)
+        self.assertEqual(Path('scratch/baseline-sub2api').read_bytes(), b'changed')
+        self.assertFalse(Path('scratch/candidate-sub2api').exists())
+        self.assertIn('baseline', json.loads(Path(args.output).read_text())['cleanup_error'])
+
+    def test_rehearsal_preserves_packages_scratch_and_rejects_wrong_build(self):
+        args = self.rehearsal_bundles()
+        for key, path in (('scratch', 'release/tmp'), ('output', 'release/new.json'), ('scratch', 'old/tmp')):
+            with self.subTest(path=path), self.assertRaisesRegex(RuntimeError, 'location'):
+                release.local_rehearse(argparse.Namespace(**{**vars(args), key: path}), release.verify, release.sha256)
+            self.assertFalse(Path(path).exists())
+        busy = Path('scratch/candidate-sub2api')
+        busy.parent.mkdir()
+        busy.write_bytes(b'other run')
+        with patch.object(rehearsal.Rehearsal, 'exercise') as exercise:
+            with self.assertRaisesRegex(RuntimeError, 'rehearsal failed'):
+                release.local_rehearse(args, release.verify, release.sha256)
+            self.assertEqual(busy.read_bytes(), b'other run')
+            busy.unlink()
+            baseline_sha = json.loads(Path('old/release-manifest.json').read_text())['sha']
+            for role in ('baseline', 'candidate'):
+                args.output = 'wrong-' + role + '-version.json'
+                versions = ['2.25.5-ransub.9', '9.8.7-ransub.3']
+                versions[0 if role == 'baseline' else 1] = 'dev'
+                banners = [f'Sub2API {version} (commit: {sha}, built: now)'
+                           for version, sha in zip(versions, (baseline_sha, args.candidate_sha))]
+                with self.subTest(role=role), patch.object(rehearsal.Rehearsal, 'version', side_effect=banners):
+                    with self.assertRaisesRegex(RuntimeError, 'rehearsal failed'):
+                        release.local_rehearse(args, release.verify, release.sha256)
+                    self.assertIn(role + ' binary version mismatch', json.loads(Path(args.output).read_text())['error'])
+            self.assertFalse(any(busy.parent.iterdir()))
+            exercise.assert_not_called()
 
     def publication_api(self, corrupt_upload=False):
         assets = {}
@@ -544,7 +790,12 @@ class ReleaseMatrixTest(unittest.TestCase):
             release.verify(args)
 
     def test_linux_context_preserves_binary_executable_mode(self):
-        args = self.fixture_artifacts()
+        self.check_linux_context(self.fixture_artifacts())
+
+    def test_custom_context_uses_verified_notices_not_checkout(self):
+        self.check_linux_context(self.fixture_artifacts(True, '2.25.5-ransub.10'), CUSTOM_FILES)
+
+    def check_linux_context(self, args, pinned=None):
         Path('Dockerfile.goreleaser').write_text('FROM scratch\nCOPY sub2api /sub2api\n')
         Path('deploy').mkdir()
         Path('deploy/docker-entrypoint.sh').write_text('#!/bin/sh\nexec /app/sub2api\n')
@@ -553,14 +804,18 @@ class ReleaseMatrixTest(unittest.TestCase):
         Path('THIRD_PARTY_NOTICES.md').write_text('BEpusdt collection engine notices\n')
         Path('LICENSES').mkdir()
         Path('LICENSES/BEpusdt-GPL-3.0.txt').write_text('BEpusdt GPL-3.0 license fixture\n')
-        release.contexts(args)
-        for arch in ('amd64', 'arm64'):
+        with patch.object(Path, 'chmod', autospec=True, side_effect=Path.chmod) as chmod:
+            release.contexts(args)
+        for arch in (('amd64',) if args.simple else ('amd64', 'arm64')):
             binary = Path('contexts') / arch / 'sub2api'
             self.assertEqual(binary.read_bytes(), b'fixture')
-            self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
+            chmod.assert_any_call(binary, 0o755)
+            if os.name != 'nt':
+                self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
             context = binary.parent
-            self.assertEqual((context / 'THIRD_PARTY_NOTICES.md').read_text(), Path('THIRD_PARTY_NOTICES.md').read_text())
-            self.assertEqual((context / 'LICENSES/BEpusdt-GPL-3.0.txt').read_text(), Path('LICENSES/BEpusdt-GPL-3.0.txt').read_text())
+            for name in ('THIRD_PARTY_NOTICES.md', 'LICENSES/BEpusdt-GPL-3.0.txt'):
+                expected = pinned[name] if pinned else Path(name).read_bytes()
+                self.assertEqual((context / name).read_bytes(), expected)
 
     def test_plan_requires_a_tag_for_publication(self):
         args = argparse.Namespace(ref='main', dry_run=False, simple=False)
@@ -572,6 +827,227 @@ class ReleaseMatrixTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'does not match'):
                 release.plan(args)
 
+    def test_tag_publication_requires_committed_version_before_any_write(self):
+        release.VERSION_FILE.write_text('9.8.6\n')
+        args = argparse.Namespace(ref='v9.8.7', dry_run=False, simple=False)
+        with patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
+            with self.assertRaisesRegex(ValueError, "is '9.8.6', expected '9.8.7'"):
+                release.plan(args)
+        self.assertEqual(release.VERSION_FILE.read_text(), '9.8.6\n')
+        self.assertFalse(Path('outputs').exists())
+
+    def test_manual_recovery_can_explicitly_embed_older_tag_version(self):
+        release.VERSION_FILE.write_text('9.8.6\n')
+        args = argparse.Namespace(ref='v9.8.7', dry_run=False, simple=False, allow_version_mismatch=True)
+        with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs'}), \
+                patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
+            release.plan(args)
+        output = dict(line.split('=', 1) for line in Path('outputs').read_text().splitlines())
+        self.assertEqual(output['version'], '9.8.7')
+        self.assertEqual(release.VERSION_FILE.read_text(), '9.8.7\n')
+
+    def test_archive_checks_keep_pre_worker_releases_valid_for_rollback(self):
+        args = self.fixture_artifacts(True, '2.25.5-ransub.9', worker_runtime=False)
+        release.verify(args)
+
+    def test_next_custom_revision_requires_workers_even_on_retained_version_base(self):
+        args = self.fixture_artifacts(True, '2.25.5-ransub.10', worker_runtime=False)
+        with self.assertRaisesRegex(ValueError, 'worker runtime'):
+            release.verify(args)
+
+    def test_custom_archives_bind_rollback_and_notices_to_selected_commit(self):
+        files = CUSTOM_FILES
+        for name, data in files.items():
+            Path(name).parent.mkdir(exist_ok=True)
+            Path(name).write_bytes(data)
+        self.production_history()
+        sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+        version = '2.25.5-ransub.10'
+        directory = Path('dist')
+        directory.mkdir()
+        for target in release.targets():
+            name = release.archive_name(version, target)
+            path = directory / name
+            windows = target['goos'] == 'windows'
+            manifest = f"manifest-{target['goos']}-{target['goarch']}.json"
+            cases = [(None, 'valid')] + [(k, case) for k in files for case in
+                                         ('missing', 'stale', 'linked', 'alias', 'empty')]
+            cases.extend(('deploy/check-v2255-rollback.sql', kind) for kind in
+                         ('duplicate', 'case', 'backslash', 'oversized'))
+            for key, kind in cases:
+                with self.subTest(target=target, file=key, kind=kind):
+                    entries = {k: v.replace(b'\n', b'\r\n') for k, v in files.items()}
+                    if kind == 'missing':
+                        del entries[key]
+                    elif kind == 'stale':
+                        entries[key] = b'not the pinned source\n'
+                        Path(key).write_bytes(entries[key])  # Matching checkout must not override the commit.
+                    elif kind == 'empty':
+                        entries[key] = b''
+                    elif kind == 'alias':
+                        entries['./' + key] = entries[key]
+                    elif kind == 'case':
+                        entries[key.upper()] = entries[key]
+                    elif kind == 'backslash':
+                        entries[key.replace('/', '\\')] = entries[key]
+                    elif kind == 'oversized':
+                        entries[key] = b'x' * (256 * 1024 + 1)
+                    if windows:
+                        with zipfile.ZipFile(path, 'w') as archive:
+                            archive.writestr('sub2api.exe', b'fixture')
+                            for filename, data in entries.items():
+                                info = zipfile.ZipInfo(filename)
+                                info.create_system = 3
+                                if kind == 'linked' and filename == key:
+                                    info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                                archive.writestr(info, data)
+                                if kind == 'duplicate' and filename == key:
+                                    with self.assertWarnsRegex(UserWarning, 'Duplicate name'):
+                                        archive.writestr(filename, data)
+                    else:
+                        entries['sub2api'] = b'fixture'
+                        entries.update({'deploy/lb-controller/' + worker: b'pass' for worker in release.WORKER_FILES})
+                        with tarfile.open(path, 'w:gz') as archive:
+                            for filename, data in entries.items():
+                                member = tarfile.TarInfo(filename)
+                                member.size = len(data)
+                                if kind == 'linked' and filename == key:
+                                    member.type, member.linkname, member.size = tarfile.SYMTYPE, 'other', 0
+                                archive.addfile(member, io.BytesIO(data))
+                                if kind == 'duplicate' and filename == key:
+                                    archive.addfile(member, io.BytesIO(data))
+                    digest = release.sha256(path)
+                    (directory / 'checksums.txt').write_text(f'{digest}  {name}\n')
+                    args = argparse.Namespace(version=version, sha=sha, output='collected', **target)
+                    verify = argparse.Namespace(version=version, sha=sha, simple=False, input='collected')
+                    with patch.object(release, 'targets', return_value=[target]):
+                        if kind == 'valid':
+                            release.collect(args)
+                            release.verify(verify)
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'release file'):
+                                release.collect(args)
+                            shutil.copy2(path, Path('collected') / name)
+                            (Path('collected') / manifest).write_text(json.dumps(dict(
+                                sha=sha, version=version, target=target, archive=name, sha256=digest)))
+                            with self.assertRaisesRegex(ValueError, 'release file'):
+                                release.verify(verify)
+                    (Path('collected') / manifest).unlink()
+                    (Path('collected') / name).unlink()
+
+    def test_new_linux_release_requires_each_regular_nonempty_worker(self):
+        args = self.fixture_artifacts(True, '2.29.5-ransub.1')
+        original = Path(args.input) / release.archive_name(args.version, release.targets(True)[0])
+        with tarfile.open(original, 'r:gz') as tar:
+            entries = [(entry, tar.extractfile(entry).read()) for entry in tar.getmembers()]
+        for worker in release.WORKER_FILES:
+            for kind in ('missing', 'empty', 'duplicate', 'symlink', 'oversized'):
+                with self.subTest(worker=worker, kind=kind):
+                    directory = Path(worker+'-'+kind)
+                    directory.mkdir()
+                    archive = directory / original.name
+                    with tarfile.open(archive, 'w:gz') as tar:
+                        for entry, data in entries:
+                            if entry.name == 'deploy/lb-controller/'+worker:
+                                if kind == 'missing':
+                                    continue
+                                entry = tarfile.TarInfo(entry.name)
+                                if kind == 'symlink':
+                                    entry.type, entry.linkname = tarfile.SYMTYPE, 'other'
+                                    data = b''
+                                elif kind == 'empty':
+                                    data = b''
+                                elif kind == 'oversized':
+                                    data = b'x' * (256*1024+1)
+                                entry.size = len(data)
+                                if kind == 'duplicate':
+                                    tar.addfile(entry, io.BytesIO(data))
+                            tar.addfile(entry, io.BytesIO(data))
+                    manifest = json.loads((Path(args.input) / 'manifest-linux-amd64.json').read_text())
+                    manifest['sha256'] = release.sha256(archive)
+                    (directory / 'manifest-linux-amd64.json').write_text(json.dumps(manifest))
+                    with self.assertRaisesRegex(ValueError, 'worker runtime'):
+                        release.verify(argparse.Namespace(**{**vars(args), 'input': str(directory)}))
+                    Path('dist').mkdir(exist_ok=True)
+                    shutil.copy2(archive, Path('dist') / archive.name)
+                    Path('dist/checksums.txt').write_text(manifest['sha256']+'  '+archive.name+'\n')
+                    with self.assertRaisesRegex(ValueError, 'worker runtime'):
+                        release.collect(argparse.Namespace(version=args.version, sha=args.sha, goos='linux', goarch='amd64', output='collected'))
+                    self.assertFalse(Path('collected').exists())
+
+    def installer_functions(self):
+        source = (ROOT / 'deploy/install.sh').read_text(encoding='utf-8')
+        definitions, boundary, _ = source.rpartition('\nmain "$@"')
+        self.assertTrue(boundary, 'installer entrypoint changed')
+        return definitions
+
+    def test_installer_reads_custom_revision_from_real_stderr_version_output(self):
+        binary = Path('installed/sub2api')
+        binary.parent.mkdir()
+        binary.write_bytes(b'#!/bin/sh\necho "2026/12/15 Sub2API 2.29.5-ransub.10 (commit: abc, built: now)" >&2\n')
+        binary.chmod(0o755)
+        source = self.installer_functions()
+        script = source+'\nINSTALL_DIR="$1"\nget_current_version\n'
+        result = self.run_bash(script, binary.parent.as_posix())
+        self.assertEqual(result.stdout.strip(), b'2.29.5-ransub.10')
+
+    def test_installer_enrolls_only_verified_bundle_and_preserves_old_binary_on_preflight_failure(self):
+        source = self.installer_functions()
+        for kind in ('valid', 'no_checksum', 'no_workers'):
+            with self.subTest(kind=kind):
+                folder = Path(kind)
+                folder.mkdir()
+                archive = folder/'release.tar.gz'
+                with tarfile.open(archive, 'w:gz') as tar:
+                    binary = tarfile.TarInfo('sub2api')
+                    binary.size = 3
+                    tar.addfile(binary, io.BytesIO(b'new'))
+                    if kind != 'no_workers':
+                        stub = b'import json,os,sys\nfrom pathlib import Path\nPath(os.environ["ENROLL_LOG"]).write_text(json.dumps(sys.argv[1:]))\n'
+                        entry = tarfile.TarInfo('deploy/lb-controller/enroll.py')
+                        entry.size = len(stub)
+                        tar.addfile(entry, io.BytesIO(stub))
+                checksum = folder/'checksums.txt'
+                checksum.write_bytes((release.sha256(archive)+'  sub2api_2.29.5-ransub.10_linux_amd64.tar.gz\n').encode())
+                installed = folder/'installed'
+                installed.mkdir()
+                (installed/'sub2api').write_bytes(b'preserved old')
+                script = source + '''
+INSTALL_DIR="$1"
+LATEST_VERSION=v2.29.5-ransub.10
+OS=linux
+ARCH=amd64
+SUB2API_LB_SITE=demo
+python3() { "$TEST_PYTHON" "$@"; }
+print_info() { :; }
+print_success() { :; }
+print_warning() { :; }
+curl() {
+    if [[ "$2" == *checksums.txt ]]; then
+        if [[ "$FIXTURE_KIND" == no_checksum ]]; then return 1; fi
+        cp "$FIXTURE_CHECKSUM" "${@: -1}"
+    else
+        cp "$FIXTURE_ARCHIVE" "${@: -1}"
+    fi
+}
+download_and_extract
+'''
+                result = self.run_bash(script, installed.as_posix(), check=False, FIXTURE_KIND=kind,
+                                       FIXTURE_ARCHIVE=archive.as_posix(), FIXTURE_CHECKSUM=checksum.as_posix(),
+                                       TEST_PYTHON=Path(sys.executable).as_posix(),
+                                       ENROLL_LOG=(folder / 'enrolled.json').as_posix())
+                if kind == 'valid':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((installed/'sub2api').read_bytes(), b'new')
+                    args = json.loads((folder/'enrolled.json').read_text())
+                    self.assertEqual(args[:2], ['--version', '2.29.5-ransub.10'])
+                    self.assertEqual(args[-2:], ['--site', 'demo'])
+                    self.assertFalse(Path(args[args.index('--archive')+1]).parent.exists())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual((installed/'sub2api').read_bytes(), b'preserved old')
+                    self.assertFalse((folder/'enrolled.json').exists())
+
     def test_dry_run_plan_resolves_matrix_without_a_new_tag(self):
         with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs', 'GITHUB_REPOSITORY_OWNER': 'ExampleOwner'}), patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
             release.plan(argparse.Namespace(ref='feature/matrix', dry_run=True, simple=False))
@@ -581,17 +1057,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertEqual(len(json.loads(output['matrix'])['include']), 5)
 
     def test_docker_commands_do_not_publish_during_dry_run(self):
-        fake_bin = Path('bin')
-        fake_bin.mkdir()
-        docker = fake_bin / 'docker'
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
-        docker.chmod(0o755)
-        env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
-               'DOCKER_LOG': str(Path('docker.log').resolve()), 'RUNNER_TEMP': self.temp.name,
-               'RELEASE_VERSION': '9.8.7', 'RELEASE_SHA': 'a' * 40, 'GITHUB_REPOSITORY': 'ExampleOwner/sub2api',
-               'DRY_RUN': 'true', 'SIMPLE_RELEASE': 'false', 'DOCKERHUB_USERNAME': 'skip'}
-        subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
-        log = Path('docker.log').read_text(encoding='utf-8')
+        log = self.image_commands('9.8.7', simple=False, dry_run=True)
         self.assertEqual(log.count('buildx build'), 2)
         self.assertIn('linux/arm64', log)
         self.assertNotIn('--push', log)
@@ -599,22 +1065,10 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertNotIn('skip/sub2api', log)
         self.assertIn('ghcr.io/exampleowner/sub2api', log)
 
-
     def test_published_full_and_simple_image_tags(self):
-        fake_bin = Path('bin')
-        fake_bin.mkdir()
-        docker = fake_bin / 'docker'
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
-        docker.chmod(0o755)
         for simple in (False, True):
             with self.subTest(simple=simple):
-                log_path = Path(f'docker-{simple}.log').resolve()
-                env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
-                       'DOCKER_LOG': str(log_path), 'RUNNER_TEMP': self.temp.name,
-                       'RELEASE_VERSION': '9.8.7', 'RELEASE_SHA': 'a' * 40, 'GITHUB_REPOSITORY': 'ExampleOwner/sub2api',
-                       'DRY_RUN': 'false', 'SIMPLE_RELEASE': str(simple).lower(), 'DOCKERHUB_USERNAME': 'fixturehub'}
-                subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
-                log = log_path.read_text(encoding='utf-8')
+                log = self.image_commands('9.8.7', simple=simple, hub='fixturehub')
                 self.assertIn('--push', log)
                 self.assertEqual(log.count('buildx build'), 1 if simple else 2)
                 if simple:
@@ -626,34 +1080,23 @@ class ReleaseMatrixTest(unittest.TestCase):
                     self.assertIn('fixturehub/sub2api:9.8', log)
                     self.assertIn('ghcr.io/exampleowner/sub2api:9', log)
 
-
-
     def test_prerelease_plan_and_image_tags_are_isolated(self):
         release.VERSION_FILE.write_text('9.8.7-rc.1\n')
         with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs'}), patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
             release.plan(argparse.Namespace(ref='feature/rc', dry_run=True, simple=False))
         output = dict(line.split('=', 1) for line in Path('outputs').read_text(encoding='utf-8').splitlines())
         self.assertEqual(output['prerelease'], 'true')
-        fake_bin = Path('bin')
-        fake_bin.mkdir()
-        docker = fake_bin / 'docker'
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
-        docker.chmod(0o755)
         for simple in (False, True):
             with self.subTest(simple=simple):
-                log_path = Path(f'rc-{simple}.log').resolve()
-                env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
-                       'DOCKER_LOG': str(log_path), 'RUNNER_TEMP': self.temp.name,
-                       'RELEASE_VERSION': '9.8.7-rc.1', 'RELEASE_SHA': 'a' * 40, 'GITHUB_REPOSITORY': 'ExampleOwner/sub2api',
-                       'DRY_RUN': 'false', 'SIMPLE_RELEASE': str(simple).lower(), 'DOCKERHUB_USERNAME': 'fixturehub'}
-                subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
-                log = log_path.read_text(encoding='utf-8')
+                log = self.image_commands('9.8.7-rc.1', simple=simple, hub='fixturehub')
                 self.assertIn('--push', log)
                 self.assertIn(':9.8.7-rc.1', log)
                 self.assertNotIn(':latest', log)
                 self.assertNotRegex(log, r':9(?:\.8)?(?:\s|$)')
         workflow = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8'))
-        self.assertIn("prerelease != 'true'", workflow['jobs']['sync-version-file']['if'])
+        self.assertNotIn('sync-version-file', workflow['jobs'])
+        trigger = workflow.get('on', workflow.get(True))
+        self.assertFalse(trigger['workflow_dispatch']['inputs']['allow_version_mismatch']['default'])
         notification = next(step for step in workflow['jobs']['release']['steps'] if step.get('name') == 'Send Telegram Notification')
         self.assertIn("prerelease != 'true'", notification['if'])
 

@@ -154,14 +154,10 @@ func gatewayProtocolAccountFromSnapshotPolicy(ctx context.Context, selected, cur
 		(selected.ProxyID != nil && *selected.ProxyID != *current.ProxyID) {
 		return nil, ErrGatewayAccountIdentity
 	}
-	member := false
-	for _, id := range current.GroupIDs {
-		member = member || id == liveGroup.ID
+	if !current.matchesSchedulingGroup(&liveGroup.ID) || !accountAllowedByAPIKeyGroup(ctx, current) {
+		return nil, ErrGatewayAccountGroup
 	}
-	for _, binding := range current.AccountGroups {
-		member = member || binding.GroupID == liveGroup.ID
-	}
-	if !member {
+	if primary, restricted := primaryOnlyGroupFromContext(ctx); restricted && primary != liveGroup.ID {
 		return nil, ErrGatewayAccountGroup
 	}
 	target := liveGroup.Platform

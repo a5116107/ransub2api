@@ -2,7 +2,7 @@ import { excelBPSImageLimits } from "@/utils/excelBPSImageLimits";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h, reactive } from "vue";
-import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from "@vue/test-utils";
 
 import enCommon from "@/i18n/locales/en/common";
 import enSettings from "@/i18n/locales/en/admin/settings";
@@ -607,6 +607,7 @@ function mountView() {
   return mount(SettingsView, {
     global: {
       stubs: {
+        RouterLink: RouterLinkStub,
         AppLayout: AppLayoutStub,
         Select: SelectStub,
         Toggle: ToggleStub,
@@ -1021,7 +1022,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
     await flushPromises();
     const card = wrapper.get('[data-testid="pelican-showcase-moved"]');
-    expect(card.get("router-link").attributes("to")).toBe("/admin/pelican-tests");
+    expect(card.getComponent(RouterLinkStub).props("to")).toBe("/admin/pelican-tests");
 
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
@@ -1031,6 +1032,98 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(payload).not.toHaveProperty("pelican_showcase_enabled");
     expect(payload).not.toHaveProperty("pelican_showcase_config");
     wrapper.unmount();
+  });
+
+  describe("balance merge settlement", () => {
+    const ids = '[data-testid="balance-merge-settlement-user-ids"]';
+    const toggle = '[data-testid="balance-merge-settlement-toggle"]';
+    const initial = { balance_merge_settlement_enabled: false, balance_merge_settlement_user_ids: [41, 42] };
+
+    async function save(wrapper: ReturnType<typeof mountView>) {
+      await wrapper.get("form").trigger("submit");
+      await flushPromises();
+    }
+
+    it("only sends an edited policy, confirms the saved values and supports explicit clearing", async () => {
+      let stored = { ...baseSettingsResponse, ...initial };
+      getSettings.mockImplementation(async () => ({ ...stored }));
+      updateSettings.mockImplementation(async (payload) => (stored = { ...stored, ...payload }));
+      const wrapper = mountView();
+      await flushPromises();
+      await openGatewayTab(wrapper);
+      expect(wrapper.get<HTMLInputElement>(ids).element.value).toBe("41, 42");
+      await wrapper.get(ids).setValue("41， 042 41");
+      await save(wrapper);
+      expect(updateSettings.mock.calls[0]?.[0]).not.toHaveProperty("balance_merge_settlement_enabled");
+      expect(updateSettings.mock.calls[0]?.[0]).not.toHaveProperty("balance_merge_settlement_user_ids");
+      await wrapper.get(toggle).setValue(true);
+      await wrapper.get(ids).setValue("45，42 45");
+      await save(wrapper);
+      expect(updateSettings.mock.calls[1]?.[0]).toMatchObject({
+        balance_merge_settlement_enabled: true, balance_merge_settlement_user_ids: [45, 42],
+      });
+      expect(wrapper.get<HTMLInputElement>(ids).element.value).toBe("45, 42");
+      await save(wrapper);
+      expect(updateSettings.mock.calls[2]?.[0]).not.toHaveProperty("balance_merge_settlement_user_ids");
+      wrapper.unmount();
+      const reopened = mountView();
+      await flushPromises();
+      expect(reopened.get<HTMLInputElement>(ids).element.value).toBe("45, 42");
+      await reopened.get(ids).setValue("");
+      await save(reopened);
+      expect(updateSettings.mock.calls[3]?.[0]).toMatchObject({
+        balance_merge_settlement_enabled: true, balance_merge_settlement_user_ids: [],
+      });
+      await reopened.get(toggle).setValue(false);
+      await save(reopened);
+      expect(updateSettings.mock.calls[4]?.[0]).toMatchObject({
+        balance_merge_settlement_enabled: false, balance_merge_settlement_user_ids: [],
+      });
+      reopened.unmount();
+    });
+
+    it("rejects malformed IDs without broadening the scope or losing the draft", async () => {
+      getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ...initial });
+      const wrapper = mountView();
+      await flushPromises();
+      await wrapper.get(toggle).setValue(true);
+      for (const text of [",，", "41 -7", "0", "1.1", "2e4", "9007199254740993"]) {
+        await wrapper.get(ids).setValue(text);
+        await save(wrapper);
+        expect(updateSettings).not.toHaveBeenCalled();
+        expect(showError).toHaveBeenLastCalledWith("admin.settings.balanceMergeSettlement.invalidUserIds");
+        expect(wrapper.get<HTMLInputElement>(ids).element.value).toBe(text);
+      }
+      wrapper.unmount();
+    });
+
+    it.each([{}, { balance_merge_settlement_enabled: true }, { ...initial, balance_merge_settlement_user_ids: [0] }])(
+      "omits both fields on nodes without a complete editable policy %o", async policy => {
+        getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ...policy });
+        const wrapper = mountView();
+        await flushPromises();
+        expect(wrapper.find(toggle).exists()).toBe(false);
+        expect(wrapper.find(ids).exists()).toBe(false);
+        expect(wrapper.text()).toContain("admin.settings.balanceMergeSettlement.unavailable");
+        await save(wrapper);
+        expect(updateSettings).toHaveBeenCalledTimes(1);
+        expect(updateSettings.mock.calls[0]?.[0]).not.toHaveProperty("balance_merge_settlement_enabled");
+        expect(updateSettings.mock.calls[0]?.[0]).not.toHaveProperty("balance_merge_settlement_user_ids");
+        wrapper.unmount();
+      },
+    );
+
+    it.each([{}, initial])("does not claim success when the server fails to confirm an edit %o", async reply => {
+      getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ...initial });
+      updateSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ...reply });
+      const wrapper = mountView();
+      await flushPromises();
+      await wrapper.get(toggle).setValue(true);
+      await save(wrapper);
+      expect(showError).toHaveBeenCalledWith("admin.settings.balanceMergeSettlement.unconfirmed");
+      expect(showSuccess).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
   });
 
   it("leaves the monitor mode alone unless it was changed here", async () => {
@@ -1443,6 +1536,22 @@ describe("admin SettingsView payment visible method controls", () => {
         { ...menuItems[1], hide_open_button: false },
       ],
     }));
+    wrapper.unmount();
+  });
+
+  it("saves an application client ID without converting it to an external URL", async () => {
+    getSettings.mockResolvedValue({ ...baseSettingsResponse, custom_menu_items: [] });
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get('[data-testid="custom-menu-add"]').trigger("click");
+    await wrapper.get('[data-testid="custom-menu-label-en"]').setValue("Editor");
+    await wrapper.get('select:has(option[value="oauth"])').setValue('oauth');
+    await wrapper.get('input[placeholder="Client ID"]').setValue(' editor ');
+    await wrapper.find('form').trigger('submit.prevent');
+    await flushPromises();
+    expect(updateSettings.mock.calls[0]?.[0].custom_menu_items).toEqual([
+      expect.objectContaining({ url: 'oauth:editor', label: 'Editor' }),
+    ]);
     wrapper.unmount();
   });
 
@@ -2112,6 +2221,54 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(payload).not.toHaveProperty("payment_visible_method_wxpay_enabled");
   });
 
+  describe("agent sales", () => {
+    const toggle = "#agent-reseller-enabled";
+    const open = async (enabled: unknown) => {
+      getSettings.mockResolvedValueOnce({
+        ...baseSettingsResponse,
+        affiliate_enabled: false,
+        agent_reseller_enabled: enabled,
+      });
+      const wrapper = mountView();
+      await flushPromises();
+      await wrapper.get("#settings-tab-features").trigger("click");
+      return wrapper;
+    };
+    const submit = async (wrapper: ReturnType<typeof mountView>) => {
+      await wrapper.get("form").trigger("submit.prevent");
+      await flushPromises();
+    };
+
+    it.each([true, false])("only submits a changed sales flag, initially %s", async enabled => {
+      const wrapper = await open(enabled);
+      expect(wrapper.get<HTMLInputElement>(toggle).element.checked).toBe(enabled);
+      await wrapper.get(toggle).setValue(!enabled);
+      await submit(wrapper);
+      expect(updateSettings.mock.calls[0][0]).toMatchObject({ agent_reseller_enabled: !enabled, affiliate_enabled: false });
+      await submit(wrapper);
+      expect(updateSettings.mock.calls[1][0]).not.toHaveProperty("agent_reseller_enabled");
+      wrapper.unmount();
+    });
+
+    it.each([undefined, null, "true"])("omits unsupported settings %s", async enabled => {
+      const wrapper = await open(enabled);
+      expect(wrapper.find(toggle).exists()).toBe(false);
+      await submit(wrapper);
+      expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("agent_reseller_enabled");
+      wrapper.unmount();
+    });
+
+    it.each([undefined, false])("requires confirmation from the server, got %s", async reply => {
+      const wrapper = await open(false);
+      updateSettings.mockResolvedValueOnce({ ...baseSettingsResponse, agent_reseller_enabled: reply });
+      await wrapper.get(toggle).setValue(true);
+      await submit(wrapper);
+      expect(showError).toHaveBeenCalledWith("admin.settings.features.affiliate.salesUnconfirmed");
+      expect(showSuccess).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
+  });
+
   it("submits the admin recharge affiliate rebate setting", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,
@@ -2267,6 +2424,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mount(SettingsView, {
       global: {
         stubs: {
+          RouterLink: RouterLinkStub,
           AppLayout: AppLayoutStub,
           Select: SelectStub,
           Toggle: ToggleStub,
@@ -2728,6 +2886,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mount(SettingsView, {
       global: {
         stubs: {
+          RouterLink: RouterLinkStub,
           AppLayout: AppLayoutStub,
           Select: SelectStub,
           Toggle: ToggleStub,

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { completeAffiliateWithdrawOperation, prepareAffiliateWithdrawOperation } from '../affiliateWithdrawOperation'
+import { completeAffiliateOperation, prepareAffiliateOperation, prepareAffiliateWithdrawOperation } from '../affiliateWithdrawOperation'
 
 let adminId = 2000
 
@@ -19,7 +19,7 @@ describe('affiliate offline withdrawal operation identity', () => {
     expect(retry.amount).toBe(10)
     expect(retry.outcomeUncertain).toBe(true)
 
-    completeAffiliateWithdrawOperation(retry)
+    completeAffiliateOperation(retry)
     const next = prepareAffiliateWithdrawOperation(42, 10)
     expect(next.key).not.toBe(first.key)
     expect(next.outcomeUncertain).toBe(false)
@@ -43,8 +43,26 @@ describe('affiliate offline withdrawal operation identity', () => {
     expect(resumed.key).toBe('saved-withdraw-key')
     expect(resumed.outcomeUncertain).toBe(true)
 
-    completeAffiliateWithdrawOperation(resumed)
+    completeAffiliateOperation(resumed)
     expect(sessionStorage.getItem(scope)).toBeNull()
     expect(prepareAffiliateWithdrawOperation(42, 12.5).key).not.toBe('saved-withdraw-key')
+  })
+})
+
+describe('agent ledger operation identity', () => {
+  it('recovers a pending operation after refresh and isolates admin, agent, range and action', () => {
+    const scope = '42:2026-09-30T00:00:00.000Z:2026-10-01T00:00:00.000Z'
+    const stored = `sub2api:admin:agent-settle:${adminId}:${scope}`
+    sessionStorage.setItem(stored, 'pending-batch')
+    const resumed = prepareAffiliateOperation('agent-settle', scope)
+    expect(resumed.key).toBe('pending-batch')
+    const keys = [resumed.key, prepareAffiliateOperation('agent-settle', scope.replace('42:', '43:')).key,
+      prepareAffiliateOperation('agent-settle', scope.replace('10-01', '10-02')).key,
+      prepareAffiliateOperation('agent-reverse', scope).key]
+    localStorage.setItem('auth_user', JSON.stringify({ id: ++adminId }))
+    keys.push(prepareAffiliateOperation('agent-settle', scope).key)
+    expect(new Set(keys).size).toBe(5)
+    completeAffiliateOperation(resumed)
+    expect(sessionStorage.getItem(stored)).toBeNull()
   })
 })

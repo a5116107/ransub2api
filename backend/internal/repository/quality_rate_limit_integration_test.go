@@ -21,18 +21,10 @@ func TestQuality429RoundAccountingAndActions(t *testing.T) {
 				PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", Prompt: service.CandyPrompt, Quality: &service.QualityPolicy{Action: action}, ParallelCount: 1}})
 			require.NoError(t, err)
 			for i := 1; i <= 5; i++ {
-				now := time.Now().UTC().Truncate(time.Microsecond)
-				until := now.Add(15 * time.Minute)
-				_, err = integrationDB.ExecContext(ctx, "UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1", plan.ID, now)
-				require.NoError(t, err)
-				plan, err = plans.GetByID(ctx, plan.ID)
-				require.NoError(t, err)
-				claimed, err := plans.ClaimPelican(ctx, plan, now, until, now.Add(time.Hour))
-				require.NoError(t, err)
-				require.True(t, claimed)
+				plan, until := claimQuality429Plan(t, plan.ID)
 				cfg := *plan.PelicanConfig
 				cfg.ModelID, cfg.QualityHTTPStatus = plan.ModelID, 429
-				samples := []*service.ScheduledTestResult{{Status: "failed", ErrorMessage: "API returned 429: route_rate_limit_exceeded", StartedAt: time.Now(), FinishedAt: time.Now(), PelicanConfig: &cfg}}
+				samples := []*service.ScheduledTestResult{{Status: "failed", ErrorMessage: "API returned 429: route_rate_limit_exceeded", StartedAt: testDatabaseNow(t), FinishedAt: testDatabaseNow(t), PelicanConfig: &cfg}}
 				got, err := plans.SaveQuality429Round(ctx, plan, until, samples, "inconclusive")
 				require.NoError(t, err)
 				if action == "disable_scheduling" && i == 3 {
@@ -57,7 +49,7 @@ func TestQuality429RoundAccountingAndActions(t *testing.T) {
 					want = i
 				}
 				require.Equal(t, want, scored)
-				metrics, err := readAccountPerformance(ctx, integrationDB, []int64{account.ID}, time.Now(), nil)
+				metrics, err := readAccountPerformance(ctx, integrationDB, []int64{account.ID}, testDatabaseNow(t), nil)
 				require.NoError(t, err)
 				require.EqualValues(t, want, metrics[account.ID].QualitySamples)
 				if i >= 3 {
@@ -88,26 +80,70 @@ func TestQuality429RoundAccountingAndActions(t *testing.T) {
 						require.Equal(t, 1, events, "authorized action after two independent wrong answers")
 					}
 				}
-				require.NoError(t, plans.FinishPelican(ctx, plan.ID, until, time.Now()))
+				require.NoError(t, plans.FinishPelican(ctx, plan.ID, until, testDatabaseNow(t)))
 			}
 		})
 	}
 }
 
-func TestQuality429RoundConcurrentDelivery(t *testing.T) {
+func newQuality429Plan(t *testing.T) *service.ScheduledTestPlan {
+	t.Helper()
 	f := newChannelOperationsFixture(t)
 	plans := &scheduledTestPlanRepository{db: integrationDB}
 	plan, err := plans.Create(t.Context(), &service.ScheduledTestPlan{AccountID: f.account, ModelID: "fixture-rate-model", CronExpression: "*/5 * * * *", Enabled: true, MaxResults: 20, PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", Prompt: service.CandyPrompt, ParallelCount: 1, Quality: &service.QualityPolicy{Action: service.QualityActionObserveOnly}}})
 	require.NoError(t, err)
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	return plan
+}
+
+func claimQuality429Plan(t *testing.T, planID int64) (*service.ScheduledTestPlan, time.Time) {
+	t.Helper()
+	plans := &scheduledTestPlanRepository{db: integrationDB}
+	now := testDatabaseNow(t)
 	until := now.Add(15 * time.Minute)
-	_, err = integrationDB.Exec(`UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, plan.ID, now)
+	_, err := integrationDB.ExecContext(t.Context(), `UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, planID, now)
 	require.NoError(t, err)
-	plan, err = plans.GetByID(t.Context(), plan.ID)
+	plan, err := plans.GetByID(t.Context(), planID)
 	require.NoError(t, err)
 	claimed, err := plans.ClaimPelican(t.Context(), plan, now, until, now.Add(time.Hour))
 	require.NoError(t, err)
 	require.True(t, claimed)
+	return plan, until
+}
+
+func TestQuality429RoundResetsOnRuleChangeAndMissedRound(t *testing.T) {
+	ctx := t.Context()
+	plans := &scheduledTestPlanRepository{db: integrationDB}
+	id := newQuality429Plan(t).ID
+	run := func(want int) {
+		t.Helper()
+		plan, until := claimQuality429Plan(t, id)
+		if want > 0 {
+			cfg := *plan.PelicanConfig
+			cfg.ModelID, cfg.QualityHTTPStatus = plan.ModelID, 429
+			sample := &service.ScheduledTestResult{Status: "failed", StartedAt: testDatabaseNow(t), FinishedAt: testDatabaseNow(t), PelicanConfig: &cfg}
+			_, err := plans.SaveQuality429Round(ctx, plan, until, []*service.ScheduledTestResult{sample}, "inconclusive")
+			require.NoError(t, err)
+			require.Equal(t, want, cfg.Quality429Streak)
+		}
+		require.NoError(t, plans.FinishPelican(ctx, id, until, testDatabaseNow(t)))
+	}
+	run(1)
+	run(2)
+	// Keep the state to exercise the revision check independently of Update.
+	_, err := integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET pelican_config=jsonb_set(pelican_config,'{quality,trigger_on_upstream_5xx}','true') WHERE id=$1`, id)
+	require.NoError(t, err)
+	run(1)
+	run(2)
+	run(0) // A claim without 429 evidence breaks the sequence.
+	run(1)
+	var backfilled int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM scheduled_test_results WHERE plan_id=$1 AND pelican_config->>'quality_429_streak'='3'`, id).Scan(&backfilled))
+	require.Zero(t, backfilled)
+}
+
+func TestQuality429RoundConcurrentDelivery(t *testing.T) {
+	plan, until := claimQuality429Plan(t, newQuality429Plan(t).ID)
+	now := testDatabaseNow(t)
 	type answer struct {
 		action string
 		err    error

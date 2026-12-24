@@ -200,6 +200,12 @@ func TestUpstreamRawCacheUnknownAndRetentionRecovery(t *testing.T) {
 		{"{raw_cache,input_tokens}", `1e100`}, {"{raw_cache,read_tokens}", `101`},
 		{"{raw_cache,read_tokens}", `null`}, {"{raw_upstream,status}", `"changed_credentials"`},
 		{"{raw_upstream,account_id}", `0`}, {"{raw_upstream,credential_fingerprint}", `"secret"`},
+		{"{raw_upstream,credential_fingerprint}", `"` + strings.Repeat("0", 64) + `"`},
+		{"{raw_upstream,credential_fingerprint}", `"` + strings.Repeat("a", 63) + `"`},
+		{"{raw_upstream,credential_fingerprint}", `"` + strings.Repeat("a", 65) + `"`},
+		{"{raw_upstream,route_fingerprint}", `"` + strings.Repeat("a", 63) + `F"`},
+		{"{raw_upstream,route_fingerprint}", `"` + strings.Repeat("a", 63) + `g"`},
+		{"{raw_upstream,route_fingerprint}", `"` + strings.Repeat("a", 62) + `é"`},
 		{"{raw_upstream,route_fingerprint}", `null`}, {"{raw_upstream,credential_source}", `"current_config"`},
 		{"{raw_upstream}", `null`}, {"{version}", `2`},
 	} {

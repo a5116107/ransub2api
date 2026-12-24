@@ -1752,6 +1752,128 @@ func TestOpenAIResponsesWebSocket_CtxPoolAppliesPerTurnMappingAndPreservesReques
 		"BillingModelSourceRequested must use the client model before channel mapping")
 }
 
+func TestOpenAIResponsesWebSocket_CtxPoolAccountMappingBillsPhysicalModel(t *testing.T) {
+	for _, source := range []string{"", service.BillingModelSourceUpstream} {
+		for _, change := range []bool{false, true} {
+			t.Run(fmt.Sprintf("source=%s/switch=%t", source, change), func(t *testing.T) {
+				const sol, terra = "gpt-5.6-sol", "gpt-5.6-terra"
+				second := `{"type":"response.create","stream":false}`
+				if change {
+					second = `{"type":"response.create","model":"gpt-5.6-sol","stream":false}`
+				}
+				tc := openAIResponsesWSUsageLogCase{
+					firstPayload:  `{"type":"response.create","model":"gpt-5.6-terra","stream":false}`,
+					secondPayload: second, ingressMode: service.OpenAIWSIngressModeCtxPool,
+					billingModelSource: source, accountModelMapping: map[string]any{terra: sol, sol: terra},
+				}
+				if source != "" {
+					tc.channelMapping = map[string]string{terra: "terra-channel", sol: "sol-channel"}
+					tc.accountModelMapping = map[string]any{"terra-channel": sol, "sol-channel": terra}
+				}
+				got := runOpenAIResponsesWebSocketUsageLogCase(t, tc)
+				require.Len(t, got.upstreamPayloads, 2)
+				require.Len(t, got.logs, 2)
+				for i, log := range got.logs {
+					requested, wire, amount := terra, sol, 28e-6
+					if change && i == 1 {
+						requested, wire, amount = sol, terra, 16e-6
+					}
+					require.Equal(t, wire, gjson.GetBytes(got.upstreamPayloads[i], "model").String())
+					require.Equal(t, requested, log.RequestedModel)
+					require.NotNil(t, log.UpstreamModel)
+					require.Equal(t, wire, *log.UpstreamModel)
+					require.InDelta(t, amount, log.TotalCost, 1e-12)
+					require.InDelta(t, amount, log.ActualCost, 1e-12)
+				}
+			})
+		}
+	}
+}
+
+func TestOpenAIResponsesWebSocket_AccountSale(t *testing.T) {
+	const sol, terra = "gpt-5.6-sol", "gpt-5.6-terra"
+	const requested, channel = service.BillingModelSourceRequested, service.BillingModelSourceChannelMapped
+	for _, mode := range []string{service.OpenAIWSIngressModeCtxPool, service.OpenAIWSIngressModeHTTPBridge} {
+		for _, tc := range []struct {
+			name, source, public, key, target, wire string
+			amount                                  float64
+		}{
+			{"upstream-account", service.BillingModelSourceUpstream, terra, "", "", sol, 28e-6},
+			{"upstream-key", service.BillingModelSourceUpstream, terra, sol, "", sol, 28e-6},
+			{"upstream-channel", service.BillingModelSourceUpstream, terra, "", sol, sol, 28e-6},
+			{"requested", requested, terra, "", "", sol, 16e-6},
+			{"requested-key", requested, "public", terra, "intermediate", sol, 16e-6},
+			{"unmatched", channel, terra, "", "", sol, 28e-6},
+			{"identity", channel, terra, "", terra, sol, 28e-6},
+			{"key-same", channel, terra, terra, terra, sol, 28e-6},
+			{"channel", channel, "public", "", terra, sol, 16e-6},
+			{"key", channel, "public", terra, "", sol, 28e-6},
+			{"key-identity", channel, "public", terra, terra, sol, 16e-6},
+			{"key-return", channel, terra, "key", terra, sol, 16e-6},
+			{"key-channel", channel, "public", "key", terra, sol, 16e-6},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				c := openAIResponsesWSUsageLogCase{
+					firstPayload:  fmt.Sprintf(`{"type":"response.create","model":%q,"stream":false}`, tc.public),
+					secondPayload: `{"type":"response.create","stream":false}`,
+					ingressMode:   mode, billingModelSource: tc.source,
+				}
+				forward := tc.public
+				if tc.key != "" {
+					c.keyMapping = map[string]string{tc.public: tc.key}
+					forward = tc.key
+				}
+				if tc.target != "" {
+					c.channelMapping = map[string]string{forward: tc.target}
+					forward = tc.target
+				}
+				if forward != tc.wire {
+					c.accountModelMapping = map[string]any{forward: tc.wire}
+				}
+				got := runOpenAIResponsesWebSocketUsageLogCase(t, c)
+				require.Len(t, got.logs, 2)
+				require.Len(t, got.upstreamPayloads, 2)
+				for i, log := range got.logs {
+					require.Equal(t, tc.wire, gjson.GetBytes(got.upstreamPayloads[i], "model").String())
+					require.Equal(t, tc.public, log.RequestedModel)
+					require.NotNil(t, log.UpstreamModel)
+					require.Equal(t, tc.wire, *log.UpstreamModel)
+					require.InDelta(t, tc.amount, log.TotalCost, 1e-12)
+					require.InDelta(t, tc.amount, log.ActualCost, 1e-12)
+				}
+			})
+		}
+	}
+}
+
+func TestOpenAIResponsesWebSocket_AccountSaleSwitch(t *testing.T) {
+	const sol, terra = "gpt-5.6-sol", "gpt-5.6-terra"
+	for _, mode := range []string{service.OpenAIWSIngressModeCtxPool, service.OpenAIWSIngressModeHTTPBridge, service.OpenAIWSIngressModePassthrough} {
+		t.Run(mode, func(t *testing.T) {
+			got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				firstPayload:  `{"type":"response.create","model":"gpt-5.6-terra","stream":false}`,
+				secondPayload: `{"type":"response.create","model":"next","stream":false}`,
+				ingressMode:   mode, billingModelSource: service.BillingModelSourceChannelMapped,
+				keyMapping:          map[string]string{terra: "key", "next": sol},
+				channelMapping:      map[string]string{"key": terra, sol: sol},
+				accountModelMapping: map[string]any{terra: sol, sol: terra},
+			})
+			require.Len(t, got.logs, 2)
+			require.Len(t, got.upstreamPayloads, 2)
+			wire := []string{sol, terra}
+			if mode == service.OpenAIWSIngressModePassthrough {
+				wire = []string{terra, sol}
+			}
+			for i, log := range got.logs {
+				require.Equal(t, wire[i], gjson.GetBytes(got.upstreamPayloads[i], "model").String())
+				require.Equal(t, []string{terra, "next"}[i], log.RequestedModel)
+				require.InDelta(t, []float64{16e-6, 28e-6}[i], log.TotalCost, 1e-12)
+				require.InDelta(t, log.TotalCost, log.ActualCost, 1e-12)
+			}
+		})
+	}
+}
+
 func TestOpenAIWSTurnBillingModelPreservesImagePricingModel(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -1805,7 +1927,8 @@ func TestOpenAIWSTurnBillingModelPreservesImagePricingModel(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result := &service.OpenAIForwardResult{BillingModel: tt.resultModel}
-			require.Equal(t, tt.wantBillingModel, openAIWSTurnBillingModel(result, tt.mapping, tt.requestedModel, tt.upstreamModel))
+			_, billed := tt.mapping.OpenAIWSTurnBilling(result, tt.requestedModel, tt.requestedModel, tt.upstreamModel)
+			require.Equal(t, tt.wantBillingModel, billed)
 		})
 	}
 }
@@ -2070,6 +2193,7 @@ type openAIResponsesWSUsageLogCase struct {
 	secondPayload             string
 	userAgent                 *string
 	ingressMode               string
+	keyMapping                map[string]string
 	channelMapping            map[string]string
 	billingModelSource        string
 	accountModelMapping       map[string]any
@@ -2174,10 +2298,14 @@ func (u *openAIHTTPPassthroughAuthFailoverUpstream) Do(_ *http.Request, _ string
 			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_healthy","object":"response","model":"gpt-5.2","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)),
 		}, nil
 	}
+	body := `{"error":{"message":"upstream credential rejected"}}`
+	if u.statusCode == http.StatusBadRequest {
+		body = `{"error":{"message":"No available accounts"}}`
+	}
 	return &http.Response{
 		StatusCode: u.statusCode,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"upstream credential rejected"}}`)),
+		Body:       io.NopCloser(strings.NewReader(body)),
 	}, nil
 }
 
@@ -2432,13 +2560,15 @@ func TestOpenAIResponses_APIKeyPassthroughPool5xxRetriesThenExhaustsMaxSwitches(
 	require.Equal(t, "Upstream service temporarily unavailable", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
 }
 
-func TestOpenAIResponses_APIKeyPassthroughPoolAuthFailureRetriesThenSwitchesToHealthyAccount(t *testing.T) {
+func TestOpenAIResponses_APIKeyPassthroughPoolSwitchesToHealthyAccount(t *testing.T) {
 	tests := []struct {
 		name       string
 		statusCode int
+		calls      []int64
 	}{
-		{name: "401", statusCode: http.StatusUnauthorized},
-		{name: "403", statusCode: http.StatusForbidden},
+		{name: "401", statusCode: http.StatusUnauthorized, calls: []int64{9910, 9910, 9911}},
+		{name: "403", statusCode: http.StatusForbidden, calls: []int64{9910, 9910, 9911}},
+		{name: "NoAvailableAccounts", statusCode: http.StatusBadRequest, calls: []int64{9910, 9911}},
 	}
 
 	for _, tt := range tests {
@@ -2533,7 +2663,7 @@ func TestOpenAIResponses_APIKeyPassthroughPoolAuthFailureRetriesThenSwitchesToHe
 
 			h.Responses(c)
 
-			require.Equal(t, []int64{9910, 9910, 9911}, upstream.calls())
+			require.Equal(t, tt.calls, upstream.calls())
 			require.Equal(t, http.StatusOK, rec.Code)
 			require.Equal(t, "resp_healthy", gjson.GetBytes(rec.Body.Bytes(), "id").String())
 		})
@@ -3290,7 +3420,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, turnCount+1)}
 
-	if len(tc.channelMapping) > 0 {
+	if len(tc.channelMapping) > 0 || tc.billingModelSource != "" {
 		channelSvc = service.NewChannelService(&openAIWSUsageHandlerChannelRepoStub{
 			channels: []service.Channel{{
 				ID:                 7701,
@@ -3385,6 +3515,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	apiKey := &service.APIKey{
 		AllowLongContext: true,
 		ID:               1801,
+		ModelMapping:     tc.keyMapping,
 		UserID:           1701,
 		Key:              "synthetic-ws-auth-key",
 		Status:           service.StatusActive,

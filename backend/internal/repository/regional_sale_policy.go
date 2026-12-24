@@ -31,6 +31,7 @@ func readRegionalSalePolicy(ctx context.Context, tx *sql.Tx, user, key, account 
 	 JOIN accounts a ON a.id=$3 AND a.platform=g.platform
 	 JOIN account_groups ag ON ag.account_id=a.id AND ag.group_id=g.id
 	 WHERE k.id=$1 AND k.user_id=$2 AND k.status='active' AND k.deleted_at IS NULL
+	 AND k.team_id IS NULL AND k.key NOT LIKE 'app:%' AND NOT `+regionalPrimaryOnlyUser+`
 	 AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND u.status='active' AND u.deleted_at IS NULL
 	 AND g.status='active' AND g.deleted_at IS NULL AND a.status='active' AND a.schedulable AND a.deleted_at IS NULL
 	 FOR SHARE OF k,u,g,a,ag`, key, user, account).Scan(&p.group.ID, &p.group.Platform, &p.group.SubscriptionType, &p.base,

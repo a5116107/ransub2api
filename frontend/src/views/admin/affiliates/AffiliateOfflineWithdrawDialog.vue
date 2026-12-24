@@ -141,7 +141,7 @@ import { useAppStore } from '@/stores/app'
 import { affiliatesAPI, type AffiliateWithdrawResult, type SimpleUser } from '@/api/admin/affiliates'
 import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
 import {
-  completeAffiliateWithdrawOperation,
+  completeAffiliateOperation,
   prepareAffiliateWithdrawOperation,
   type AffiliateWithdrawOperation,
 } from './affiliateWithdrawOperation'
@@ -319,7 +319,7 @@ async function submit() {
       { amount: operation.amount },
       operation.key,
     )
-    completeAffiliateWithdrawOperation(operation)
+    completeAffiliateOperation(operation)
     pendingOperation.value = null
     appStore.showSuccess(
       t(replayed ? 'admin.affiliates.withdraw.replayed' : 'admin.affiliates.withdraw.success', {
@@ -334,7 +334,7 @@ async function submit() {
     // 重试沿用同一请求与幂等键，直到拿到确定结果。
     const status = (error as { status?: number } | null)?.status
     if (!operation.outcomeUncertain && status && status >= 400 && status < 500 && status !== 408 && status !== 409) {
-      completeAffiliateWithdrawOperation(operation)
+      completeAffiliateOperation(operation)
       pendingOperation.value = null
     } else {
       operation.outcomeUncertain = true

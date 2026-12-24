@@ -35,7 +35,7 @@ const admin = { id: 41, role: 'admin', email: 'admin@example.test' } as User
 const customer = { id: 99, email: 'customer@example.test', username: 'customer' } as AdminUser
 const key = {
   id: 17, user_id: 41, name: 'Fixture key', key: 'sk-notice-fixture-only', status: 'active',
-  group_id: null, group_ids: [], created_at: '2026-11-04', quota: 0, quota_used: 0,
+  group_id: null, group_ids: [], allowed_account_ids: [], created_at: '2026-11-04', quota: 0, quota_used: 0,
   rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0,
 } as ApiKey
 const storageKey = 'sub2api:new-feature-notices:v1:41'
@@ -231,11 +231,13 @@ describe('API key long-context announcement', () => {
   })
 })
 
-describe('API key context token ceiling announcement', () => {
-  const longContextNotice = NEW_FEATURE_NOTICES.apiKeyContextTokenLimit
+describe.each([
+  ['context token ceiling', NEW_FEATURE_NOTICES.apiKeyContextTokenLimit, 'api-key-context-token-limit-initial-announcement'],
+  ['account allowlist', NEW_FEATURE_NOTICES.apiKeyAccountAllowlist, 'api-key-account-allowlist-v1'],
+] as const)('API key %s announcement', (_, longContextNotice, expectedID) => {
 
   it('registers a stable unique ID independent of the model-policy announcement', () => {
-    expect(longContextNotice).toBe('api-key-context-token-limit-initial-announcement')
+    expect(longContextNotice).toBe(expectedID)
     expect(longContextNotice).not.toBe(NEW_FEATURE_NOTICES.apiKeyModelPolicy)
     expect(new Set(Object.values(NEW_FEATURE_NOTICES)).size).toBe(Object.values(NEW_FEATURE_NOTICES).length)
   })

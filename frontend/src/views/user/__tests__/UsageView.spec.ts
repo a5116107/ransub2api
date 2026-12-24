@@ -282,6 +282,53 @@ describe('user UsageView', () => {
     getAvailable.mockResolvedValue([{ id: 1, name: 'default' }])
   })
 
+  it('keeps one rolling window across pages, errors, products and the guide until explicit refresh', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-08T16:30:12.345Z'))
+    const wrapper = mountUsageView()
+    try {
+      await flushPromises()
+      const range = { start_date: '2026-03-07T16:30:12.345Z', end_date: '2026-03-08T16:30:12.345Z' }
+      for (const read of [query, getStats, getDashboardModels, getDashboardSnapshotV2]) {
+        expect(read.mock.lastCall?.[0]).toMatchObject(range)
+      }
+      expect(wrapper.getComponent(DateRangePicker).props('rolling24Hours')).toBe(true)
+      expect(getDashboardSnapshotV2.mock.lastCall?.[0].granularity).toBe('hour')
+      vi.setSystemTime(new Date('2026-03-08T17:30:12.345Z'))
+      wrapper.getComponent(Pagination).vm.$emit('update:page', 2)
+      await flushPromises()
+      expect(query.mock.lastCall?.[0]).toMatchObject({ ...range, page: 2 })
+      await usageTabs(wrapper).errors.trigger('click')
+      await flushPromises()
+      expect(listMyErrorRequests.mock.lastCall?.[0]).toMatchObject(range)
+      await wrapper.get('[data-testid="product-model-usage-tab"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.getComponent(DateRangePicker).props('rolling24Hours')).toBe(true)
+      expect(getDashboardProductModelUsage.mock.lastCall?.[0]).toMatchObject(range)
+      await wrapper.get('[data-testid="product-model-usage"]').findAll('button')[0].trigger('click')
+      await flushPromises()
+      const refreshed = { start_date: '2026-03-07T17:30:12.345Z', end_date: '2026-03-08T17:30:12.345Z' }
+      expect(getDashboardProductModelUsage.mock.lastCall?.[0]).toMatchObject(refreshed)
+      vi.setSystemTime(new Date('2026-03-08T18:30:12.345Z'))
+      await usageTabs(wrapper).guide.trigger('click')
+      await usageTabs(wrapper).errors.trigger('click')
+      await flushPromises()
+      for (const read of [query, getStats, listMyErrorRequests]) expect(read.mock.lastCall?.[0]).toMatchObject(refreshed)
+      const vm = wrapper.vm as any
+      vm.refreshData()
+      expect(listMyErrorRequests.mock.lastCall?.[0].end_date).toBe('2026-03-08T18:30:12.345Z')
+      wrapper.getComponent(DateRangePicker).vm.$emit('change', { startDate: '2026-03-01', endDate: '2026-03-08', preset: null })
+      vm.refreshData()
+      expect(query.mock.lastCall?.[0]).toMatchObject({ start_date: '2026-03-01', end_date: '2026-03-08' })
+      listMyErrorRequests.mockClear()
+      vm.resetFilters()
+      expect(listMyErrorRequests).toHaveBeenCalledTimes(1)
+      expect(query.mock.lastCall?.[0].start_date).toBe('2026-03-07T18:30:12.345Z')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('selects HTTP200 transport errors through the actual error-tab controls and submits both API filters', async () => {
     const wrapper = mountUsageView(true)
     try {
@@ -1017,6 +1064,10 @@ describe('user UsageView', () => {
     await (wrapper.vm as any).exportToCSV()
 
     expect(exportedBlob).not.toBeNull()
+    const { start_date, end_date } = query.mock.calls[0][0]
+    expect(query.mock.lastCall?.[0]).toMatchObject({ start_date, end_date })
+    expect(Date.parse(end_date) - Date.parse(start_date)).toBe(86_400_000)
+    expect(clickSpy.mock.contexts[0]).toMatchObject({ download: `usage_${start_date}_to_${end_date}.csv`.replace(/:/g, '-') })
     expect(query).toHaveBeenCalledWith(expect.objectContaining({
       page_size: EXPORT_PAGE_SIZE,
       sort_by: 'created_at',

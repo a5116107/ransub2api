@@ -81,6 +81,30 @@ func TestGetNonceFromContext(t *testing.T) {
 	})
 }
 
+func TestSecurityHeadersFrameOriginsPerRequest(t *testing.T) {
+	var hosts []string
+	origins := func(c *gin.Context) []string {
+		hosts = append(hosts, c.Request.Host)
+		return []string{"https://frame." + c.Request.Host}
+	}
+	enabled := SecurityHeaders(config.CSPConfig{Enabled: true}, origins)
+	request := func(handler gin.HandlerFunc, target string) string {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+		handler(c)
+		return w.Header().Get("Content-Security-Policy")
+	}
+	require.Empty(t, request(SecurityHeaders(config.CSPConfig{}, origins), "https://off.example/"))
+	require.Empty(t, request(enabled, "https://api.example/v1/models"))
+	first := request(enabled, "https://one.example/")
+	second := request(enabled, "https://two.example/")
+	require.Equal(t, []string{"one.example", "two.example"}, hosts)
+	require.True(t, directiveHasValue(first, "frame-src", "https://frame.one.example"))
+	require.True(t, directiveHasValue(second, "frame-src", "https://frame.two.example"))
+	require.NotContains(t, second, "one.example")
+}
+
 func TestSecurityHeaders(t *testing.T) {
 	t.Run("sets_basic_security_headers", func(t *testing.T) {
 		cfg := config.CSPConfig{Enabled: false}

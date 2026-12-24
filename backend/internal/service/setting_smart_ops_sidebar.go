@@ -16,6 +16,7 @@ func defaultSmartOpsHiddenMenuItems() []string {
 		"/admin/harvest-flow",
 		"/admin/group-cache-tests",
 		"/admin/request-captures",
+		"/admin/oauth-apps",
 	}
 }
 

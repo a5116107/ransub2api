@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,10 +51,12 @@ func TestPoolCapacityExhaustionPreservesClassificationOnWire(t *testing.T) {
 // transport calls the first router in memory; no sockets or paid requests exist.
 type poolCapacityRepo struct {
 	openAIWSFailoverHandlerAccountRepoStub
-	modelWrites int
+	modelWrites    int
+	diagnosisReads atomic.Int64
 }
 
 func (r *poolCapacityRepo) ListModelAvailabilityCandidates(context.Context, *int64, []string, bool) ([]service.Account, error) {
+	r.diagnosisReads.Add(1)
 	return r.accounts, nil
 }
 
@@ -152,6 +155,54 @@ func servePoolCapacity(router *gin.Engine, stream bool) *httptest.ResponseRecord
 }
 
 const poolCapacityCompleted = `{"id":"resp_mock","object":"response","status":"completed","model":"gpt-6.1-sol","output":[],"usage":{"input_tokens":0,"output_tokens":0}}`
+
+func TestPoolCapacityDiagnosisCacheHTTP(t *testing.T) {
+	for _, limited := range []bool{false, true} {
+		t.Run(fmt.Sprintf("limited=%t", limited), func(t *testing.T) {
+			account := poolCapacityAccount(11, 1, true)
+			if limited {
+				until := time.Now().Add(time.Hour)
+				account.RateLimitResetAt = &until
+			} else {
+				account.Extra["openai_passthrough_model_filter"] = true
+				account.Credentials["model_mapping"] = map[string]any{"other": "other"}
+				require.False(t, account.IsModelSupported("gpt-6.1-sol"))
+			}
+			repo := &poolCapacityRepo{openAIWSFailoverHandlerAccountRepoStub: openAIWSFailoverHandlerAccountRepoStub{
+				accounts: []service.Account{account},
+			}}
+			upstream := &poolCapacityTransport{reply: func(*http.Request, int64) *http.Response {
+				return poolCapacityResponse(200, "application/json", poolCapacityCompleted, "")
+			}}
+			server := httptest.NewServer(newPoolCapacityRouter(t, repo, upstream))
+			defer server.Close()
+			client := server.Client()
+			client.Timeout = 5 * time.Second
+			for range 3 {
+				response, err := client.Post(server.URL+"/v1/responses", "application/json", strings.NewReader(`{"model":"gpt-6.1-sol","input":"hello","stream":false}`))
+				require.NoError(t, err)
+				body, err := io.ReadAll(response.Body)
+				require.NoError(t, response.Body.Close())
+				require.NoError(t, err)
+				if limited {
+					require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, string(body))
+					require.Equal(t, "model_capacity_exhausted", gjson.GetBytes(body, "error.code").String())
+					require.NotEmpty(t, response.Header.Get("Retry-After"))
+				} else {
+					require.Equal(t, http.StatusNotFound, response.StatusCode, string(body))
+					require.Equal(t, "model_not_found", gjson.GetBytes(body, "error.type").String())
+					require.Empty(t, response.Header.Get("Retry-After"))
+				}
+			}
+			require.Empty(t, upstream.hits)
+			if limited {
+				require.Equal(t, int64(3), repo.diagnosisReads.Load())
+			} else {
+				require.Equal(t, int64(1), repo.diagnosisReads.Load())
+			}
+		})
+	}
+}
 
 func TestPoolCapacityTwoLayersKeepHealthyCandidatesAndBoundAllBusy(t *testing.T) {
 	gin.SetMode(gin.TestMode)

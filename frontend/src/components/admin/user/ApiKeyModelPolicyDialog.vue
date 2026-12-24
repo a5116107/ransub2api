@@ -14,6 +14,21 @@
         <p class="mt-1 text-sm text-gray-500 dark:text-dark-300">{{ t('apiKeyModelPolicy.scopeHint') }}</p>
       </div>
 
+      <ApiKeyAccountPicker
+        v-if="show && authStore.isAdmin && initialAccounts"
+        :key="apiKey.id"
+        v-model="allowedAccountIDs"
+        :disabled="saving"
+      >
+        <NewFeatureBadge
+          :notice-id="NEW_FEATURE_NOTICES.apiKeyAccountAllowlist"
+          :user-id="authStore.user?.id"
+        />
+      </ApiKeyAccountPicker>
+      <p v-else-if="show && authStore.isAdmin" class="text-sm text-gray-500 dark:text-dark-300">
+        {{ t('apiKeyModelPolicy.accountsUnavailable') }}
+      </p>
+
       <fieldset :disabled="saving" class="space-y-3">
         <legend class="input-label">{{ t('apiKeyModelPolicy.modelMapping') }}</legend>
         <p class="text-sm text-gray-500 dark:text-dark-300">{{ t('apiKeyModelPolicy.mappingHint') }}</p>
@@ -115,6 +130,7 @@ import type { ApiKey } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import ApiKeyAccountPicker from './ApiKeyAccountPicker.vue'
 
 const props = defineProps<{ show: boolean; apiKey: ApiKey | null }>()
 const emit = defineEmits<{ close: []; updated: [key: ApiKey] }>()
@@ -124,6 +140,8 @@ const authStore = useAuthStore()
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 const rows = ref<Array<{ id: number; source: string; target: string }>>([])
 const reasoningEffort = ref('')
+const initialAccounts = ref<number[]>()
+const allowedAccountIDs = ref<number[]>([])
 const allowLongContext = ref(true)
 const contextTokenLimit = ref<number | string>('')
 const saving = ref(false)
@@ -137,6 +155,9 @@ watch(() => [props.show, props.apiKey?.id] as const, () => {
   error.value = ''
   rows.value = Object.entries(props.apiKey?.model_mapping ?? {}).map(([source, target]) => ({ id: nextRowID++, source, target }))
   reasoningEffort.value = props.apiKey?.reasoning_effort ?? ''
+  const ids = props.apiKey?.allowed_account_ids
+  initialAccounts.value = Array.isArray(ids) ? [...ids] : undefined
+  allowedAccountIDs.value = [...(initialAccounts.value ?? [])]
   allowLongContext.value = props.apiKey?.allow_long_context ?? true
   contextTokenLimit.value = props.apiKey?.context_token_limit || ''
 }, { immediate: true })
@@ -166,8 +187,12 @@ function errorMessage(cause: unknown): string {
   return t('apiKeyModelPolicy.saveFailed')
 }
 
+function sameAccounts(ids: number[] | undefined, selected: number[]): boolean {
+  return Array.isArray(ids) && ids.length === selected.length && selected.every(id => ids.includes(id))
+}
+
 async function save() {
-  if (!props.apiKey || saving.value) return
+  if (!authStore.isAdmin || !props.apiKey || saving.value) return
   error.value = ''
   const mappings = new Map<string, string>()
   // Unicode properties match Go's unicode.IsSpace and unicode.IsControl,
@@ -194,16 +219,23 @@ async function save() {
     return
   }
   const keyID = props.apiKey.id
+  const selected = [...allowedAccountIDs.value]
+  const accountsChanged = initialAccounts.value && !sameAccounts(initialAccounts.value, selected)
   const currentGeneration = generation
   saving.value = true
   try {
     const result = await adminAPI.apiKeys.updateApiKeyModelPolicy(keyID, {
+      ...(accountsChanged && { allowed_account_ids: selected }),
       model_mapping: Object.fromEntries(mappings),
       reasoning_effort: reasoningEffort.value,
       allow_long_context: allowLongContext.value,
       context_token_limit: limit
     })
     if (generation !== currentGeneration) return
+    if (result.api_key?.id !== keyID || (accountsChanged && !sameAccounts(result.api_key.allowed_account_ids, selected))) {
+      error.value = t('apiKeyModelPolicy.accountsUnconfirmed')
+      return
+    }
     appStore.showSuccess(t('apiKeyModelPolicy.saved'))
     emit('updated', result.api_key)
     emit('close')

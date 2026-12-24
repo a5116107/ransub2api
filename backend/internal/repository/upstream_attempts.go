@@ -29,7 +29,7 @@ const upstreamAttemptCacheAggregate = `jsonb_build_object('version',1,'source','
 // Numeric JSON is bounded before casts so malformed retained diagnostics stay
 // unknown instead of breaking the entire administrator query.
 func upstreamOutputNumber(path string) string {
-	return `CASE WHEN jsonb_typeof(` + path + `)='number' AND length((` + path + `)::text)<=24 THEN (` + path + `)::text::numeric END`
+	return `CASE WHEN jsonb_typeof(` + path + `)='number' AND length((` + path + `)::text)<=24 THEN (` + path + `)::numeric END`
 }
 
 func upstreamOutputDistribution(value, partial string) string {
@@ -53,12 +53,18 @@ var upstreamAttemptOutputAggregate = `jsonb_build_object('version',1,'source','c
 // OFFSET 0 keeps the single-use calculation stages as streaming subqueries.
 // Inlining repeats nested JSON validation, while materializing each stage
 // spills multiple copies of the same transport and latency arrays to disk.
-var upstreamAttemptOutputCTEs = `, output_parts AS (
- SELECT c.*,item->'output'->'text_stream' AS output_stream,item->'output'->'rate' AS output_rate,
+// Keep every attempt in the denominator. Only matched stream evidence needs
+// numeric validation and a search for subsequent sends.
+var upstreamAttemptOutputCTEs = `, output_observed AS (
+ SELECT c.*,o.* FROM cache_samples c LEFT JOIN LATERAL (
+ WITH output_parts AS (
+ SELECT item->'output'->'text_stream' AS output_stream,item->'output'->'rate' AS output_rate,
  raw_attempt->'text_stream' AS raw_stream,raw_attempt->'output_usage' AS raw_output
- FROM cache_samples c OFFSET 0
+ WHERE raw_attempt IS NOT NULL AND request_scope->'stream'='true'::jsonb
+ AND item->'output'->'version'='1'::jsonb AND item->'output'->'text_stream'->>'status' IN ('observed','partial')
+ OFFSET 0
 ), output_fields AS (
- SELECT c.*,
+ SELECT p.*,
  ` + upstreamOutputNumber("detail_total_ms") + ` total_ms,
  ` + upstreamOutputNumber("raw_attempt->'start_ms'") + ` output_start,
  ` + upstreamOutputNumber("raw_attempt->'end_ms'") + ` output_end,
@@ -74,13 +80,13 @@ var upstreamAttemptOutputCTEs = `, output_parts AS (
  ` + upstreamOutputNumber("raw_output->'output_tokens'") + ` raw_output_tokens,
  ` + upstreamOutputNumber("raw_output->'reasoning_tokens'") + ` raw_reasoning_tokens,
  next_send.boundary AS next_send_ms,next_send.valid AS next_send_valid
- FROM output_parts c
+ FROM output_parts p
  LEFT JOIN LATERAL (
   SELECT min(` + upstreamOutputNumber("n->'start_ms'") + `) boundary,
   bool_and(COALESCE(jsonb_typeof(n->'number')='number' AND n->>'number' ~ '^([1-9]|[12][0-9]|3[0-2])$'
    AND jsonb_typeof(n->'start_ms')='number' AND length((n->'start_ms')::text)<=24,false)) valid
   -- A matched singleton has no later send. Do not expand its raw array twice.
-  FROM jsonb_array_elements(CASE WHEN raw_attempt IS NOT NULL AND item->>'transport'='http'
+  FROM jsonb_array_elements(CASE WHEN item->>'transport'='http'
    AND jsonb_typeof(detail_attempts)='array' THEN
    CASE WHEN jsonb_array_length(detail_attempts) BETWEEN 2 AND 32 THEN detail_attempts END END) n
   WHERE n->>'kind'='http' AND (NOT COALESCE(jsonb_typeof(n->'number')='number'
@@ -89,9 +95,7 @@ var upstreamAttemptOutputCTEs = `, output_parts AS (
  ) next_send ON true
  OFFSET 0
 ), output_validity AS (
- SELECT *,COALESCE(identity_known AND request_scope_known AND raw_attempt IS NOT NULL
- AND jsonb_typeof(item->'account_id')='number' AND item->'output'->'version'='1'::jsonb
- AND request_scope->'stream'='true'::jsonb
+ SELECT *,COALESCE(jsonb_typeof(item->'account_id')='number'
  AND item->>'protocol'=CASE request_scope->>'protocol' WHEN 'responses_compact' THEN 'responses'
   WHEN 'gemini_generate_content' THEN 'gemini' WHEN 'gemini_stream_generate_content' THEN 'gemini' ELSE request_scope->>'protocol' END
  AND COALESCE(raw_stream->>'protocol','responses')=item->>'protocol'
@@ -102,7 +106,6 @@ var upstreamAttemptOutputCTEs = `, output_parts AS (
     ELSE 'typed_'||(item->>'protocol')||'_sse' END)
   OR (item->>'transport'='ws_turn' AND ws_wait IS NOT NULL
    AND output_stream->>'scope'='physical_websocket_turn_text_deltas_at_parser' AND output_stream->>'source'='typed_responses_ws'))
- AND output_stream->>'status' IN ('observed','partial')
  AND NOT COALESCE(raw_attempt->'events' ? 'typed_content_truncated',false)
  AND COALESCE(raw_stream->'invalid','false'::jsonb)='false'::jsonb
  AND total_ms>=0 AND output_start>=0 AND output_end BETWEEN output_start AND total_ms
@@ -159,8 +162,11 @@ var upstreamAttemptOutputCTEs = `, output_parts AS (
  AND rate_value>0 AND abs(rate_value-(raw_output_tokens-raw_reasoning_tokens)*1000/NULLIF(rate_window,0))<=greatest(0.000001,rate_value*0.000000001)
  THEN raw_output_tokens-raw_reasoning_tokens END AS output_tokens
  FROM output_validity OFFSET 0
-), output_observed AS (
- SELECT *,CASE WHEN output_tokens IS NOT NULL THEN rate_window END output_window FROM output_samples
+)
+ SELECT output_gap,output_tail,partial_gap,partial_tail,output_tokens,
+ CASE WHEN output_tokens IS NOT NULL THEN rate_window END output_window
+ FROM output_samples OFFSET 0
+ ) o ON true
 ) `
 
 var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperationsCohort + `, retained AS (
@@ -212,8 +218,8 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
  SELECT *,item->'upstream_request' AS request_scope,
  CASE WHEN item->>'outcome' IN ('succeeded','failed','interrupted') THEN item->>'outcome' ELSE 'unknown' END outcome,
  COALESCE(item->>'identity_known'='true' AND jsonb_typeof(item->'identity_known')='boolean'
- AND item->>'credential_fingerprint' ~ '^[0-9a-f]{64}$' AND item->>'credential_fingerprint'<>repeat('0',64)
- AND item->>'route_fingerprint' ~ '^[0-9a-f]{64}$' AND item->>'route_fingerprint'<>repeat('0',64),false) identity_known
+ AND ` + upstreamValidFingerprint("item->>'credential_fingerprint'") + `
+ AND ` + upstreamValidFingerprint("item->>'route_fingerprint'") + `,false) identity_known
  FROM expanded OFFSET 0
 ), selected AS (
  SELECT *,
@@ -235,7 +241,9 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
  OR (item->>'transport'='ws_turn' AND request_scope->>'source'='websocket_generation_payload'
   AND request_scope->>'protocol'='responses'))
  AND jsonb_typeof(request_scope->'model')='string'
- AND request_scope->>'model' ~ '^[!-~]{1,200}$'
+ -- Match the wire decoder's byte limit without a counted regexp per attempt.
+ AND octet_length(request_scope->>'model') BETWEEN 1 AND 200
+ AND (request_scope->>'model') COLLATE "C" !~ '[^!-~]'
  AND CASE WHEN request_scope->>'protocol'='messages' THEN
   NOT (request_scope ?| array['thinking_level','include_thoughts'])
   AND
@@ -249,7 +257,7 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
      AND request_scope->>'thinking_budget_tokens' ~ '^[1-9][0-9]{0,15}$'
      THEN (request_scope->>'thinking_budget_tokens')::numeric<=9007199254740991 ELSE false END))
  WHEN request_scope->>'protocol' IN ('gemini_generate_content','gemini_stream_generate_content') THEN
-  request_scope->>'model' ~ '^[A-Za-z0-9_.-]{1,200}$'
+  (request_scope->>'model') COLLATE "C" !~ '[^A-Za-z0-9_.-]'
   AND request_scope->>'model' NOT IN ('.','..')
   AND request_scope->>'service_tier'='unspecified'
   AND request_scope->>'reasoning_effort'='unspecified'
@@ -273,9 +281,10 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
  SELECT s.*,s.started_at AS created_at,
  physical.item AS raw_attempt,latency.item AS http_wait,ws_latency.item AS ws_wait
  FROM selected s
- LEFT JOIN LATERAL ` + upstreamUniqueAttempt("s.detail_attempts", "s.item->>'number'") + ` physical ON s.identity_known AND s.request_scope_known
-  AND (NOT s.detail_has_truncated OR s.detail_truncated='false'::jsonb)
-  AND jsonb_typeof(physical.item->'number')='number'
+ LEFT JOIN LATERAL ` + upstreamUniqueAttempt("s.detail_attempts", "s.item->>'number'",
+	`s.identity_known AND s.request_scope_known
+  AND (NOT s.detail_has_truncated OR s.detail_truncated='false'::jsonb)`) + ` physical
+ ON jsonb_typeof(physical.item->'number')='number'
   AND jsonb_typeof(physical.item->'account_id')='number'
   AND physical.item->>'kind'=s.item->>'transport'
   AND physical.item->>'account_id'=s.item->>'account_id'
@@ -285,8 +294,10 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
    WHEN 'http' THEN 'http_transport_handoff' ELSE 'websocket_handshake_credentials' END
   AND physical.item->'upstream_credential'->>'fingerprint'=s.item->>'credential_fingerprint'
   AND physical.item->'upstream_request'=s.request_scope
- LEFT JOIN LATERAL ` + upstreamUniqueAttempt("s.detail_latency->'attempts'", "s.item->>'number'") + ` latency ON s.item->>'transport'='http' AND physical.item IS NOT NULL
-  AND s.detail_latency->'version'='1'::jsonb AND jsonb_typeof(latency.item->'number')='number'
+ LEFT JOIN LATERAL ` + upstreamUniqueAttempt("s.detail_latency->'attempts'", "s.item->>'number'",
+	`s.item->>'transport'='http' AND physical.item IS NOT NULL
+  AND s.detail_latency->'version'='1'::jsonb`) + ` latency
+ ON jsonb_typeof(latency.item->'number')='number'
  LEFT JOIN LATERAL (SELECT s.detail_latency->'ws_turn' item) ws_latency
  ON s.item->>'transport'='ws_turn' AND physical.item IS NOT NULL
   AND s.detail_ttft_mode#>>'{}'='ws_turn' AND s.detail_status='0'::jsonb

@@ -197,7 +197,11 @@ const smtpIOTimeout = 20 * time.Second
 
 // SendEmailWithConfig 使用指定配置发送邮件
 func (s *EmailService) SendEmailWithConfig(config *SMTPConfig, to, subject, body string) error {
-	message, err := buildSMTPMessage(config, to, subject, body)
+	return s.sendSMTP(config, to, subject, body, "")
+}
+
+func (s *EmailService) sendSMTP(config *SMTPConfig, to, subject, body, plain string) error {
+	message, err := buildSMTPMessage(config, to, subject, body, plain)
 	if err != nil {
 		return err
 	}

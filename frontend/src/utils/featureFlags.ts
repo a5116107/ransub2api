@@ -137,6 +137,21 @@ export const FeatureFlags = {
     mode: 'opt-in',
     label: 'Risk Control',
   }),
+  teams: defineFlag({
+    key: 'teams_enabled',
+    mode: 'opt-in',
+    label: 'Teams',
+  }),
+  subsites: defineFlag({
+    key: 'subsites_enabled',
+    mode: 'opt-in',
+    label: 'Subsites',
+  }),
+  agentReseller: defineFlag({
+    key: 'agent_reseller_enabled',
+    mode: 'opt-in',
+    label: 'Agent Sales',
+  }),
   affiliate: defineFlag({
     key: 'affiliate_enabled',
     mode: 'opt-in',

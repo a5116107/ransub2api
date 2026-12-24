@@ -19,6 +19,7 @@ func TestOpenAIQuotaAutoResetDisabledWindowHTTPFlow(t *testing.T) {
 	tests := []struct {
 		name                     string
 		threshold5h, threshold7d float64
+		disabled5h, disabled7d   bool
 		used5h, used7d           float64
 		pause5h, pause7d         float64
 		wantReset                bool
@@ -26,6 +27,10 @@ func TestOpenAIQuotaAutoResetDisabledWindowHTTPFlow(t *testing.T) {
 		wantReason               string
 		wantWindow               string
 	}{
+		{name: "disabled 5h preserves positive threshold and normal pause", disabled5h: true, threshold5h: 0.7, threshold7d: 0.9, used5h: 100, used7d: 50, pause5h: 0.8, wantPause: true, wantWindow: "5h"},
+		{name: "disabled 7d ignores positive threshold", disabled7d: true, threshold5h: 0.7, threshold7d: 0.9, used5h: 60, used7d: 100},
+		{name: "only 7d triggers with both over threshold", disabled5h: true, threshold5h: 0.7, threshold7d: 0.9, used5h: 100, used7d: 90, wantReset: true, wantPause: true, wantReason: "quota_auto_reset_pending_7d", wantWindow: "7d"},
+		{name: "only 5h triggers with both over threshold", disabled7d: true, threshold5h: 0.7, threshold7d: 0.9, used5h: 70, used7d: 100, wantReset: true, wantPause: true, wantReason: "quota_auto_reset_pending_5h", wantWindow: "5h"},
 		{name: "ignore exhausted 5h below weekly threshold", threshold7d: 0.9, used5h: 100, used7d: 89.9},
 		{name: "ignore overused 5h below weekly threshold", threshold7d: 0.9, used5h: 150, used7d: 20},
 		{name: "weekly threshold consumes with exhausted 5h", threshold7d: 0.9, used5h: 100, used7d: 90, wantReset: true, wantPause: true, wantReason: "quota_auto_reset_pending_7d", wantWindow: "7d"},
@@ -42,6 +47,8 @@ func TestOpenAIQuotaAutoResetDisabledWindowHTTPFlow(t *testing.T) {
 			now := time.Now().UTC()
 			extra, err := normalizeOpenAIAutoResetCreditExtra(PlatformOpenAI, AccountTypeOAuth, false, map[string]any{
 				OpenAIAutoResetCreditEnabledExtraKey:     true,
+				OpenAIAutoResetCredit5hDisabledExtraKey:  tt.disabled5h,
+				OpenAIAutoResetCredit7dDisabledExtraKey:  tt.disabled7d,
 				OpenAIAutoResetCredit5hThresholdExtraKey: tt.threshold5h,
 				OpenAIAutoResetCredit7dThresholdExtraKey: tt.threshold7d,
 			})

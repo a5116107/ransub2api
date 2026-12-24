@@ -14,6 +14,14 @@ func (g *Group) Localized(acceptLanguage string) *Group {
 	return g
 }
 
+// Localized 保留管理员本人 Key 页的账号策略，不把嵌入的 APIKey 当作整个响应返回。
+func (k *AdminAPIKey) Localized(acceptLanguage string) *AdminAPIKey {
+	if k != nil {
+		k.APIKey.Localized(acceptLanguage)
+	}
+	return k
+}
+
 // Localized 本地化 API Key 所属分组并返回自身。
 func (k *APIKey) Localized(acceptLanguage string) *APIKey {
 	if k != nil {

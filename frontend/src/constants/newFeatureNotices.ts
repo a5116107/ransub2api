@@ -4,6 +4,12 @@
  * browser; use a new ID to announce the feature again in a later release.
  */
 export const NEW_FEATURE_NOTICES = {
+  announcementHeader: 'announcement-header-ticker-v1',
+  loadBalancer: 'current-site-load-balancer-controller-v1',
+  loadBalancerWorkerManagement: 'load-balancer-web-maintenance-v1',
+  loadBalancerDrain: 'load-balancer-drain-decisions-v1',
+  loadBalancerForceUpgrade: 'load-balancer-force-upgrade-initial-announcement',
+  balanceMergeSettlement: 'balance-merge-settlement-v1',
   balanceForecast: 'balance-exhaustion-forecast-initial-announcement',
   apiKeyMultiGroupPolicy: 'api-key-multi-group-policy-v1',
   monitorV3ComponentModels: 'channel-monitor-v3-component-models',
@@ -78,6 +84,7 @@ export const NEW_FEATURE_NOTICES = {
   apiKeyModelPolicy: 'api-key-model-policy-initial-announcement',
   apiKeyLongContext: 'api-key-long-context-control-initial-announcement',
   apiKeyContextTokenLimit: 'api-key-context-token-limit-initial-announcement',
+  apiKeyAccountAllowlist: 'api-key-account-allowlist-v1',
   usageRecordsApi: 'usage-records-api-initial-announcement',
   apiKeyUsageDateRange: 'api-key-usage-date-range-initial-announcement',
   providerProfit: 'profit-operations-provider-reconciliation',
@@ -98,6 +105,8 @@ export const NEW_FEATURE_NOTICES = {
   accountAutoRefreshUpstreamModels: 'account-auto-refresh-upstream-models-initial-announcement',
   streamFirstEventTiming: 'stream-first-event-timing-initial-announcement',
   openaiImageHeaderTimeoutGroups: 'openai-image-header-timeout-groups-initial-announcement',
+  oauthApplications: 'oauth-applications-20261215',
+  oauthAppIcons: 'oauth-app-icons-20261215',
   oauthInitialModelSelection: 'oauth-initial-model-selection-initial-announcement',
   usageRateCard: 'usage-rpm-tpm-card-initial-announcement',
   tempUnschedStreamCountWindow: 'temp-unsched-stream-timing-count-window',
@@ -106,4 +115,5 @@ export const NEW_FEATURE_NOTICES = {
   openaiAccountMultiProxy: '2026-11-16-openai-account-multi-proxy',
   cacheTtlBillingFromRequest: 'anthropic-apikey-cache-ttl-billing-from-request-initial-announcement',
   accountProbePenalty: 'account-claude-probe-penalty-initial-announcement',
+  openaiAutoResetWindows: 'openai-auto-reset-windows-v1',
 } as const

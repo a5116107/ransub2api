@@ -160,7 +160,38 @@ export interface AffiliateInvitee {
   total_rebate: number
 }
 
+export interface AgentGroupRate {
+  group_id: number
+  group_name: string
+  purchase_multiplier: number
+  sell_multiplier: number
+  enabled: boolean
+}
+
+export interface AgentLedgerTotals {
+  commission: string
+  pending: string
+  settled: string
+}
+
+export interface AgentUsageSettlement {
+  actual_cost?: string
+  purchase_amount?: string
+  original_id?: number
+  settlement_batch_id?: number
+  id: number
+  user_id: number
+  user_email?: string
+  group_id: number
+  group_name?: string
+  commission_amount: string
+  kind: 'accrual' | 'refund'
+  settlement_status: 'pending' | 'settled'
+  created_at: string
+}
+
 export interface UserAffiliateDetail {
+  is_agent?: boolean
   user_id: number
   aff_code: string
   inviter_id?: number | null
@@ -301,7 +332,10 @@ export interface PublicSettings {
   /** Opt-in support tickets (sidebar「网站工单」for users and admins). */
   support_ticket_enabled?: boolean
   lottery_enabled?: boolean
+  teams_enabled?: boolean
+  subsites_enabled?: boolean
   service_quota_enabled: boolean
+  agent_reseller_enabled?: boolean
   affiliate_enabled: boolean
   allow_user_view_error_requests?: boolean
   /** Usage 表中长上下文计费 x2 徽标的展示开关（后端默认开启，缺失时按开启处理） */
@@ -388,6 +422,7 @@ export interface Announcement {
   content: string
   status: AnnouncementStatus
   notify_mode: AnnouncementNotifyMode
+  show_in_header?: boolean
   targeting: AnnouncementTargeting
   starts_at?: string
   ends_at?: string
@@ -402,6 +437,7 @@ export interface UserAnnouncement {
   title: string
   content: string
   notify_mode: AnnouncementNotifyMode
+  show_in_header?: boolean
   starts_at?: string
   ends_at?: string
   read_at?: string
@@ -414,16 +450,19 @@ export interface CreateAnnouncementRequest {
   content: string
   status?: AnnouncementStatus
   notify_mode?: AnnouncementNotifyMode
+  show_in_header?: boolean
   targeting: AnnouncementTargeting
   starts_at?: number
   ends_at?: number
 }
 
 export interface UpdateAnnouncementRequest {
+  expected_updated_at?: string
   title?: string
   content?: string
   status?: AnnouncementStatus
   notify_mode?: AnnouncementNotifyMode
+  show_in_header?: boolean
   targeting?: AnnouncementTargeting
   starts_at?: number
   ends_at?: number
@@ -843,6 +882,7 @@ export interface ApiKey {
   reasoning_effort?: string
   allow_long_context?: boolean
   context_token_limit?: number
+  allowed_account_ids?: number[]
 }
 
 export interface ApiKeyConcurrencySnapshot {
@@ -1588,6 +1628,8 @@ export interface Account {
     }
     codex_referral_snapshot?: import('./openaiReferrals').OpenAIReferralEligibility | null
     auto_reset_credit_enabled?: boolean
+    auto_reset_credit_5h_disabled?: boolean
+    auto_reset_credit_7d_disabled?: boolean
     auto_reset_credit_5h_threshold?: number
     auto_reset_credit_7d_threshold?: number
     codex_auto_reset_credit_state?: {

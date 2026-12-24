@@ -167,6 +167,86 @@ type successRefundProviderTestDouble struct {
 	refundCalls int
 }
 
+type pendingBalanceRefundWallet struct {
+	*mockUserRepo
+	available float64
+}
+
+func (w *pendingBalanceRefundWallet) RefundableBalance(context.Context, int64) (float64, error) {
+	return w.available, nil
+}
+
+func (w *pendingBalanceRefundWallet) DeductRefundBalance(ctx context.Context, id int64, amount float64, partial bool) (float64, error) {
+	if !partial && w.available < amount {
+		return 0, nil
+	}
+	return w.DeductAvailableBalance(ctx, id, math.Min(amount, w.available))
+}
+
+func TestRefundUsesPendingAwareFundsAndRejectsConcurrentShortfall(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		legacy        bool
+		force         bool
+		rollbackFails bool
+	}{
+		{name: "authoritative shortfall"},
+		{name: "legacy partial is restored", legacy: true},
+		{name: "failed restoration is recorded", legacy: true, rollbackFails: true},
+		{name: "forced refund clamps to effective funds", force: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			client := newPaymentConfigServiceTestClient(t)
+			order := createCompletedRefundableOrderForTest(t, ctx, client, "pending-aware-refund")
+			wallet := &refundHoldWallet{balance: 100}
+			base := wallet.repo(order.UserID)
+			provider := &successRefundProviderTestDouble{}
+			restore := replacePaymentProviderFactoryForTest(t, provider)
+			defer restore()
+			pending := &pendingBalanceRefundWallet{mockUserRepo: base, available: 10}
+			svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: pending}
+			_, early, err := svc.PrepareRefund(ctx, order.ID, 0, "pending usage", false, true)
+			require.NoError(t, err)
+			require.NotNil(t, early)
+			require.True(t, early.RequireForce, "book balance is not refundable balance")
+			pending.available = 100
+			plan, early, err := svc.PrepareRefund(ctx, order.ID, 0, "before concurrent charge", tc.force, true)
+			require.NoError(t, err)
+			require.Nil(t, early)
+			pending.available, wallet.balance = 10, 10
+			if tc.legacy {
+				svc.userRepo = base
+			}
+			if tc.rollbackFails {
+				base.updateBalanceFn = func(context.Context, int64, float64) error { return errors.New("restore failure") }
+			}
+			result, err := svc.ExecuteRefund(ctx, plan)
+			if tc.rollbackFails {
+				require.Error(t, err)
+				require.Nil(t, result)
+				require.Equal(t, 1, countRefundAuditsForTest(t, ctx, client, order.ID, "REFUND_ROLLBACK_FAILED"))
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.Equal(t, tc.force, result.Success)
+				if tc.force {
+					require.Equal(t, 10.0, result.BalanceDeducted)
+					require.Zero(t, wallet.balance)
+				} else {
+					require.True(t, result.RequireForce)
+					require.Equal(t, 10.0, wallet.balance)
+				}
+			}
+			if tc.force {
+				require.Equal(t, 1, provider.refundCalls)
+			} else {
+				require.Zero(t, provider.refundCalls, "shortfall must stop before any payment request")
+			}
+		})
+	}
+}
+
 func (p *successRefundProviderTestDouble) Refund(context.Context, payment.RefundRequest) (*payment.RefundResponse, error) {
 	p.refundCalls++
 	return &payment.RefundResponse{RefundID: "rf_retry", Status: payment.ProviderStatusSuccess}, nil

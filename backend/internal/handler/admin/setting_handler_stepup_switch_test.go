@@ -208,3 +208,64 @@ func TestUpdateSettingsRejectsInvalidForwardedClientIPHeader(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.JSONEq(t, `["X-Existing-IP"]`, repo.values[service.SettingKeyForwardedClientIPHeaders])
 }
+
+func TestUpdateBalanceMergeSettings(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	rec := doUpdateSettings(t, h, map[string]any{"registration_enabled": true}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotContains(t, repo.values, service.SettingKeyBalanceMergeSettlementEnabled)
+	require.NotContains(t, repo.values, service.SettingKeyBalanceMergeSettlementUserIDs)
+	rec = doUpdateSettings(t, h, map[string]any{"balance_merge_settlement_enabled": nil}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.NotContains(t, repo.values, service.SettingKeyBalanceMergeSettlementEnabled)
+	for _, ids := range [][]int64{nil, {-1}} {
+		rec = doUpdateSettings(t, h, map[string]any{"balance_merge_settlement_enabled": true, "balance_merge_settlement_user_ids": ids}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.NotContains(t, repo.values, service.SettingKeyBalanceMergeSettlementEnabled)
+	}
+	rec = doUpdateSettings(t, h, map[string]any{"balance_merge_settlement_enabled": true, "balance_merge_settlement_user_ids": []int64{42, 42}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "true", repo.values[service.SettingKeyBalanceMergeSettlementEnabled])
+	require.Equal(t, "[42]", repo.values[service.SettingKeyBalanceMergeSettlementUserIDs])
+	rec = doUpdateSettings(t, h, map[string]any{"balance_merge_settlement_user_ids": []int64{}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "true", repo.values[service.SettingKeyBalanceMergeSettlementEnabled])
+	require.Equal(t, "[]", repo.values[service.SettingKeyBalanceMergeSettlementUserIDs])
+}
+
+func TestUpdateBalanceMergeSettingsPreservesConfigFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		stored  map[string]string
+		enabled bool
+		ids     []int64
+	}{
+		{"unrelated", map[string]any{"registration_enabled": true}, map[string]string{}, true, []int64{42}},
+		{"switch only", map[string]any{"balance_merge_settlement_enabled": false}, map[string]string{service.SettingKeyBalanceMergeSettlementEnabled: "false"}, false, []int64{42}},
+		{"list only", map[string]any{"balance_merge_settlement_user_ids": []int64{7, 7}}, map[string]string{service.SettingKeyBalanceMergeSettlementUserIDs: "[7]"}, true, []int64{7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			cfg := &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}}
+			cfg.Billing.BalanceMergeSettlementEnabled = true
+			cfg.Billing.BalanceMergeSettlementUserIDs = []int64{42}
+			repo := &settingHandlerRepoStub{values: map[string]string{}}
+			svc := service.NewSettingService(repo, cfg)
+			h := NewSettingHandler(svc, nil, nil, nil, nil, nil, nil)
+			rec := doUpdateSettings(t, h, tc.payload, nil)
+			require.Equal(t, http.StatusOK, rec.Code)
+			for _, key := range []string{service.SettingKeyBalanceMergeSettlementEnabled, service.SettingKeyBalanceMergeSettlementUserIDs} {
+				if value, exists := tc.stored[key]; exists {
+					require.Equal(t, value, repo.values[key])
+				} else {
+					require.NotContains(t, repo.values, key)
+				}
+			}
+			enabled, ids, err := svc.GetBalanceMergeSettlement(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.enabled, enabled)
+			require.Equal(t, tc.ids, ids)
+		})
+	}
+}

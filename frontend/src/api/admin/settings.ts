@@ -635,6 +635,10 @@ export interface SystemSettings {
   ops_query_mode_default: "auto" | "raw" | "preagg" | string;
   ops_metrics_interval_seconds: number;
 
+  // Optional while older production nodes still omit these fields.
+  balance_merge_settlement_enabled?: boolean;
+  balance_merge_settlement_user_ids?: number[];
+
   // Claude Code version check
   min_claude_code_version: string;
   max_claude_code_version: string;
@@ -791,6 +795,7 @@ export interface SystemSettings {
   support_ticket_config: SupportTicketConfig;
 
   // Affiliate (邀请返利) feature switch
+  agent_reseller_enabled?: boolean;
   affiliate_enabled: boolean;
 
   // OpenAI fast/flex policy
@@ -1027,6 +1032,8 @@ export interface UpdateSettingsRequest {
   ops_realtime_monitoring_enabled?: boolean;
   ops_query_mode_default?: "auto" | "raw" | "preagg" | string;
   ops_metrics_interval_seconds?: number;
+  balance_merge_settlement_enabled?: boolean;
+  balance_merge_settlement_user_ids?: number[];
   min_claude_code_version?: string;
   max_claude_code_version?: string;
   allow_ungrouped_key_scheduling?: boolean;
@@ -1159,6 +1166,7 @@ export interface UpdateSettingsRequest {
   support_ticket_config?: SupportTicketConfig;
 
   // Affiliate (邀请返利) feature switch
+  agent_reseller_enabled?: boolean;
   affiliate_enabled?: boolean;
 
   // OpenAI fast/flex policy

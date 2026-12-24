@@ -31,16 +31,9 @@ func newGuardSchedulerAccount(t *testing.T, nextProbe time.Time, enabled bool) i
 	return account.ID
 }
 
-func guardSchedulerDatabaseNow(t *testing.T) time.Time {
-	t.Helper()
-	var now time.Time
-	require.NoError(t, integrationDB.QueryRow(`SELECT clock_timestamp()`).Scan(&now))
-	return now
-}
-
 func TestAccountTokenGuardV2ClaimDueHonorsCycleCutoffAndDatabaseTime(t *testing.T) {
 	ctx := context.Background()
-	now := guardSchedulerDatabaseNow(t)
+	now := testDatabaseNow(t)
 	cutoff := now.Add(-time.Minute)
 	oldID := newGuardSchedulerAccount(t, cutoff.Add(-time.Second), true)
 	newID := newGuardSchedulerAccount(t, cutoff.Add(30*time.Second), true)
@@ -70,7 +63,7 @@ func TestAccountTokenGuardV2ClaimDueHonorsCycleCutoffAndDatabaseTime(t *testing.
 
 func TestAccountTokenGuardV2ExpiredClaimCannotCompleteOrReleaseReplacement(t *testing.T) {
 	ctx := context.Background()
-	now := guardSchedulerDatabaseNow(t)
+	now := testDatabaseNow(t)
 	id := newGuardSchedulerAccount(t, now.Add(-time.Minute), true)
 	guard := NewAccountTokenGuardV2Repository(integrationDB)
 	_, err := integrationDB.ExecContext(ctx, `UPDATE account_token_guard_v2_accounts
@@ -127,7 +120,7 @@ func TestAccountTokenGuardV2ExpiredClaimCannotCompleteOrReleaseReplacement(t *te
 func TestAccountTokenGuardV2ConcurrentClaimsInspectAccountOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cutoff := guardSchedulerDatabaseNow(t).Add(-time.Hour)
+	cutoff := testDatabaseNow(t).Add(-time.Hour)
 	id := newGuardSchedulerAccount(t, cutoff.Add(-time.Second), true)
 	guard := NewAccountTokenGuardV2Repository(integrationDB)
 	type claimResult struct {
@@ -166,7 +159,7 @@ func TestAccountTokenGuardV2ConcurrentClaimsInspectAccountOnce(t *testing.T) {
 func TestAccountTokenGuardV2ClaimDueCanDrainThirtyAccounts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cutoff := guardSchedulerDatabaseNow(t).Add(-time.Hour)
+	cutoff := testDatabaseNow(t).Add(-time.Hour)
 	want := make(map[int64]bool)
 	for range 30 {
 		want[newGuardSchedulerAccount(t, cutoff.Add(-time.Second), true)] = true

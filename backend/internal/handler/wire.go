@@ -32,6 +32,7 @@ func ProvideAdminHandlers(
 	redeemHandler *admin.RedeemHandler,
 	promoHandler *admin.PromoHandler,
 	settingHandler *admin.SettingHandler,
+	subsiteHandler *admin.SubsiteHandler,
 	opsHandler *admin.OpsHandler,
 	systemHandler *admin.SystemHandler,
 	subscriptionHandler *admin.SubscriptionHandler,
@@ -93,6 +94,7 @@ func ProvideAdminHandlers(
 		Redeem:                 redeemHandler,
 		Promo:                  promoHandler,
 		Setting:                settingHandler,
+		Subsite:                subsiteHandler,
 		Ops:                    opsHandler,
 		System:                 systemHandler,
 		Subscription:           subscriptionHandler,
@@ -162,6 +164,7 @@ func ProvideOpenAIGatewayHandler(
 	cfg *config.Config,
 	coordinator *securityaudit.Coordinator,
 	compositeResolver *service.CompositeRouteResolver,
+	videoPrecharges service.VideoPrechargeRepository,
 ) *OpenAIGatewayHandler {
 	gatewayService.SetPluginManager(pluginManager)
 	h := NewOpenAIGatewayHandler(gatewayService, concurrencyService, billingCacheService, apiKeyService,
@@ -169,6 +172,7 @@ func ProvideOpenAIGatewayHandler(
 	h.compositeResolver = compositeResolver
 	h.securityAuditCoordinator = coordinator
 	h.grokMediaEligibilityProber = grokQuotaService
+	h.videoPrecharges = videoPrecharges
 	return h
 }
 
@@ -218,6 +222,8 @@ func ProvideHandlers(
 	lotteryHandler *LotteryHandler,
 	authHandler *AuthHandler,
 	userHandler *UserHandler,
+	teamHandler *TeamHandler,
+	mySites *SubsiteHandler,
 	apiKeyHandler *APIKeyHandler,
 	usageHandler *UsageHandler,
 	usageRecordsHandler *UsageRecordsHandler,
@@ -250,6 +256,8 @@ func ProvideHandlers(
 		Lottery:          lotteryHandler,
 		Auth:             authHandler,
 		User:             userHandler,
+		Team:             teamHandler,
+		MySites:          mySites,
 		APIKey:           apiKeyHandler,
 		Usage:            usageHandler,
 		UsageRecords:     usageRecordsHandler,
@@ -283,6 +291,8 @@ var ProviderSet = wire.NewSet(
 	NewLotteryHandler,
 	NewAuthHandler,
 	NewUserHandler,
+	NewTeamHandler,
+	ProvideSubsiteHandler,
 	NewAPIKeyHandler,
 	NewUsageHandler,
 	ratelimit.NewRateLimiter,
@@ -309,6 +319,7 @@ var ProviderSet = wire.NewSet(
 
 	// Admin handlers
 	admin.NewDashboardHandler,
+	admin.NewSubsiteHandler,
 	admin.NewUserHandler,
 	admin.ProvideGroupHandlerWithProtection,
 	admin.ProvideAccountHandler,

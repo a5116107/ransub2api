@@ -21,6 +21,17 @@ func ChatCompletionsToResponses(req *ChatCompletionsRequest) (*ResponsesRequest,
 	return ChatCompletionsToResponsesWithMinOutputTokens(req, DefaultMinMaxOutputTokens)
 }
 
+// ChatCompletionsToResponsesForAnthropic uses Responses only as an intermediate
+// format. The OpenAI output floor does not apply to the final Messages request.
+func ChatCompletionsToResponsesForAnthropic(req *ChatCompletionsRequest) (*ResponsesRequest, error) {
+	out, err := ChatCompletionsToResponsesWithMinOutputTokens(req, 0)
+	if err == nil {
+		// Stop is only valid on the intermediate Messages bridge.
+		out.Stop = normalizedRawJSON(req.Stop)
+	}
+	return out, err
+}
+
 // ChatCompletionsToResponsesWithMinOutputTokens converts a Chat Completions
 // request using the supplied max_output_tokens floor.
 func ChatCompletionsToResponsesWithMinOutputTokens(req *ChatCompletionsRequest, minOutputTokens int) (*ResponsesRequest, error) {

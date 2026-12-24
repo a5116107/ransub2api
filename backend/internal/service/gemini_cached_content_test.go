@@ -19,7 +19,6 @@ import (
 type geminiCachedContentRepoStub struct {
 	records map[string]*GeminiCachedContent
 	nextID  int64
-	deleted []int64
 }
 
 func newGeminiCachedContentRepoStub() *geminiCachedContentRepoStub {
@@ -58,8 +57,8 @@ func (r *geminiCachedContentRepoStub) BeginMutation(context.Context, int64, time
 	return true, nil
 }
 
-func (r *geminiCachedContentRepoStub) TakeOverStaleMutation(context.Context, int64, string, time.Duration) (*GeminiCachedContent, error) {
-	return nil, nil
+func (r *geminiCachedContentRepoStub) TakeOverStaleMutation(context.Context, int64, string, time.Duration) (*GeminiCachedContent, string, error) {
+	return nil, "", nil
 }
 
 func (r *geminiCachedContentRepoStub) CommitMutation(_ context.Context, id int64, _ string, expireTime time.Time) error {
@@ -80,14 +79,28 @@ func (r *geminiCachedContentRepoStub) ListStaleMutations(context.Context, int) (
 	return nil, nil
 }
 
-func (r *geminiCachedContentRepoStub) SoftDelete(_ context.Context, id int64) error {
-	r.deleted = append(r.deleted, id)
+func (r *geminiCachedContentRepoStub) DeleteMutation(_ context.Context, id int64, _ string) error {
 	for key, record := range r.records {
 		if record.ID == id {
 			delete(r.records, key)
+			return nil
 		}
 	}
-	return nil
+	return ErrGeminiCachedContentMutationConflict
+}
+
+func TestGeminiCacheWriteRejectsDeleteMutation(t *testing.T) {
+	ctx := t.Context()
+	cache, _ := newGeminiCachedContentServiceForTest(t, http.StatusOK, `{}`)
+	baseline := time.Now().Add(time.Hour)
+	record := &GeminiCachedContent{PublicID: "abc", ExpireTime: baseline}
+	require.NoError(t, cache.repo.Create(ctx, record))
+	mutation, err := cache.BeginDeleteMutation(ctx, record)
+	require.NoError(t, err)
+	write := &GeminiCacheWrite{Record: record, Mutation: mutation, ExpireTime: baseline.Add(-time.Minute)}
+	require.ErrorIs(t, cache.PersistUsage(ctx, nil, write, nil), ErrUsageBillingRequestConflict)
+	require.ErrorIs(t, write.Apply(ctx, cache.repo), ErrGeminiCachedContentMutationConflict)
+	require.Equal(t, baseline, record.ExpireTime)
 }
 
 func TestParseGeminiCachedContentCreateRequest(t *testing.T) {
@@ -100,7 +113,6 @@ func TestParseGeminiCachedContentCreateRequest(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "gemini-3.8-flash", req.Model)
 		require.Equal(t, time.Hour, req.TTL)
-		require.Equal(t, int64(3600), req.TTLSeconds())
 		require.Equal(t, "docs", req.DisplayName)
 		require.NotContains(t, req.payload, "name")
 		require.NotContains(t, req.payload, "usageMetadata")
@@ -116,7 +128,7 @@ func TestParseGeminiCachedContentCreateRequest(t *testing.T) {
 	t.Run("fractional ttl rounds up to whole seconds", func(t *testing.T) {
 		req, err := ParseGeminiCachedContentCreateRequest([]byte(`{"model":"gemini-3.8-flash","ttl":"3.5s"}`), now, maxTTL)
 		require.NoError(t, err)
-		require.Equal(t, int64(4), req.TTLSeconds())
+		require.Equal(t, 4*time.Second, req.TTL)
 	})
 
 	t.Run("expireTime converts to ttl", func(t *testing.T) {

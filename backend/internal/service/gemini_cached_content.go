@@ -28,6 +28,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"go.uber.org/zap"
 )
 
 const (
@@ -40,6 +41,7 @@ const (
 
 	geminiCachedContentDefaultTTL          = time.Hour
 	geminiCachedContentDefaultMaxTTL       = 24 * time.Hour
+	geminiCachedContentMaxSeconds          = math.MaxInt64 / int64(time.Second)
 	geminiCachedContentDisplayNameMaxRunes = 128
 	geminiCachedContentUpstreamTagPrefix   = "s2a-"
 	geminiCachedContentResponseMaxBytes    = 4 << 20
@@ -49,7 +51,7 @@ const (
 	// geminiCachedContentMutationUpstreamTimeout 是修改 / 删除上游缓存的单次调用超时。
 	geminiCachedContentMutationUpstreamTimeout = 30 * time.Second
 	// geminiCachedContentMutationLease 是修改意图的租约时长，须覆盖持有者在租约内的全部操作
-	// （一次上游修改与一次落库，或恢复流程的一次上游回滚与一次落库），租约过期后持有者不会再改动上游。
+	// （一次上游操作与一次落库）。token 仅能防止旧持有者覆盖本地状态，不能取消上游已接收的请求。
 	geminiCachedContentMutationLease = 2 * time.Minute
 	// geminiCachedContentMutationRecoveryInterval / geminiCachedContentMutationRecoveryBatch 约束后台回滚恢复的节奏；
 	// geminiCachedContentMutationRecoveryTimeout 是恢复单条记录的落库超时，与一次上游回滚合计不超过租约。
@@ -68,7 +70,7 @@ var (
 	ErrGeminiCachedContentNotFound = infraerrors.New(http.StatusNotFound, "GEMINI_CACHED_CONTENT_NOT_FOUND", "gemini cached content not found")
 	ErrGeminiCachedContentExists   = infraerrors.New(http.StatusConflict, "GEMINI_CACHED_CONTENT_EXISTS", "gemini cached content already exists")
 	// ErrGeminiCachedContentMutationConflict 表示同一缓存有进行中的修改、到期时间已被其他修改改变，或修改意图已不属于调用方。
-	ErrGeminiCachedContentMutationConflict = infraerrors.New(http.StatusConflict, "GEMINI_CACHED_CONTENT_MUTATION_CONFLICT", "another update to this cached content is in progress")
+	ErrGeminiCachedContentMutationConflict = infraerrors.New(http.StatusConflict, "GEMINI_CACHED_CONTENT_MUTATION_CONFLICT", "another change to this cached content is in progress")
 	// ErrGeminiCachedContentRequestNotSent 表示上游缓存请求在发出前失败（地址、凭据等），上游状态未被改变。
 	ErrGeminiCachedContentRequestNotSent = errors.New("gemini cached content request was not sent")
 	ErrGeminiCachedContentRouteMismatch  = errors.New("gemini cached content route provenance mismatch")
@@ -120,6 +122,13 @@ func (c *GeminiCachedContent) UpstreamModelID() string {
 	return model
 }
 
+func (c *GeminiCachedContent) billingUpstreamModel() string {
+	if model := c.UpstreamModelID(); model != c.Model {
+		return model
+	}
+	return ""
+}
+
 // GeminiCachedContentRepository 持久化显式缓存绑定。所有读取都过滤已软删除的记录。
 type GeminiCachedContentRepository interface {
 	Create(ctx context.Context, record *GeminiCachedContent) error
@@ -129,8 +138,8 @@ type GeminiCachedContentRepository interface {
 	// BeginMutation 在记录没有修改意图且 expire_time 仍为 baseline 时登记修改意图（token 与自数据库当前时间起的租约），
 	// 返回是否登记成功；记录不存在或已删除时返回 ErrGeminiCachedContentNotFound。
 	BeginMutation(ctx context.Context, id int64, baseline time.Time, token string, lease time.Duration) (bool, error)
-	// TakeOverStaleMutation 把记录上租约已过期的修改意图换成 token 与新租约并返回记录；没有可接管的意图时返回 nil。
-	TakeOverStaleMutation(ctx context.Context, id int64, token string, lease time.Duration) (*GeminiCachedContent, error)
+	// TakeOverStaleMutation 保留原操作类型，返回记录与实际接管 token；没有可接管的意图时返回 nil 记录。
+	TakeOverStaleMutation(ctx context.Context, id int64, token string, lease time.Duration) (*GeminiCachedContent, string, error)
 	// CommitMutation 由 token 的持有者写入新的到期时间并清除修改意图；token 已失效或记录已删除时返回
 	// ErrGeminiCachedContentMutationConflict。
 	CommitMutation(ctx context.Context, id int64, token string, expireTime time.Time) error
@@ -138,7 +147,8 @@ type GeminiCachedContentRepository interface {
 	ReleaseMutation(ctx context.Context, id int64, token string) error
 	// ListStaleMutations 返回修改意图租约已过期的未删除记录 id。
 	ListStaleMutations(ctx context.Context, limit int) ([]int64, error)
-	SoftDelete(ctx context.Context, id int64) error
+	// DeleteMutation 仅在当前 token 匹配时软删记录并清除修改意图。
+	DeleteMutation(ctx context.Context, id int64, token string) error
 }
 
 // IsGeminiExplicitCacheAccountType 只按平台与账号类型判断是否可能支持显式缓存，适用于调度快照账号。
@@ -403,15 +413,19 @@ type GeminiCachedContentCreateRequest struct {
 	payload     map[string]any
 }
 
-// TTLSeconds 返回发往上游的整秒 TTL。
-func (r *GeminiCachedContentCreateRequest) TTLSeconds() int64 {
-	return int64(math.Ceil(r.TTL.Seconds()))
+// 缓存上游只接收整秒。先整除再进位，避免浮点丢失余数和加一秒溢出。
+func geminiCachedContentTTLSeconds(ttl time.Duration) int64 {
+	seconds := int64(ttl / time.Second)
+	if ttl%time.Second > 0 {
+		seconds++
+	}
+	return seconds
 }
 
 // TTLForAccount 返回在账号上创建缓存使用的整秒有效期。账号上限小于请求有效期时：
 // 未显式指定有效期的请求按账号上限创建，显式指定的返回 false（该账号不可用）。
 func (r *GeminiCachedContentCreateRequest) TTLForAccount(account *Account) (time.Duration, bool) {
-	ttl := time.Duration(r.TTLSeconds()) * time.Second
+	ttl := r.TTL
 	limit := account.GeminiExplicitCacheUpstreamMaxTTL()
 	if limit <= 0 || ttl <= limit {
 		return ttl, true
@@ -443,6 +457,7 @@ func ParseGeminiCachedContentCreateRequest(body []byte, now time.Time, maxTTL ti
 		return nil, err
 	}
 	ttlExplicit := ttl > 0
+	ttl = time.Duration(geminiCachedContentTTLSeconds(ttl)) * time.Second
 	if ttl == 0 {
 		ttl = geminiCachedContentDefaultTTL
 		if maxTTL > 0 && ttl > maxTTL {
@@ -471,7 +486,7 @@ func ParseGeminiCachedContentCreateRequest(body []byte, now time.Time, maxTTL ti
 	return &GeminiCachedContentCreateRequest{Model: model, TTL: ttl, DisplayName: displayName, ttlExplicit: ttlExplicit, payload: payload}, nil
 }
 
-// ParseGeminiCachedContentPatchRequest 校验更新请求，只允许修改有效期，返回新的 TTL（自 now 起算）。
+// ParseGeminiCachedContentPatchRequest 返回自 now 起算的有效期。绝对到期时间只在发送时进位。
 func ParseGeminiCachedContentPatchRequest(body []byte, updateMask string, now time.Time, maxTTL time.Duration) (time.Duration, error) {
 	payload, err := decodeGeminiCachedContentPayload(body)
 	if err != nil {
@@ -498,7 +513,7 @@ func ParseGeminiCachedContentPatchRequest(body []byte, updateMask string, now ti
 	if ttl == 0 {
 		return 0, errors.New("ttl or expireTime is required")
 	}
-	if maxTTL > 0 && ttl > maxTTL {
+	if maxTTL > 0 && geminiCachedContentTTLSeconds(ttl) > int64(maxTTL/time.Second) {
 		return 0, fmt.Errorf("ttl exceeds the maximum allowed %ds", int64(maxTTL.Seconds()))
 	}
 	return ttl, nil
@@ -539,7 +554,7 @@ func decodeGeminiCachedContentPayload(body []byte) (map[string]any, error) {
 	return payload, nil
 }
 
-// parseGeminiCachedContentExpiration 解析 ttl / expireTime（二选一），未设置时返回 0；结果向上取整到秒，与发往上游的 ttl 一致。
+// parseGeminiCachedContentExpiration 对相对 ttl 取整，保留绝对 expireTime 的精度。未设置时返回 0。
 func parseGeminiCachedContentExpiration(payload map[string]any, now time.Time) (time.Duration, error) {
 	rawTTL, hasTTL := payload["ttl"]
 	rawExpire, hasExpire := payload["expireTime"]
@@ -568,7 +583,11 @@ func parseGeminiCachedContentExpiration(payload map[string]any, now time.Time) (
 		if ttl <= 0 {
 			return 0, errors.New("expireTime must be in the future")
 		}
-		return time.Duration(math.Ceil(ttl.Seconds())) * time.Second, nil
+		// Sub 对极远的时刻会饱和；再向上取整到秒可能溢出为负数。
+		if ttl > time.Duration(geminiCachedContentMaxSeconds)*time.Second {
+			return 0, errors.New("ttl is too large")
+		}
+		return ttl, nil
 	}
 	return 0, nil
 }
@@ -585,7 +604,7 @@ func parseGoogleDurationSeconds(raw string) (time.Duration, error) {
 	if seconds <= 0 {
 		return 0, errors.New("ttl must be positive")
 	}
-	if seconds > float64(math.MaxInt64/int64(time.Second)) {
+	if seconds > float64(geminiCachedContentMaxSeconds) {
 		return 0, errors.New("ttl is too large")
 	}
 	return time.Duration(math.Ceil(seconds)) * time.Second, nil
@@ -746,41 +765,99 @@ func (s *GeminiCachedContentService) Resolve(ctx context.Context, apiKeyID int64
 	return record, nil
 }
 
-func (s *GeminiCachedContentService) Save(ctx context.Context, record *GeminiCachedContent) error {
-	return s.repo.Create(ctx, record)
-}
-
 func (s *GeminiCachedContentService) List(ctx context.Context, apiKeyID, groupID int64, beforeID int64, limit int) ([]*GeminiCachedContent, error) {
 	return s.repo.ListForOwner(ctx, apiKeyID, groupID, s.now(), beforeID, limit)
 }
 
-// GeminiCachedContentMutation 是一次已登记修改意图、尚未提交的有效期修改。持有期间同一缓存的其他修改被拒绝；
-// 未提交的修改（上游结果未知、落库失败、进程退出）在租约过期后由恢复流程把上游有效期回滚到 Baseline，不计费。
+// 无前缀的历史 token 均为 PATCH；数据库接管租约时保留 DELETE 前缀。
+const geminiCacheDeletePrefix = "delete:"
+
+// GeminiCachedContentMutation 持有一次 PATCH 或 DELETE 的排他租约。
 type GeminiCachedContentMutation struct {
 	record   *GeminiCachedContent
 	baseline time.Time
 	token    string
+	limits   *UsageKeyLimits
 }
 
-// Baseline 返回修改前的到期时间：提交前它始终是库中的到期时间。
-func (m *GeminiCachedContentMutation) Baseline() time.Time {
-	return m.baseline
+func (m *GeminiCachedContentMutation) isDelete() bool {
+	return strings.HasPrefix(m.token, geminiCacheDeletePrefix)
 }
 
-// BeginMutation 登记修改 record 有效期的意图并取得租约。同一缓存有进行中的修改，或库中到期时间已不是
-// record.ExpireTime 时返回 ErrGeminiCachedContentMutationConflict；租约已过期的遗留意图先回滚恢复再登记。
+// BeginMutation 登记有效期修改，接管时回滚至原有效期。
 func (s *GeminiCachedContentService) BeginMutation(ctx context.Context, record *GeminiCachedContent) (*GeminiCachedContentMutation, error) {
+	return s.beginMutation(ctx, record, "", 0)
+}
+
+// Only a durable wallet debit can replace the bound in the same transaction.
+type geminiFundedMutationRepository interface {
+	BeginFundedMutation(ctx context.Context, record *GeminiCachedContent, token string, lease time.Duration, amount float64) (*UsageKeyLimits, error)
+}
+
+// BeginPatch keeps the request suffix across takeovers, not the owner's nonce.
+// Publish the funding ID only on this request, never on a shared auth snapshot.
+func (s *GeminiCachedContentService) BeginPatch(ctx context.Context, record *GeminiCachedContent, gateway *GatewayService, in *RecordUsageInput) (*GeminiCachedContentMutation, error) {
+	if in == nil || !gateway.DurableUsageBillingEnabled() || (gateway.cfg != nil && gateway.cfg.RunMode == config.RunModeSimple) {
+		return s.BeginMutation(ctx, record)
+	}
+	q := in.cacheExtension
+	if q == nil || !q.matchesRecord(record) || q.leaseID != "" ||
+		!q.matches(in, in.APIKey) || in.Result.CacheStorageTokenHours != q.maxTokenHours {
+		return nil, ErrUsageBillingRequestConflict
+	}
+	amount, err := gateway.QuoteUsageCost(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	if q.subscriptionBill || amount == 0 {
+		return s.BeginMutation(ctx, record)
+	}
+	suffix, ok := strings.CutPrefix(q.requestID, GeminiCachedContentUsageRequestIDPrefix+"patch:"+record.PublicID+":")
+	if !ok || len(suffix) != 8 || !validUsageFundingAmount(amount) {
+		return nil, ErrUsageBillingRequestConflict
+	}
+	m, err := s.beginMutation(ctx, record, "bound:"+suffix+":", amount)
+	if err != nil {
+		return nil, err
+	}
+	key := *in.APIKey
+	m.limits.applyTo(&key)
+	q.leaseID = "bound:" + strconv.FormatInt(q.keyID, 10) + ":" + q.requestID
+	key.FundingLeaseID = q.leaseID
+	in.APIKey = &key
+	return m, nil
+}
+
+// BeginDeleteMutation 登记删除，接管时只能重试删除。
+func (s *GeminiCachedContentService) BeginDeleteMutation(ctx context.Context, record *GeminiCachedContent) (*GeminiCachedContentMutation, error) {
+	return s.beginMutation(ctx, record, geminiCacheDeletePrefix, 0)
+}
+
+// 活跃租约或有效期变化均视为冲突；过期的意图先恢复再尝试一次登记。
+func (s *GeminiCachedContentService) beginMutation(ctx context.Context, record *GeminiCachedContent, prefix string, amount float64) (*GeminiCachedContentMutation, error) {
 	for attempt := 0; ; attempt++ {
 		token, err := NewGeminiCachedContentPublicID()
 		if err != nil {
 			return nil, err
 		}
-		acquired, err := s.repo.BeginMutation(ctx, record.ID, record.ExpireTime, token, geminiCachedContentMutationLease)
+		token = prefix + token
+		var acquired bool
+		var limits *UsageKeyLimits
+		if amount > 0 {
+			repo, ok := s.repo.(geminiFundedMutationRepository)
+			if !ok {
+				return nil, ErrBillingServiceUnavailable
+			}
+			limits, err = repo.BeginFundedMutation(ctx, record, token, geminiCachedContentMutationLease, amount)
+			acquired = limits != nil
+		} else {
+			acquired, err = s.repo.BeginMutation(ctx, record.ID, record.ExpireTime, token, geminiCachedContentMutationLease)
+		}
 		if err != nil {
 			return nil, err
 		}
 		if acquired {
-			return &GeminiCachedContentMutation{record: record, baseline: record.ExpireTime, token: token}, nil
+			return &GeminiCachedContentMutation{record: record, baseline: record.ExpireTime, token: token, limits: limits}, nil
 		}
 		if attempt > 0 {
 			return nil, ErrGeminiCachedContentMutationConflict
@@ -795,23 +872,96 @@ func (s *GeminiCachedContentService) BeginMutation(ctx context.Context, record *
 	}
 }
 
-// CommitMutation 写入新的到期时间并清除修改意图。修改意图已不属于 m（缓存已删除或租约已被接管）时返回
-// ErrGeminiCachedContentMutationConflict；其他失败时意图保留，由恢复流程回滚上游。
-func (s *GeminiCachedContentService) CommitMutation(ctx context.Context, m *GeminiCachedContentMutation, expireTime time.Time) error {
-	if err := s.repo.CommitMutation(ctx, m.record.ID, m.token, expireTime); err != nil {
+// GeminiCacheWrite holds the local half of a successful upstream operation.
+// It is never serialized into the billing journal.
+type GeminiCacheWrite struct {
+	Record     *GeminiCachedContent
+	Mutation   *GeminiCachedContentMutation
+	ExpireTime time.Time
+	staged     bool
+}
+
+// ExtensionTokenHours bills only the increase over the locked database expiry.
+func (w *GeminiCacheWrite) ExtensionTokenHours() float64 {
+	if w.Mutation == nil {
+		return 0
+	}
+	return GeminiCachedContentStorageTokenHours(w.Record.TotalTokenCount, w.ExpireTime.Sub(w.Mutation.baseline))
+}
+
+func (w *GeminiCacheWrite) Apply(ctx context.Context, repo GeminiCachedContentRepository) error {
+	if w.Mutation == nil {
+		return repo.Create(ctx, w.Record)
+	}
+	if w.Mutation.record != w.Record || w.Mutation.isDelete() {
+		return ErrGeminiCachedContentMutationConflict
+	}
+	return repo.CommitMutation(ctx, w.Record.ID, w.Mutation.token, w.ExpireTime)
+}
+
+// PersistUsage returns a persistence error only before a confirmed journal
+// commit. A later settlement failure belongs to the existing recovery worker.
+func (s *GeminiCachedContentService) PersistUsage(ctx context.Context, gateway *GatewayService, w *GeminiCacheWrite, input *RecordUsageInput) error {
+	if w == nil || w.Record == nil || w.staged ||
+		(w.Mutation != nil && w.Mutation.isDelete()) ||
+		(input == nil && w.Mutation != nil && w.ExpireTime.After(w.Mutation.baseline)) {
+		return ErrUsageBillingRequestConflict
+	}
+	durable := input != nil && gateway.DurableUsageBillingEnabled() && (gateway.cfg == nil || gateway.cfg.RunMode != config.RunModeSimple)
+	if durable || (input != nil && input.cacheExtension != nil) {
+		r := w.Record
+		if input.User == nil || input.APIKey == nil || input.Account == nil || input.Result == nil ||
+			input.User.ID != r.UserID || input.APIKey.UserID != r.UserID || input.APIKey.ID != r.APIKeyID ||
+			input.Account.ID != r.AccountID || valueOrZero(input.APIKey.GroupID) != r.GroupID || r.PublicID == "" {
+			return ErrUsageBillingRequestConflict
+		}
+		id := input.Result.RequestID
+		if w.Mutation == nil {
+			if id != GeminiCachedContentCreateUsageRequestID(r.PublicID) {
+				return ErrUsageBillingRequestConflict
+			}
+		} else if prefix := GeminiCachedContentUsageRequestIDPrefix + "patch:" + r.PublicID + ":"; !strings.HasPrefix(id, prefix) || len(id) == len(prefix) {
+			return ErrUsageBillingRequestConflict
+		}
+		if q := input.cacheExtension; q != nil {
+			if !q.matches(input, input.APIKey) || w.Mutation == nil || w.Mutation.record != r || !q.matchesRecord(r) ||
+				!q.baseline.Equal(w.Mutation.baseline) ||
+				w.ExpireTime.After(q.limit) || input.Result.CacheStorageTokenHours != w.ExtensionTokenHours() {
+				return ErrUsageBillingRequestConflict
+			}
+		}
+	}
+	if durable {
+		err := gateway.RecordUsage(context.WithValue(ctx, geminiCacheWriteKey{}, w), input)
+		if !w.staged {
+			if err == nil {
+				return ErrUsageBillingOutcomeUnknown
+			}
+			return err
+		}
+		if err != nil {
+			logger.FromContext(ctx).Warn("gemini.cached_content.settlement_pending", zap.Int64("account_id", w.Record.AccountID), zap.Error(err))
+		}
+	} else if err := w.Apply(ctx, s.repo); err != nil {
 		return err
 	}
-	m.record.ExpireTime = expireTime
-	m.record.UpdatedAt = s.now()
+	if w.Mutation != nil {
+		w.Record.ExpireTime = w.ExpireTime
+		w.Record.UpdatedAt = s.now()
+	}
 	return nil
 }
 
-// ReleaseMutation 放弃修改并清除修改意图，用于上游明确未改变有效期的情形。
+func (w *GeminiCacheWrite) Staged() bool { return w.staged }
+
+type geminiCacheWriteKey struct{}
+
+// ReleaseMutation 在明确未变更或成功回滚后释放租约。
 func (s *GeminiCachedContentService) ReleaseMutation(ctx context.Context, m *GeminiCachedContentMutation) error {
 	return s.repo.ReleaseMutation(ctx, m.record.ID, m.token)
 }
 
-// RecoverStaleMutations 回滚恢复一批租约已过期的修改意图，返回完成恢复的数量。
+// RecoverStaleMutations 恢复一批租约已过期的修改意图，返回完成恢复的数量。
 func (s *GeminiCachedContentService) RecoverStaleMutations(ctx context.Context) (int, error) {
 	listCtx, cancel := context.WithTimeout(ctx, geminiCachedContentMutationRecoveryTimeout)
 	ids, err := s.repo.ListStaleMutations(listCtx, geminiCachedContentMutationRecoveryBatch)
@@ -841,33 +991,31 @@ func (s *GeminiCachedContentService) RecoverStaleMutations(ctx context.Context) 
 	return recovered, errors.Join(errs...)
 }
 
-// recoverStaleMutation 接管 id 上租约已过期的修改意图，把上游有效期回滚到库中的到期时间后清除意图；
-// 库中到期时间已到时删除上游缓存与本地记录。没有可接管的意图时返回 false；回滚失败时意图保留，
-// 本次接管取得的新租约（geminiCachedContentMutationLease）过期后重试，期间同一缓存的修改返回 409。
+// recoverStaleMutation 接管过期意图，失败时保留新租约等待下一轮恢复。
 func (s *GeminiCachedContentService) recoverStaleMutation(ctx context.Context, id int64) (bool, error) {
-	token, err := NewGeminiCachedContentPublicID()
+	raw, err := NewGeminiCachedContentPublicID()
 	if err != nil {
 		return false, err
 	}
-	record, err := s.repo.TakeOverStaleMutation(ctx, id, token, geminiCachedContentMutationLease)
+	record, token, err := s.repo.TakeOverStaleMutation(ctx, id, raw, geminiCachedContentMutationLease)
 	if err != nil || record == nil {
 		return false, err
 	}
-	forget, err := s.rollbackUpstream(ctx, record)
+	mutation := &GeminiCachedContentMutation{record: record, baseline: record.ExpireTime, token: token}
+	forget, err := s.recoverUpstream(ctx, mutation)
 	if err != nil {
 		return false, err
 	}
 	if forget {
-		return true, s.repo.SoftDelete(ctx, record.ID)
+		return true, s.DeleteMutation(ctx, record, mutation)
 	}
-	return true, s.repo.ReleaseMutation(ctx, record.ID, token)
+	return true, s.ReleaseMutation(ctx, mutation)
 }
 
-// rollbackUpstream 把上游有效期改回 record.ExpireTime，剩余不足 1 秒时删除上游缓存；
-// 返回 true 表示上游缓存已不存在、或已没有凭据可触达（持有账号已删除），本地记录应移除。
-// 持有账号存在但当前不支持显式缓存时不改动上游，修改意图保留到账号恢复后重试；账号可用时总是先向上游回滚。
-// 两种情况下只要 mutationUpstreamMustHaveExpired 成立（上游缓存必已自行过期），本地记录直接作废，不再重试。
-func (s *GeminiCachedContentService) rollbackUpstream(ctx context.Context, record *GeminiCachedContent) (bool, error) {
+// recoverUpstream 只在恢复 PATCH 且剩余至少一秒时还原有效期，否则重试删除。
+// 确认资源或账号已删除、或已过最长存活界限时返回 true，允许按当前租约回收本地记录。
+func (s *GeminiCachedContentService) recoverUpstream(ctx context.Context, mutation *GeminiCachedContentMutation) (bool, error) {
+	record := mutation.record
 	account, err := s.boundAccount(ctx, record)
 	if errors.Is(err, errGeminiCachedContentAccountUnsupported) || errors.Is(err, ErrGeminiCachedContentRouteMismatch) {
 		if s.mutationUpstreamMustHaveExpired(record) {
@@ -883,8 +1031,9 @@ func (s *GeminiCachedContentService) rollbackUpstream(ctx context.Context, recor
 		logger.LegacyPrintf("service.gemini_cached_content", "Warning: gemini cached content %d (upstream %s) has a pending mutation but account %d no longer exists; dropping the local record without touching upstream", record.ID, record.UpstreamName, record.AccountID)
 		return true, nil
 	}
-	remaining := record.ExpireTime.Sub(s.now())
-	if remaining < time.Second {
+	remaining := mutation.baseline.Sub(s.now())
+	deleting := mutation.isDelete() || remaining < time.Second
+	if deleting {
 		err = s.DeleteUpstream(ctx, account, record)
 	} else {
 		_, err = s.PatchUpstream(ctx, account, record, remaining)
@@ -895,12 +1044,12 @@ func (s *GeminiCachedContentService) rollbackUpstream(ctx context.Context, recor
 	}
 	if err != nil {
 		if s.mutationUpstreamMustHaveExpired(record) {
-			logger.LegacyPrintf("service.gemini_cached_content", "Warning: gemini cached content %d (upstream %s) rollback keeps failing on account %d but the upstream cache has expired since; dropping the local record: %v", record.ID, record.UpstreamName, record.AccountID, err)
+			logger.LegacyPrintf("service.gemini_cached_content", "Warning: gemini cached content %d (upstream %s) mutation recovery keeps failing on account %d but the upstream cache has expired since; dropping the local record: %v", record.ID, record.UpstreamName, record.AccountID, err)
 			return true, nil
 		}
 		return false, err
 	}
-	return remaining < time.Second, nil
+	return deleting, nil
 }
 
 // mutationUpstreamMustHaveExpired 判断 record 上未完成修改所涉及的上游缓存是否必已自行过期：
@@ -916,8 +1065,11 @@ func (s *GeminiCachedContentService) mutationUpstreamMustHaveExpired(record *Gem
 	return s.now().After(record.ExpireTime.Add(maxTTL + geminiCachedContentMutationAbandonGrace))
 }
 
-func (s *GeminiCachedContentService) Forget(ctx context.Context, record *GeminiCachedContent) error {
-	return s.repo.SoftDelete(ctx, record.ID)
+func (s *GeminiCachedContentService) DeleteMutation(ctx context.Context, record *GeminiCachedContent, mutation *GeminiCachedContentMutation) error {
+	if mutation == nil || mutation.record != record || mutation.token == "" {
+		return ErrGeminiCachedContentMutationConflict
+	}
+	return s.repo.DeleteMutation(ctx, record.ID, mutation.token)
 }
 
 // BoundAccount returns nil for removed or unsupported accounts; route mismatch
@@ -945,6 +1097,9 @@ func (s *GeminiCachedContentService) boundAccount(ctx context.Context, record *G
 	}
 	if account == nil {
 		return nil, nil
+	}
+	if !accountAllowedByAPIKeyGroup(ctx, account) {
+		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
 	if !record.MatchesAccountRoute(account) {
 		return nil, ErrGeminiCachedContentRouteMismatch
@@ -1021,7 +1176,7 @@ func (s *GeminiCachedContentService) CreateUpstream(ctx context.Context, account
 		payload[k] = v
 	}
 	payload["model"] = upstreamModel
-	payload["ttl"] = fmt.Sprintf("%ds", int64(math.Ceil(ttl.Seconds())))
+	payload["ttl"] = fmt.Sprintf("%ds", geminiCachedContentTTLSeconds(ttl))
 	payload["displayName"] = geminiCachedContentUpstreamTagPrefix + publicID
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -1055,7 +1210,7 @@ func (s *GeminiCachedContentService) PatchUpstream(ctx context.Context, account 
 	if err != nil {
 		return nil, err
 	}
-	seconds := int64(math.Ceil(ttl.Seconds()))
+	seconds := geminiCachedContentTTLSeconds(ttl)
 	body, _ := json.Marshal(map[string]any{"ttl": fmt.Sprintf("%ds", seconds)})
 	respBody, err := s.doUpstream(WithGeminiCachedContentBound(ctx, record), account, http.MethodPatch, resourceURL+"?updateMask=ttl", body, geminiCachedContentMutationUpstreamTimeout)
 	if err != nil {
@@ -1103,10 +1258,15 @@ func geminiCachedContentNotSent(err error) error {
 // doUpstream 调用上游缓存接口并返回 2xx 响应体，单次调用不超过 timeout。上游调用与客户端连接脱钩：客户端断开不会中途取消
 // 已发出的创建 / 修改，调用方据结果完成落库、计费或清理。请求发出前的失败包装为 ErrGeminiCachedContentRequestNotSent。
 func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Account, method, target string, body []byte, timeout time.Duration) ([]byte, error) {
+	if !accountAllowedByAPIKeyGroup(ctx, account) {
+		return nil, geminiCachedContentNotSent(ErrAPIKeyPrimaryGroupRequired)
+	}
 	if s.compat == nil || s.compat.httpUpstream == nil {
 		return nil, geminiCachedContentNotSent(errors.New("gemini upstream client not configured"))
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	base, release := detachAPIKeyUpstreamContext(ctx)
+	defer release()
+	ctx, cancel := context.WithTimeout(base, timeout)
 	defer cancel()
 	var reader io.Reader
 	if body != nil {
@@ -1144,6 +1304,9 @@ func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Ac
 	}
 	if bound := geminiCachedContentBindingFromContext(ctx); bound != nil && !bound.MatchesAccountRoute(account) {
 		return nil, geminiCachedContentNotSent(ErrGeminiCachedContentRouteMismatch)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, geminiCachedContentNotSent(err)
 	}
 	resp, err := s.compat.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	if err != nil {

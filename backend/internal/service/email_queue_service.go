@@ -11,17 +11,19 @@ import (
 
 // Task type constants
 const (
-	TaskTypeVerifyCode    = "verify_code"
-	TaskTypePasswordReset = "password_reset"
+	TaskTypeTeamInvitation = "team_invitation"
+	TaskTypeVerifyCode     = "verify_code"
+	TaskTypePasswordReset  = "password_reset"
 )
 
 // EmailTask 邮件发送任务
 type EmailTask struct {
-	Email    string
-	SiteName string
-	TaskType string // "verify_code" or "password_reset"
-	ResetURL string // Only used for password_reset task type
-	Locale   string // Optional Accept-Language locale hint
+	Email      string
+	SiteName   string
+	TaskType   string
+	invitation *teamInviteJob
+	ResetURL   string // Only used for password_reset task type
+	Locale     string // Optional Accept-Language locale hint
 }
 
 // EmailQueueService 异步邮件队列服务
@@ -82,6 +84,8 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 	defer cancel()
 
 	switch task.TaskType {
+	case TaskTypeTeamInvitation:
+		task.invitation.run(ctx, s.emailService)
 	case TaskTypeVerifyCode:
 		if err := s.emailService.SendVerifyCode(ctx, task.Email, task.SiteName, task.Locale); err != nil {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send verify code to %s: %v", workerID, task.Email, err)

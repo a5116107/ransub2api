@@ -615,7 +615,7 @@ validate_version() {
 get_current_version() {
     if [ -f "$INSTALL_DIR/sub2api" ]; then
         # Use grep -E for better compatibility (works on macOS and Linux)
-        "$INSTALL_DIR/sub2api" --version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -1 || echo "unknown"
+        "$INSTALL_DIR/sub2api" --version 2>&1 | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+(-ransub\.[1-9][0-9]*)?' | head -1 || echo "unknown"
     else
         echo "not_installed"
     fi
@@ -661,6 +661,16 @@ download_and_extract() {
     print_info "$(msg 'extracting')"
     tar -xzf "$TEMP_DIR/$archive_name" -C "$TEMP_DIR"
 
+    # Validate the worker package before replacing an existing installation.
+    local enroll_site=false
+    if [ -n "${SUB2API_LB_SITE:-}" ] || { [ -d /etc/sub2api-lb ] && [ -f "$TEMP_DIR/deploy/lb-controller/enroll.py" ]; }; then
+        if [ -z "${expected_checksum:-}" ] || [ ! -f "$TEMP_DIR/deploy/lb-controller/enroll.py" ]; then
+            print_error "This release does not contain a verified load-balancer worker package"
+            return 1
+        fi
+        enroll_site=true
+    fi
+
     # Create install directory
     mkdir -p "$INSTALL_DIR"
 
@@ -671,6 +681,15 @@ download_and_extract() {
     # Copy deploy files if they exist in the archive
     if [ -d "$TEMP_DIR/deploy" ]; then
         cp -r "$TEMP_DIR/deploy/"* "$INSTALL_DIR/" 2>/dev/null || true
+    fi
+
+    # Adopt only an existing write-enabled inventory, or an explicitly selected site.
+    if [ "$enroll_site" = true ]; then
+        local -a enrollment_args=(--version "$version_num" --archive "$TEMP_DIR/$archive_name" --binary "$INSTALL_DIR/sub2api")
+        if [ -n "${SUB2API_LB_SITE:-}" ]; then
+            enrollment_args+=(--site "$SUB2API_LB_SITE")
+        fi
+        python3 "$TEMP_DIR/deploy/lb-controller/enroll.py" "${enrollment_args[@]}" || return 1
     fi
 
     print_success "$(msg 'binary_installed') $INSTALL_DIR/sub2api"
@@ -912,7 +931,7 @@ upgrade() {
     print_info "$(msg 'upgrading')"
 
     # Get current version
-    CURRENT_VERSION=$("$INSTALL_DIR/sub2api" --version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown")
+    CURRENT_VERSION=$(get_current_version)
     print_info "$(msg 'current_version'): $CURRENT_VERSION"
 
     # Stop service

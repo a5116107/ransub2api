@@ -8,7 +8,7 @@
 |---|---|
 | 自有仓库／稳定线 | `a5116107/ransub2api`／`production` |
 | 跟进上游 | `ranxi2001/sub2api`；上游跟踪不等于自动采用或部署 |
-| 唯一工作区 | `H:/Root/jiaoben/01_AI接口与网关/sub2api` |
+| 唯一工作区 | `C:/Users/Administrator/workspaces/ransub2api` |
 | 技术栈 | Go 后端（版本取 `backend/go.mod`）＋Vue3/pnpm |
 | 数据服务 | 本项目独立 PostgreSQL 18＋Redis 8，与生产及其他项目隔离 |
 
@@ -21,7 +21,7 @@
 也不复用其他项目的 `8080`。管理员凭据仅保存在本机 `.env.local`，不写入文档或提交。
 
 ```powershell
-cd H:\Root\jiaoben\01_AI接口与网关\sub2api
+cd C:\Users\Administrator\workspaces\ransub2api
 # 使用与本次验证发行版一致的镜像；保留原数据库／缓存目录。
 docker compose --project-name ransub2api-local --env-file deploy/.env.local `
   -f deploy/docker-compose.local.yml -f deploy/docker-compose.override.yml up -d

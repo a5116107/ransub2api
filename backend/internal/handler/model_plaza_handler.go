@@ -198,14 +198,14 @@ func filterPlazaVisibleGroups(
 }
 
 // toLocalizedModelPlazaGroups 本地化可见分组，同时保留用户模型限制。
-func toLocalizedModelPlazaGroups(visible []service.PlazaGroup, userRates map[int64]float64, acceptLanguage string, deniedByGroup ...map[int64][]string) []modelPlazaGroup {
+func toLocalizedModelPlazaGroups(visible []service.PlazaGroup, userRates map[int64]float64, acceptLanguage string, deniedByGroup map[int64][]string) []modelPlazaGroup {
 	out := make([]modelPlazaGroup, 0, len(visible))
 	for i := range visible {
-		var denied []string
-		if len(deniedByGroup) > 0 {
-			denied = deniedByGroup[0][visible[i].ID]
-		}
+		denied := deniedByGroup[visible[i].ID]
 		group := toModelPlazaGroupDTO(&visible[i], userRates, denied)
+		if len(denied) > 0 && len(group.Models) == 0 {
+			continue
+		}
 		group.Name, group.Description = visible[i].I18n.Localize(acceptLanguage, group.Name, group.Description)
 		out = append(out, group)
 	}

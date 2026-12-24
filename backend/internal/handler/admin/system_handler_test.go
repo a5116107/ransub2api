@@ -18,6 +18,7 @@ import (
 )
 
 type systemHandlerUpdateServiceStub struct {
+	status                service.UpdateStatus
 	performErr            error
 	updateInfo            *service.UpdateInfo
 	checkErr              error
@@ -34,6 +35,58 @@ type systemHandlerUpdateServiceStub struct {
 	rollbackVersions      []service.RollbackVersion
 	rollbackVersionsErr   error
 	rollbackVersionsCall  int
+}
+
+func (s *systemHandlerUpdateServiceStub) GetUpdateStatus() service.UpdateStatus {
+	return s.status
+}
+
+func TestSystemHandlerGetVersionReportsManagedSite(t *testing.T) {
+	for _, socket := range []string{"", "relative.sock", "/run/sub2api-lb/controller.sock"} {
+		t.Setenv("SUB2API_LB_SOCKET", socket)
+		router := gin.New()
+		h := &SystemHandler{updateSvc: &systemHandlerUpdateServiceStub{}}
+		router.GET("/version", h.GetVersion)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/version", nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		var body struct {
+			Data struct {
+				Managed *bool `json:"managed_site"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		require.NotNil(t, body.Data.Managed)
+		require.Equal(t, socket != "", *body.Data.Managed)
+		require.NotContains(t, w.Body.String(), ".sock")
+	}
+}
+
+func TestSystemHandlerGetVersionIncludesLiveUpdateStatus(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, status := range []service.UpdateStatus{
+		{Version: "1.0.0"},
+		{Version: "1.0.0", Operation: "update", InProgress: true},
+		{Version: "1.0.0", Operation: "rollback", RestartRequired: true},
+	} {
+		t.Run(status.Operation, func(t *testing.T) {
+			svc := &systemHandlerUpdateServiceStub{status: status, checkErr: errors.New("release lookup unavailable")}
+			handler := NewSystemHandler(svc, nil)
+			router := gin.New()
+			router.GET("/version", handler.GetVersion)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/version", nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			var body struct {
+				Data service.UpdateStatus `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			require.Equal(t, status, body.Data)
+			require.Contains(t, w.Body.String(), `"in_progress":`)
+			require.Contains(t, w.Body.String(), `"restart_required":`)
+			require.Empty(t, svc.checkForces, "status must not depend on GitHub or release caches")
+		})
+	}
 }
 
 func (s *systemHandlerUpdateServiceStub) CheckUpdate(_ context.Context, force bool) (*service.UpdateInfo, error) {

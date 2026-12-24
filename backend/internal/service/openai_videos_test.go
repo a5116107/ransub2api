@@ -39,6 +39,50 @@ func TestOpenAIVideoRequestValidation(t *testing.T) {
 	require.Equal(t, []string{"https://example.com/ref.png"}, info.InputImageURLs)
 }
 
+func TestOpenAIVideoReceiptIdentity(t *testing.T) {
+	task := &VideoTask{TaskID: "public"}
+	for _, body := range []string{
+		`{"request_id":"public","status":"completed"}`,
+		`{"id":"other","request_id":"public","status":"completed"}`,
+		`{"id":"public","id":"other","status":"completed"}`,
+		`{"id":"public","status":"completed","data":{"task_id":"other"}}`,
+		`{"id":"public","status":"failed","data":{"status":"completed"}}`,
+		`{"id":"public","status":"completed","billable":true,"billable":false}`,
+		`{"id":"public","request_id":"trace","request_id":"other","status":"completed"}`,
+	} {
+		_, err := ParseVideoTaskReceipt(task, OpenAIVideoEndpointStatus, []byte(body))
+		require.Error(t, err, body)
+	}
+	body := []byte(`{"id":"public","request_id":"trace","status":"completed","size":"720p"}`)
+	receipt, err := ParseVideoTaskReceipt(task, OpenAIVideoEndpointStatus, body)
+	require.NoError(t, err)
+	require.Equal(t, "completed", receipt.Status)
+	require.Equal(t, "720p", *receipt.Resolution)
+	_, err = ParseVideoTaskReceipt(task, MiniMaxH3EndpointStatus, body)
+	require.Error(t, err, "other providers still match request_id")
+}
+
+func TestOpenAIVideoPriceDimensions(t *testing.T) {
+	for _, tc := range []struct{ fields, tier string }{
+		{`"resolution":"4K"`, "4k"},
+		{`"size":"2160x3840"`, "4k"},
+		{`"size":"1920x1080","resolution_name":"fhd"`, "1080p"},
+		{`"resolution":"unpriced"`, ""},
+		{`"size":"0x720"`, ""},
+		{`"size":"1280x720","resolution":"1080p"`, ""},
+	} {
+		t.Run(tc.fields, func(t *testing.T) {
+			info, err := ParseOpenAIVideoRequest("application/json", []byte(`{"model":"fixture-video","seconds":5,`+tc.fields+`}`))
+			if tc.tier == "" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.tier, info.Resolution)
+		})
+	}
+}
+
 func TestOpenAIVideoRejectsAmbiguousModerationJSON(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -274,6 +318,30 @@ func TestOpenAIVideoChannelPrice(t *testing.T) {
 			result := &OpenAIForwardResult{ResponseID: openAIVideoTaskPrefix + "2014b840-5350-4000-8000-100f38f89d5c",
 				VideoCount: 1, VideoDurationSeconds: 30, VideoResolution: "720p"}
 			require.InDelta(t, tc.want, svc.calculateOpenAIVideoCost(context.Background(), "video-model", key, result, 1).ActualCost, 1e-9)
+		})
+	}
+}
+
+func TestOpenAIVideoAdmissionPriceByTier(t *testing.T) {
+	unit := .25
+	for _, tc := range []struct {
+		mode BillingMode
+		want float64
+	}{{BillingModeVideo, 3.75}, {BillingModePerRequest, .25}} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			group := &Group{ID: 7, Platform: PlatformOpenAI, ModelPricing: []ChannelModelPricing{{
+				Models: []string{"fixture"}, BillingMode: tc.mode, Intervals: []PricingInterval{{TierLabel: "720p", PerRequestPrice: &unit}},
+			}}}
+			key := &APIKey{Group: group, GroupID: &group.ID}
+			svc := &OpenAIGatewayService{resolver: NewModelPricingResolver(nil, nil)}
+			cost, err := svc.videoAdmissionCost(context.Background(), key, "fixture", "720p", 15, .8)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cost.TotalCost)
+			require.InDelta(t, tc.want*.8, cost.ActualCost, 1e-8)
+			for _, tier := range []string{"4k", "unknown"} {
+				_, err = svc.videoAdmissionCost(context.Background(), key, "fixture", tier, 15, 1)
+				require.ErrorIs(t, err, ErrModelPricingUnavailable)
+			}
 		})
 	}
 }

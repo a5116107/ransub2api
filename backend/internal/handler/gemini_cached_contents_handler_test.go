@@ -56,8 +56,8 @@ func (r *geminiCachedContentHandlerRepoStub) BeginMutation(context.Context, int6
 	return true, nil
 }
 
-func (r *geminiCachedContentHandlerRepoStub) TakeOverStaleMutation(context.Context, int64, string, time.Duration) (*service.GeminiCachedContent, error) {
-	return nil, nil
+func (r *geminiCachedContentHandlerRepoStub) TakeOverStaleMutation(context.Context, int64, string, time.Duration) (*service.GeminiCachedContent, string, error) {
+	return nil, "", nil
 }
 
 func (r *geminiCachedContentHandlerRepoStub) CommitMutation(context.Context, int64, string, time.Time) error {
@@ -72,8 +72,14 @@ func (r *geminiCachedContentHandlerRepoStub) ListStaleMutations(context.Context,
 	return nil, nil
 }
 
-func (r *geminiCachedContentHandlerRepoStub) SoftDelete(context.Context, int64) error {
-	return nil
+func (r *geminiCachedContentHandlerRepoStub) DeleteMutation(_ context.Context, id int64, _ string) error {
+	for i, record := range r.records {
+		if record.ID == id {
+			r.records = append(r.records[:i], r.records[i+1:]...)
+			return nil
+		}
+	}
+	return service.ErrGeminiCachedContentMutationConflict
 }
 
 func newGeminiCachedContentHandlerForTest(repo *geminiCachedContentHandlerRepoStub) *GatewayHandler {

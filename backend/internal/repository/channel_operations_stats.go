@@ -53,26 +53,35 @@ const operationsQualityClassification = qualityRoundClassification + `, classifi
  SELECT * FROM quality_classified WHERE ($7='' OR measured_model=$7)
 )`
 
-const qualityRoundClassification = `), model_sets AS (
- SELECT scoped.*,
- CASE WHEN jsonb_typeof(pelican_config->'parallel_count')='number' AND (pelican_config->>'parallel_count') ~ '^[1-8]$'
-  THEN (pelican_config->>'parallel_count')::int END AS expected_probes,
- CASE WHEN NOT (pelican_config ? 'model_ids') THEN jsonb_build_array(measured_model)
-  WHEN jsonb_typeof(pelican_config->'model_ids')='array' THEN
-   CASE WHEN jsonb_array_length(pelican_config->'model_ids') BETWEEN 1 AND 50 THEN pelican_config->'model_ids' END
+// Expand each retained config once, then pass only the frozen classification
+// fields to the sort. OFFSET 0 prevents PostgreSQL from inlining the JSON
+// expressions into every aggregate and per-model array check.
+const qualityRoundClassification = `), frozen AS (
+ SELECT account_id,plan_id,id,created_at,quality_round_id,measured_model,quality_action,status,error_message,
+ quality_judgment->>'verdict' AS verdict,pelican_config #> '{}' AS config
+ FROM scoped OFFSET 0
+), model_sets AS (
+ SELECT account_id,plan_id,id,created_at,quality_round_id,measured_model,quality_action,status,error_message,verdict,
+ config->>'quality_429_streak' AS streak,config @> '{"quality_429_streak":3,"quality_http_status":429}' AS rate_limited,
+ COALESCE(config->>'question_kind','')<>'random_reasoning' AS independent,config->'quality_batch'->>'decision' AS batch_decision,
+ CASE WHEN jsonb_typeof(config->'parallel_count')='number' AND (config->>'parallel_count') ~ '^[1-8]$'
+  THEN (config->>'parallel_count')::int END AS expected_probes,
+ CASE WHEN NOT (config ? 'model_ids') THEN jsonb_build_array(measured_model)
+  WHEN jsonb_typeof(config->'model_ids')='array' THEN
+   CASE WHEN jsonb_array_length(config->'model_ids') BETWEEN 1 AND 50 THEN config->'model_ids' END
   END AS expected_models
- FROM scoped
+ FROM frozen OFFSET 0
 ), rounds AS (
  SELECT account_id,plan_id,COALESCE(NULLIF(quality_round_id,''),'legacy-'||id::text) AS round_key,measured_model,
  max(id) AS id,max(created_at) AS observed_at,count(*) AS probes,
- max(CASE pelican_config->>'quality_429_streak' WHEN '3' THEN 3 WHEN '2' THEN 2 WHEN '1' THEN 1 ELSE 0 END) AS quality_429_streak,
- count(*) FILTER(WHERE status='success' AND quality_judgment->>'verdict'='correct') AS passed_probes,
+ max(CASE streak WHEN '3' THEN 3 WHEN '2' THEN 2 WHEN '1' THEN 1 ELSE 0 END) AS quality_429_streak,
+ count(*) FILTER(WHERE status='success' AND verdict='correct') AS passed_probes,
  count(*) FILTER(WHERE status='skipped') AS skipped_probes,
- bool_or(COALESCE(status='failed' AND (pelican_config @> '{"quality_429_streak":3,"quality_http_status":429}' OR quality_judgment->>'verdict'='incorrect' AND error_message IN ('answer_mismatch','state_degraded')
- AND (COALESCE(pelican_config->>'question_kind','')<>'random_reasoning' OR pelican_config->'quality_batch'->>'decision'='peer_passed'))
+ bool_or(COALESCE(status='failed' AND (rate_limited OR verdict='incorrect' AND error_message IN ('answer_mismatch','state_degraded')
+ AND (independent OR batch_decision='peer_passed'))
  AND quality_action NOT IN ('','stale_run','comparison_pending') AND quality_round_id<>'',false)) AS degraded,
- bool_and(COALESCE(status='success' AND quality_judgment->>'verdict'='correct'
- AND (COALESCE(pelican_config->>'question_kind','')<>'random_reasoning' OR pelican_config->'quality_batch'->>'decision'='passed')
+ bool_and(COALESCE(status='success' AND verdict='correct'
+ AND (independent OR batch_decision='passed')
  AND quality_action NOT IN ('','stale_run','comparison_pending') AND quality_round_id<>'',false)) AS passed,
  bool_and(expected_probes IS NOT NULL) AND min(expected_probes)=max(expected_probes) AS valid_count,
  CASE WHEN bool_and(expected_probes IS NOT NULL) AND min(expected_probes)=max(expected_probes)

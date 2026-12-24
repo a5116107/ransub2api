@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -122,8 +123,8 @@ func (g profitGatewayFixture) sendWS(t *testing.T, ctx context.Context, key, ses
 			break
 		}
 		require.True(t, gjson.ValidBytes(event))
-		events.Write(event)
-		events.WriteByte('\n')
+		_, _ = events.Write(event)
+		_ = events.WriteByte('\n')
 		kind := gjson.GetBytes(event, "type").String()
 		if disconnect != nil && kind == "response.output_text.delta" {
 			break
@@ -927,7 +928,11 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 								t.Errorf("accept websocket: %v", err)
 								return
 							}
-							defer peer.CloseNow()
+							defer func() {
+								if err := peer.CloseNow(); err != nil && !errors.Is(err, net.ErrClosed) {
+									t.Errorf("close websocket: %v", err)
+								}
+							}()
 							_, raw, err = peer.Read(ctx)
 							// A native turn takes its slot using the actual handshake credential.
 							// Capacity or an unconfirmed turn can stop it before response.create.
@@ -1004,7 +1009,10 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 								return
 							}
 							w.Header().Set("Content-Type", "text/event-stream")
-							w.(http.Flusher).Flush()
+							if err := http.NewResponseController(w).Flush(); err != nil {
+								t.Errorf("flush first headers: %v", err)
+								return
+							}
 							if interrupt == "empty" {
 								return
 							}
@@ -1110,7 +1118,9 @@ func TestProfitOperationsHTTPSubmittedRetries(t *testing.T) {
 								err = peer.Write(ctx, coderws.MessageText, []byte(event))
 							} else {
 								_, err = fmt.Fprintf(w, "data: %s\n\n", event)
-								w.(http.Flusher).Flush()
+								if err == nil {
+									err = http.NewResponseController(w).Flush()
+								}
 							}
 							if err != nil {
 								t.Errorf("send response via %s: %v", name, err)

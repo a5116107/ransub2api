@@ -80,6 +80,35 @@ jobs:
           git fetch --no-tags --depth=1 origin "$baseline"
           git show "$baseline:$target" > "$target"
           test "$(git hash-object "$target")" = "$expected"
+          if [ "$MODE" = red-retirement ]; then
+            # This baseline predates the unrelated helper referenced by the current test fixture.
+            if grep -q 'func (s \*SchedulerSnapshotService) hydrateSelectedAccount' "$target"; then
+              echo 'unexpected hydration helper in retired-group baseline'
+              exit 1
+            fi
+            cat >> "$target" <<'EOF'
+
+          // hydrateSelectedAccount is required by the current test fixture, independently of retirement behavior.
+          func (s *SchedulerSnapshotService) hydrateSelectedAccount(ctx context.Context, account *Account) (*Account, error) {
+              if s == nil || account == nil {
+                  return account, nil
+              }
+              hydrated, err := s.GetAccount(ctx, account.ID)
+              if err != nil {
+                  return nil, err
+              }
+              if hydrated == nil {
+                  return nil, fmt.Errorf("selected account %d not found during hydration", account.ID)
+              }
+              return hydrated, nil
+          }
+          EOF
+            test "$(grep -c 'func (s \*SchedulerSnapshotService) hydrateSelectedAccount' "$target")" -eq 1
+            if grep -q 'retiredGroups' "$target"; then
+              echo 'retired-group optimization unexpectedly present in RED baseline'
+              exit 1
+            fi
+          fi
           printf '%s %s %s\n' "$baseline" "$target" "$expected" | tee evidence/baseline.txt
           git diff --stat
       - name: Exact head unit safety and race checks

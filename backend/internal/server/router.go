@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -67,11 +68,19 @@ func SetupRouter(
 	}
 	r.Use(middleware2.RequestTiming(connectionRecorder))
 	r.Use(middleware2.CORS(cfg.CORS))
-	r.Use(middleware2.SecurityHeaders(cfg.Security.CSP, func() []string {
-		if p := cachedFrameOrigins.Load(); p != nil {
-			return *p
+	r.Use(middleware2.SecurityHeaders(cfg.Security.CSP, func(c *gin.Context) []string {
+		origins := *cachedFrameOrigins.Load()
+		if apiKeyService == nil || apiKeyService.AppOAuth == nil || c.Request.Method != "GET" ||
+			strings.HasPrefix(c.Request.URL.Path, "/api/") || !strings.Contains(c.GetHeader("Accept"), "text/html") {
+			return origins
 		}
-		return nil
+		ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
+		defer cancel()
+		extra, err := apiKeyService.AppOAuth.FrameOrigins(ctx, c.Request.Host)
+		if err != nil || len(extra) == 0 {
+			return origins
+		}
+		return append(origins[:len(origins):len(origins)], extra...)
 	}))
 	r.Use(middleware2.ServerTiming(cfg.Server.EnableServerTiming))
 	// Run before embedded HTML and business handlers. Verified serverless IPs
@@ -166,7 +175,10 @@ func registerRoutes(
 
 	// 注册各模块路由
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter)
-	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
+	if apiKeyService != nil && apiKeyService.AppOAuth != nil {
+		routes.RegisterAppOAuth(v1, apiKeyService.AppOAuth, h, jwtAuth, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter, redisClient)
+	}
+	routes.RegisterUserRoutes(v1, h, jwtAuth, optionalJWTAuth, auditLog, settingService, panelRateLimiter)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	routes.RegisterPublicPelicanShowcaseRoutes(v1, h, apiKeyAuth, panelRateLimiter)
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter)

@@ -19,6 +19,8 @@ import (
 	"go.uber.org/zap"
 )
 
+const AppPrincipalKey = "oauth.principal"
+
 const maxAPIKeyAuthorizationHeaderBytes = service.MaxAPIKeyCredentialBytes + 128
 
 // statusClientClosedRequest 非标准状态码 499：客户端在响应前断开。
@@ -39,6 +41,35 @@ func NewAPIKeyAuthMiddleware(apiKeyService *service.APIKeyService, subscriptionS
 // usage 允许过期/配额耗尽的 Key 查询自身用量，billing 用于读取当前 Key 的倍率配置，
 // 异步生图查询允许已耗尽额度的 Key 拉取自身任务结果。
 func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config) gin.HandlerFunc {
+	return apiKeyAuthWithVideos(apiKeyService, subscriptionService, cfg, nil)
+}
+
+func ProvideVideoAwareKeyAuth(keys *service.APIKeyService, subs *service.SubscriptionService, cfg *config.Config, videos service.VideoPrechargeRepository) APIKeyAuthMiddleware {
+	return APIKeyAuthMiddleware(apiKeyAuthWithVideos(keys, subs, cfg, videos))
+}
+
+type prepaidVideoRead struct{}
+
+// PrepaidVideoRead reuses only the server-side lookup for this exact request.
+func PrepaidVideoRead(ctx context.Context, key *service.APIKey, taskID string) (*service.VideoPrecharge, bool) {
+	v, _ := ctx.Value(prepaidVideoRead{}).(*service.VideoPrecharge)
+	if v == nil || key == nil || v.Task.UserID != key.UserID || v.Task.APIKeyID != key.ID || v.Task.TaskID != taskID {
+		return nil, false
+	}
+	return v, true
+}
+
+func prepaidLookupID(c *gin.Context) string {
+	if c.Request.Method == http.MethodGet {
+		switch c.FullPath() {
+		case "/v1/videos/:request_id", "/videos/:request_id", "/v1/videos/:request_id/content", "/videos/:request_id/content":
+			return c.Param("request_id")
+		}
+	}
+	return ""
+}
+
+func apiKeyAuthWithVideos(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config, videos service.VideoPrechargeRepository) gin.HandlerFunc {
 	var authenticate gin.HandlerFunc
 	authenticate = func(c *gin.Context) {
 		authDone := requesttiming.Observe(c.Request.Context(), "api_key_auth")
@@ -116,7 +147,55 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		if c.GetBool("auto_credit.attempted") {
 			lookup = apiKeyService.GetByKeyUncached
 		}
-		apiKey, err := lookup(c.Request.Context(), apiKeyString)
+		var apiKey *service.APIKey
+		var err error
+		var app *service.AppPrincipal
+		if strings.HasPrefix(apiKeyString, service.AppAccessPrefix) {
+			listing := c.Request.Method == "GET" && c.FullPath() == "/v1/models" && c.Request.URL.RawQuery == ""
+			invoke := c.Request.Method == "POST" && (c.FullPath() == "/v1/responses" || c.FullPath() == "/v1/messages")
+			if !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") || (!listing && !invoke) {
+				AbortWithError(c, 403, "insufficient_scope", "Unsupported application route")
+				return
+			}
+			siteCtx, siteErr := apiKeyService.AppOAuth.WithRequestSite(c.Request.Context(), c.Request.Host)
+			if siteErr != nil {
+				status, reason := service.AppFailure(siteErr)
+				AbortWithError(c, status, reason, reason)
+				return
+			}
+			c.Request = c.Request.WithContext(siteCtx)
+			app, err = apiKeyService.AppOAuth.Authenticate(siteCtx, apiKeyString)
+			if err != nil {
+				status, reason := service.AppFailure(err)
+				AbortWithError(c, status, reason, reason)
+				return
+			}
+			if listing && !app.Has("models:read") || invoke && !app.Has("inference:invoke") {
+				AbortWithError(c, 403, "insufficient_scope", "Application permission required")
+				return
+			}
+			if invoke {
+				models, ok := groupModelAllowlistModelsFromBody(c)
+				if !ok {
+					return
+				}
+				models = service.APIKeyModelCandidates(app.Key, models)
+				if len(models) == 0 {
+					AbortWithError(c, 400, "model_unavailable", "Model required")
+					return
+				}
+				for _, model := range models {
+					if !app.Allows(model) {
+						AbortWithError(c, 403, "model_unavailable", "Model unavailable")
+						return
+					}
+				}
+			}
+			apiKey = app.Key
+			c.Set(AppPrincipalKey, app)
+		} else {
+			apiKey, err = lookup(c.Request.Context(), apiKeyString)
+		}
 		if err != nil {
 			abortAPIKeyLookupError(c, err, apiKeyService)
 			return
@@ -145,8 +224,40 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 		anonymousCredentialSuccess(c)
+		// A models-only grant has no billable key. Its site and catalog were
+		// checked by the grant service and it can only list this single group.
+		if (app == nil || apiKey.ID != 0) && !captureGatewaySale(c, apiKeyService, apiKey, false) {
+			return
+		}
+		var paid *service.VideoPrecharge
+		if id := prepaidLookupID(c); videos != nil && service.IsOpenAIVideoTaskID(id) && strings.TrimSpace(cfg.Runtime.RegionalFundsFile) == "" {
+			if apiKey.IsExpired() || apiKey.Status == service.StatusAPIKeyExpired {
+				AbortWithError(c, 403, "API_KEY_EXPIRED", "API key expired")
+				return
+			}
+			paid, err = videos.FindVideo(c.Request.Context(), apiKey.UserID, apiKey.ID, id)
+			if err != nil {
+				AbortWithError(c, 503, "VIDEO_LOOKUP_UNAVAILABLE", "Video lookup unavailable")
+				return
+			}
+			if paid != nil {
+				if paid.Task.UserID != apiKey.UserID || paid.Task.APIKeyID != apiKey.ID || paid.Task.TaskID != id || paid.Task.Platform != service.PlatformOpenAI || paid.Task.Protocol != string(service.OpenAIVideoEndpointCreate) || paid.UpstreamID == "" {
+					AbortWithError(c, 404, "VIDEO_NOT_FOUND", "Video request not found")
+					return
+				}
+				c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), prepaidVideoRead{}, paid))
+			}
+		}
 		apiKey, err = selectAPIKeyRequestGroup(c, apiKeyService, subscriptionService, cfg, apiKey, false)
 		if err != nil || c.IsAborted() {
+			return
+		}
+		if paid != nil && ((paid.Task.GroupID == nil) != (apiKey.GroupID == nil) || (paid.Task.GroupID != nil && *paid.Task.GroupID != *apiKey.GroupID) || (apiKey.Group != nil && apiKey.Group.Platform != service.PlatformOpenAI && apiKey.Group.Platform != service.PlatformComposite)) {
+			AbortWithError(c, 403, "VIDEO_TASK_GROUP_UNAVAILABLE", "Video task group is unavailable")
+			return
+		}
+		if app != nil && (apiKey.GroupID == nil || *apiKey.GroupID != app.App.GroupID) {
+			AbortWithError(c, 403, "group_unavailable", "Application group unavailable")
 			return
 		}
 		if !isMultiGroupBillingInfoRequest(c, apiKey) && abortIfAPIKeyGroupUnavailable(c, apiKey) {
@@ -154,6 +265,13 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		}
 		if !isMultiGroupBillingInfoRequest(c, apiKey) && abortIfAPIKeyGroupNotAllowed(c, apiKey) {
 			return
+		}
+		apiKey, saleOK := completeGatewaySale(c, apiKey, cfg, false)
+		if !saleOK {
+			return
+		}
+		if app != nil && c.Request.Method == http.MethodGet {
+			c.Set(modelListingGroupsKey, []*service.APIKey{apiKey})
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。
@@ -183,7 +301,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		skipBilling := IsGatewayUsagePath(c.Request.URL.Path) || metadataReadRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		skipBilling := paid != nil || IsGatewayUsagePath(c.Request.URL.Path) || metadataReadRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -273,8 +391,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					AbortWithError(c, status, code, validateErr.Error())
 					return
 				}
-			} else {
-				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
+			} else if apiKey.TeamID == nil {
+				// 仅个人 Key 回退到个人钱包。团队额度在实际报价后原子预留。
 				if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 					if !c.GetBool("auto_credit.attempted") {
 						c.Set("auto_credit.attempted", true)

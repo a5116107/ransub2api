@@ -538,6 +538,48 @@ func TestBatchImageRepository_UnconfirmedSubmissionRecovery(t *testing.T) {
 	require.Equal(t, 1, job.Version)
 }
 
+func TestBatchImageRepository_LateSubmitFailurePreservesTerminalStatus(t *testing.T) {
+	ctx := t.Context()
+	db, _ := newBillingAuditDatabase(t)
+	repo := NewBatchImageRepository(db)
+	for _, state := range []string{service.BatchImageJobStatusCompleted, service.BatchImageJobStatusFailed,
+		service.BatchImageJobStatusCancelled, service.BatchImageJobStatusOutputDeleted, service.BatchImageJobStatusCreated} {
+		t.Run(state, func(t *testing.T) {
+			batchID := batchImageTestID(t, "late-failure-"+state)
+			initial := state
+			if state == service.BatchImageJobStatusCancelled {
+				initial = service.BatchImageJobStatusCreated
+			}
+			job, err := repo.CreateBatchImageJob(ctx, service.CreateBatchImageJobParams{
+				BatchID: batchID, UserID: 1001, Provider: service.BatchImageProviderGeminiAPI,
+				Model: "fixture", ItemCount: 1, Status: initial,
+			})
+			require.NoError(t, err)
+			if state == service.BatchImageJobStatusCancelled {
+				applied, err := repo.CancelUnsubmittedBatchImageJob(ctx, batchID)
+				require.NoError(t, err)
+				require.True(t, applied)
+				job, err = repo.GetBatchImageJobByBatchID(ctx, batchID)
+				require.NoError(t, err)
+			}
+			var eventsBefore, eventsAfter int
+			require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM batch_image_events WHERE job_id=$1", batchID).Scan(&eventsBefore))
+			require.NoError(t, repo.RecordBatchImageJobSubmitFailure(ctx, batchID, "late_error", "late submit failure", true))
+			saved, err := repo.GetBatchImageJobByBatchID(ctx, batchID)
+			require.NoError(t, err)
+			require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM batch_image_events WHERE job_id=$1", batchID).Scan(&eventsAfter))
+			if state == service.BatchImageJobStatusCreated {
+				require.Equal(t, service.BatchImageJobStatusFailed, saved.Status)
+				require.Equal(t, job.Version+1, saved.Version)
+				require.Equal(t, eventsBefore+1, eventsAfter)
+				return
+			}
+			require.Equal(t, job, saved, "a late submit failure must preserve the complete terminal record")
+			require.Equal(t, eventsBefore, eventsAfter, "ignored stale failures must not append a misleading failure event")
+		})
+	}
+}
+
 func TestBatchImageRepository_CancelRacesProviderDispatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

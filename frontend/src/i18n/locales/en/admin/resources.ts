@@ -431,9 +431,13 @@ export default {
       },
       statusLabels: {
         draft: 'Draft',
+        scheduled: 'Scheduled',
+        expired: 'Expired',
         active: 'Active',
         archived: 'Archived'
       },
+      editConflict: 'This announcement changed. Your draft is still open. Copy your edits, then close and reopen the latest version.',
+      headerBadge: 'In header',
       notifyModeLabels: {
         silent: 'Silent',
         popup: 'Popup'
@@ -443,6 +447,8 @@ export default {
         content: 'Content (Markdown supported)',
         status: 'Status',
         notifyMode: 'Notify Mode',
+        showInHeader: 'Show in header',
+        showInHeaderHint: 'Show the title and a short preview of the first line in the header for eligible users.',
         notifyModeHint: 'Popup mode will show a popup notification to users',
         startsAt: 'Starts At',
         endsAt: 'Ends At',

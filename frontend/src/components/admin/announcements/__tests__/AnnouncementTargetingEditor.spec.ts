@@ -45,11 +45,6 @@ function mountEditor(modelValue: AnnouncementTargeting) {
   return wrapper
 }
 
-const settle = async () => {
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  await flushPromises()
-}
-
 const lastEmitted = (wrapper: ReturnType<typeof mountEditor>) =>
   wrapper.emitted('update:modelValue')?.at(-1)?.[0] as AnnouncementTargeting | undefined
 
@@ -57,13 +52,13 @@ describe('AnnouncementTargetingEditor', () => {
   it('targets specific users through the dedicated mode', async () => {
     const wrapper = mountEditor({ any_of: [] })
     await wrapper.get('[data-testid="announcement-targeting-mode-users"]').trigger('change')
-    await settle()
+    await flushPromises()
     expect(lastEmitted(wrapper)).toEqual(rule([users()]))
     expect(wrapper.find('[data-testid="announcement-targeting-users"]').text())
       .toContain('admin.announcements.form.selectUsersRequired')
 
     await wrapper.get('[data-testid="user-picker-add"]').trigger('click')
-    await settle()
+    await flushPromises()
     expect(lastEmitted(wrapper)).toEqual(rule([users(7)]))
     expect(wrapper.text()).not.toContain('admin.announcements.form.selectUsersRequired')
   })
@@ -77,7 +72,7 @@ describe('AnnouncementTargetingEditor', () => {
   it('stays on custom rules once chosen, even when the rule only names one user', async () => {
     const wrapper = mountEditor(rule([users(7)]))
     await wrapper.get('[data-testid="announcement-targeting-mode-custom"]').trigger('change')
-    await settle()
+    await flushPromises()
     expect(wrapper.find('[data-testid="announcement-targeting-custom"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="announcement-targeting-users"]').exists()).toBe(false)
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
@@ -91,16 +86,24 @@ describe('AnnouncementTargetingEditor', () => {
     expect(wrapper.find('[data-testid="announcement-targeting-custom"]').exists()).toBe(true)
 
     await wrapper.get('[data-testid="announcement-targeting-mode-users"]').trigger('change')
-    await settle()
+    await flushPromises()
     expect(lastEmitted(wrapper)).toEqual(rule([users(7)]))
   })
 
   it('offers specific users as a condition type in custom rules', async () => {
     const wrapper = mountEditor(rule([{ type: 'balance', operator: 'gte', value: 0 }]))
     await wrapper.get('select.select-stub').setValue('user')
-    await settle()
+    await flushPromises()
     expect(lastEmitted(wrapper)).toEqual(rule([users()]))
     expect(wrapper.find('[data-testid="announcement-targeting-custom"] [data-testid="user-picker"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('admin.announcements.form.selectUsersRequired')
+  })
+
+  it('emits the selected subscription immediately, without changing adjacent rules', () => {
+    const initial = rule([users(7)], [{ type: 'subscription', operator: 'in', group_ids: [8] }])
+    const wrapper = mountEditor(initial)
+    wrapper.getComponent({ name: 'GroupSelector' }).vm.$emit('update:modelValue', [9])
+    expect(lastEmitted(wrapper)).toEqual(rule([users(7)], [{ type: 'subscription', operator: 'in', group_ids: [9] }]))
+    expect(initial.any_of?.[1].all_of?.[0].group_ids).toEqual([8])
   })
 })

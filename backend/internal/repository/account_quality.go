@@ -474,12 +474,12 @@ func (r *scheduledTestResultRepository) ListQualityHistory(ctx context.Context, 
  WHERE jsonb_typeof(r.pelican_config->'quality')='object' AND a.deleted_at IS NULL
 `+qualityRoundClassification+`, verdicts AS (
  SELECT account_id,plan_id,round_key,bool_and(round_complete) AS round_complete,
- bool_and(outcome='passed' OR probes=skipped_probes) AS all_passed,max(round_expected) AS expected_count
+ bool_and(outcome='passed' OR probes=skipped_probes) AS all_passed,max(round_expected) AS expected_count,max(quality_429_streak) AS rate_limit_streak
  FROM quality_classified GROUP BY account_id,plan_id,round_key
 ), history_rows AS (
  SELECT r.*,v.round_complete,v.all_passed,v.expected_count,
  row_number() OVER round_window AS row_in_round,
- max(CASE r.pelican_config->>'quality_429_streak' WHEN '3' THEN 3 WHEN '2' THEN 2 WHEN '1' THEN 1 ELSE 0 END) OVER round_window AS rate_limit_streak,
+ v.rate_limit_streak,
  count(*) FILTER (WHERE r.status='success') OVER round_window AS passed_count,
  count(*) FILTER (WHERE r.status='skipped') OVER round_window AS skipped_count,
  GREATEST(count(*) OVER round_window,COALESCE(v.expected_count,0)) AS total_count,
@@ -487,7 +487,7 @@ func (r *scheduledTestResultRepository) ListQualityHistory(ctx context.Context, 
  min(r.started_at) OVER round_window AS round_started_at,
  max(r.finished_at) OVER round_window AS round_finished_at,
  bool_or(r.error_message='answer_mismatch') OVER round_window AS any_wrong
- FROM model_sets r JOIN verdicts v ON v.account_id=r.account_id AND v.plan_id=r.plan_id
+ FROM scoped r JOIN verdicts v ON v.account_id=r.account_id AND v.plan_id=r.plan_id
  AND v.round_key=COALESCE(NULLIF(r.quality_round_id,''),'legacy-'||r.id::text)
  WINDOW round_window AS (PARTITION BY r.plan_id,COALESCE(NULLIF(r.quality_round_id,''),r.id::text) ORDER BY r.id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
  ) SELECT id,plan_id,CASE WHEN total_count=skipped_count THEN 'skipped' WHEN round_complete AND all_passed THEN 'success' ELSE 'failed' END,

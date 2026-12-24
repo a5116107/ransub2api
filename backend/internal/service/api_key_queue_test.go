@@ -602,6 +602,21 @@ func TestAPIKeyQueueAuthRevalidatorSurvivesContextDerivation(t *testing.T) {
 // TestGroupAllowsImageGenerationLatestPrefersRevalidatedPermission pins the
 // service-forwarder correction: once the queue revalidator observed the latest
 // image permission, gates must use it instead of the stale handshake snapshot.
+func TestAPIKeyFundedTextCapabilityCannotBeRelaxed(t *testing.T) {
+	permission := NewAPIKeyQueueImagePermission()
+	permission.Set(true)
+	ctx := WithAPIKeyQueueImagePermission(t.Context(), permission)
+	group := &Group{AllowImageGeneration: true}
+	ordinary := &APIKey{Group: group}
+	require.True(t, apiKeyAllowsImageGenerationLatest(ctx, ordinary))
+	team := int64(1)
+	require.False(t, apiKeyAllowsImageGenerationLatest(ctx, &APIKey{Group: group, TeamID: &team}))
+	require.False(t, apiKeyAllowsImageGenerationLatest(ctx, &APIKey{Group: group,
+		gatewaySaleAdmitted: true, AgentPricing: &AgentBillingSnapshot{AgentUserID: 2}}))
+	permission.Set(false)
+	require.False(t, apiKeyAllowsImageGenerationLatest(ctx, ordinary))
+}
+
 func TestGroupAllowsImageGenerationLatestPrefersRevalidatedPermission(t *testing.T) {
 	disabled := &Group{AllowImageGeneration: false}
 	enabled := &Group{AllowImageGeneration: true}

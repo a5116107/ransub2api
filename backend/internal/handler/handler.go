@@ -30,6 +30,7 @@ type AdminHandlers struct {
 	Redeem                 *admin.RedeemHandler
 	Promo                  *admin.PromoHandler
 	Setting                *admin.SettingHandler
+	Subsite                *admin.SubsiteHandler
 	Ops                    *admin.OpsHandler
 	System                 *admin.SystemHandler
 	Subscription           *admin.SubscriptionHandler
@@ -59,6 +60,8 @@ type Handlers struct {
 	Lottery          *LotteryHandler
 	Auth             *AuthHandler
 	User             *UserHandler
+	Team             *TeamHandler
+	MySites          *SubsiteHandler
 	APIKey           *APIKeyHandler
 	Usage            *UsageHandler
 	UsageRecords     *UsageRecordsHandler

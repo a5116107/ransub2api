@@ -72,7 +72,7 @@ func TestGatewayProtocolMessagesCandidatesStayRequestScoped(t *testing.T) {
 			require.False(t, accounts[0].IsSchedulable(), "neutral identity never becomes globally schedulable")
 			require.Nil(t, repo.account.gatewayMessagesView, "shared repository snapshot stays untouched")
 			repo.account.Status = StatusDisabled
-			_, err = svc.hydrateSelectedAccount(ctx, &accounts[0])
+			_, err = svc.hydrateSelectedAccount(ctx, &accounts[0], &repo.group.ID)
 			require.Error(t, err, "post-selection hydration must consult fresh authority")
 		})
 	}
@@ -129,7 +129,7 @@ func TestGatewayProtocolCandidatesByGroupAndProtocol(t *testing.T) {
 				if accounts[0].IsGateway() {
 					svc := &GatewayService{accountRepo: repo}
 					require.True(t, svc.isAccountAllowedForPlatform(&accounts[0], target, false))
-					_, err := svc.hydrateSelectedAccount(ctx, &accounts[0])
+					_, err := svc.hydrateSelectedAccount(ctx, &accounts[0], &repo.group.ID)
 					require.NoError(t, err)
 				} else {
 					require.Equal(t, target, accounts[0].Platform)
@@ -248,4 +248,33 @@ func TestGatewayProtocolCatalogCompositePublicAlias(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, models, "an explicit route must authorize its actual upstream model")
 
+}
+
+func TestGatewayProtocolRefreshHonorsPrimaryConstraint(t *testing.T) {
+	for _, target := range []string{PlatformAnthropic, PlatformOpenAI} {
+		t.Run(target, func(t *testing.T) {
+			base, ctx := gatewayProtocolFixture(target)
+			repo := &gatewayMessagesCandidateRepo{gatewayProtocolAdmissionRepo: base}
+			if target == PlatformAnthropic {
+				ctx = WithGatewayMessagesSelection(ctx, "public-model")
+			} else {
+				ctx = WithGatewayOpenAISelection(ctx, "public-model", "public-model")
+			}
+			base.account.GroupIDs = []int64{1, 2}
+			candidates := appendGatewayCandidates(ctx, repo, nil, &base.group.ID, target, nil)
+			require.Len(t, candidates, 1)
+			// After refresh the original selection still has group 2, the current account does not.
+			ctx = WithAPIKeyGroupConstraint(ctx, &APIKey{primaryOnlyGroupID: 2})
+			base.account.GroupIDs = []int64{1}
+			var selected *Account
+			var err error
+			if target == PlatformAnthropic {
+				selected, err = (&GatewayService{accountRepo: repo}).hydrateSelectedAccount(ctx, &candidates[0], &base.group.ID)
+			} else {
+				selected, err = (&OpenAIGatewayService{accountRepo: repo}).hydrateSelectedAccount(ctx, &candidates[0], &base.group.ID)
+			}
+			require.Error(t, err)
+			require.Nil(t, selected)
+		})
+	}
 }

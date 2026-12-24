@@ -138,6 +138,40 @@ type openAIPricingAtCtxKey struct{}
 type openAIAdmittedTurnPricingCtxKey struct{}
 type openAIWSTurnBillingSourceCtxKey struct{}
 
+// OpenAIWSTurnBilling builds the same inputs for admission and RecordUsage.
+// A captured Key target equal to the public model is not an applied rewrite.
+// Keep explicit channel matches: openAIUsageBillingModels uses both facts.
+func (mapping ChannelMappingResult) OpenAIWSTurnBilling(result *OpenAIForwardResult, public, requestedModel, upstreamModel string) (ChannelUsageFields, string) {
+	fields := mapping.ToUsageFields(public, upstreamModel)
+	if requestedModel != public {
+		fields.APIKeyMappedModel = requestedModel
+	}
+	billingModel := ""
+	if result != nil {
+		billingModel = strings.TrimSpace(result.BillingModel)
+	}
+	if billingModel == "" {
+		billingModel = strings.TrimSpace(upstreamModel)
+	}
+	if billingModel == "" {
+		billingModel = strings.TrimSpace(requestedModel)
+	}
+
+	requestedModel = strings.TrimSpace(requestedModel)
+	switch mapping.BillingModelSource {
+	case BillingModelSourceRequested:
+		if requestedModel != "" {
+			billingModel = requestedModel
+		}
+	case BillingModelSourceChannelMapped:
+		mappedModel := strings.TrimSpace(mapping.MappedModel)
+		if mappedModel != "" && mappedModel != requestedModel {
+			billingModel = mappedModel
+		}
+	}
+	return fields, billingModel
+}
+
 // WithOpenAIWSTurnBillingModel records the current frame's public/Key model
 // and whether its captured billing mapping is within the native text contract.
 // A later channel-cache edit must not turn a response-priced admitted frame
@@ -260,7 +294,18 @@ func profitControlUnavailableGroupGate(groupID int64, pricingAt time.Time) *open
 // 只固定 pricingAt、不装门。handler 各文本入口应在选号循环前调用一次。
 func (s *OpenAIGatewayService) WithOpenAIRequestPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
-	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, requestUserGroupRate{})
+	rate := requestUserGroupRate{}
+	userID, _ := ctx.Value(ctxkey.UserID).(int64)
+	if sale, ok := admittedGatewaySale(ctx, userID, valueOrZero(groupID)); ok {
+		pricingAt = sale.pricingAt
+		rate = requestUserGroupRate{userID, sale.terms.GroupID, sale.terms.CustomerRateMultiplier}
+	} else if funding := teamUsageFundingFromContext(ctx); funding != nil && valueOrZero(groupID) == funding.scope.GroupID {
+		rate = funding.rate
+		if !funding.pricingAt.IsZero() {
+			pricingAt = funding.pricingAt
+		}
+	}
+	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, rate)
 	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, (*openAIProfitControlGate)(nil))
 	ctx = context.WithValue(ctx, openAIProfitControlDisabledGroupCtxKey{}, int64(0))
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
@@ -416,12 +461,9 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 	if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) {
 		billingGroup = ctxGroup
 	}
-	downstream := billingGroup.RateMultiplier
 	userID, _ := ctx.Value(ctxkey.UserID).(int64)
-	if userID > 0 {
-		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
-	}
-	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: downstream}
+	base, downstream := gatewaySaleProfitBasis(ctx, userID, billingGroup, s.ResolveUserGroupRateMultiplier)
+	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: base}
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 
 	deduction := group.ProfitMinMargin + group.ProfitSafetyBuffer

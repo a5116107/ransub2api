@@ -865,7 +865,7 @@ func TestRegionalVideoFinancialBindingCompetitionAndRecovery(t *testing.T) {
 			duplicate := events[0]
 			duplicate.Usage.EventID = "binding-replay-" + uuid.NewString()
 			duplicate.Usage.LeaseID, duplicate.Usage.RegionID = cross.LeaseID, cross.RegionID
-			duplicate.Usage.AdmittedAt = regionalLedgerClock(t)
+			duplicate.Usage.AdmittedAt = testDatabaseNow(t)
 			duplicate.Usage.CompletedAt = duplicate.Usage.AdmittedAt
 			duplicateOrigin := *duplicate.VideoOrigin
 			duplicateOrigin.Member = "video:" + uuid.NewString()

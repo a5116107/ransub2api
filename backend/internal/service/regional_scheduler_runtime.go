@@ -352,9 +352,9 @@ func (r *regionalSchedulerRuntime) tick(ctx context.Context) error {
 	return nil
 }
 func (r *regionalSchedulerRuntime) sealSnapshot(payload []byte, revision uint64) ([]byte, error) {
-	sum := sha256.Sum256(payload)
 	now := time.Now()
-	snapshot := regional.Snapshot{SchemaVersion: regional.SchemaVersion, RegionID: r.cfg.Policy.RegionID, Kind: r.cfg.snapshotKind(), Revision: revision, IssuedAt: now, ExpiresAt: now.Add(time.Duration(r.cfg.LifetimeSeconds) * time.Second), Payload: payload, PayloadSHA256: hex.EncodeToString(sum[:])}
+	expires := now.Add(time.Duration(r.cfg.LifetimeSeconds) * time.Second)
+	snapshot := regional.NewSnapshot(r.cfg.Policy.RegionID, r.cfg.snapshotKind(), revision, now, expires, payload)
 	if err := snapshot.Validate(r.cfg.Policy, r.cfg.snapshotKind(), 0, now); err != nil {
 		return nil, err
 	}

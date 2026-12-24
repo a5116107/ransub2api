@@ -108,7 +108,11 @@ func TestProcurementSnapshotProfitUsesMixedRequestTargetsAndUnknowns(t *testing.
 		require.NoError(t, err)
 		var data map[string]any
 		require.NoError(t, json.Unmarshal(out.Usage, &data))
-		return testassert.Type[map[string]any](t, data["summary"])
+		require.Equal(t, 2.0, data["historical_cost_multiplier_snapshot_requests"], "only known target-matched snapshots count, even after account edits")
+		require.Equal(t, 0.0, data["historical_upstream_snapshot_requests"])
+		summary := testassert.Type[map[string]any](t, data["summary"])
+		require.NotContains(t, summary, "historical_multiplier_requests")
+		return summary
 	}
 	summary := read()
 	require.Equal(t, 8.0, summary["estimated_cost"], "10*.7 + 10*.1 exactly once; never account debit 77 or current cost 99")

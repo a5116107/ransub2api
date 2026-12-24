@@ -501,6 +501,10 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 		h.chatCompletionsErrorResponse(c, status, "server_error", lastErr.ClientMessage)
 		return
 	}
+	if recordEmptyUpstreamPool(c, lastErr) {
+		h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", emptyUpstreamPoolMessage)
+		return
+	}
 	statusCode := http.StatusBadGateway
 	if lastErr != nil && lastErr.StatusCode > 0 {
 		statusCode = lastErr.StatusCode

@@ -46,7 +46,10 @@ func TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup(t *testin
 	_, err = db.Exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, accountID, localSalesGroupID)
 	require.NoError(t, err)
 
-	at := time.Now().UTC().Truncate(time.Microsecond)
+	// The receipt must follow the supplier binding's database timestamp.
+	var sent time.Time
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT clock_timestamp()`).Scan(&sent))
+	at := sent.UTC().Add(time.Millisecond)
 	const requestID = "source-http-request"
 	require.NoError(t, db.QueryRow(`INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,upstream_request_id,model,requested_model,upstream_model,service_tier,input_tokens,output_tokens,actual_cost,total_cost,group_id,created_at)
 		VALUES($1,$2,$3,'local-source-http-bill',$4,'public-model','public-model','wire-model','priority',7,3,1,2,$5,$6) RETURNING id`, userID, apiKeyID, accountID, requestID, localSalesGroupID, at).Scan(&usageID))
@@ -59,7 +62,7 @@ func TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup(t *testin
 	var originHash string
 	require.NoError(t, db.QueryRow(`SELECT provider_profit_origin($1)`, baseURL).Scan(&originHash))
 	receipt := requesttiming.ProviderUsageReceipt{
-		AccountID: accountID, SentAtUS: at.Add(-time.Millisecond).UnixMicro(), OriginHash: originHash,
+		AccountID: accountID, SentAtUS: sent.UnixMicro(), OriginHash: originHash,
 		RequestHash: hex.EncodeToString(requestDigest[:]), CredentialFingerprint: keyFingerprint, ModelHash: hex.EncodeToString(modelDigest[:]),
 	}
 	receiptJSON, err := json.Marshal(receipt)

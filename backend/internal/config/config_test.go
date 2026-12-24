@@ -40,6 +40,46 @@ func TestAutoRequestBodyMemoryBudget(t *testing.T) {
 	require.Equal(t, int64(math.MaxUint64/4), autoRequestBodyMemoryBudget(math.MaxUint64))
 }
 
+func TestBalanceMergeConfig(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.Billing.BalanceMergeSettlementEnabled)
+	require.Empty(t, cfg.Billing.BalanceMergeSettlementUserIDs)
+	for _, tc := range []struct {
+		name string
+		ids  []int64
+		bad  bool
+	}{
+		{"all wallets", []int64{}, false},
+		{"canary", []int64{42, 7}, false},
+		{"zero", []int64{42, 0}, true},
+		{"negative", []int64{-1}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg.Billing.BalanceMergeSettlementEnabled = true
+			cfg.Billing.BalanceMergeSettlementUserIDs = tc.ids
+			err := cfg.Validate()
+			if tc.bad {
+				require.ErrorContains(t, err, "billing.balance_merge_settlement_user_ids must be positive")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestLoadBalanceMergeConfig(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("billing:\n  balance_merge_settlement_enabled: true\n  balance_merge_settlement_user_ids: [42, 7]\n"), 0o600))
+	t.Setenv("CONFIG_FILE", file)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Billing.BalanceMergeSettlementEnabled)
+	require.Equal(t, []int64{42, 7}, cfg.Billing.BalanceMergeSettlementUserIDs)
+}
+
 func TestLoadRequestBodyMemoryBudget(t *testing.T) {
 	t.Run("auto-sized from memory limit when unset", func(t *testing.T) {
 		resetViperWithJWTSecret(t)
@@ -260,6 +300,32 @@ func TestLoadSimpleModeKeyRateLimitEnabledFromEnvironment(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.True(t, cfg.SimpleModeKeyRateLimitEnabled)
+}
+
+func TestLoadSimpleModeGroupIsolation(t *testing.T) {
+	for _, tt := range []struct {
+		name, mode, yaml, env string
+		shared, isolated      bool
+	}{
+		{"default", RunModeSimple, "", "", true, false},
+		{"yaml with empty env", RunModeSimple, "simple_mode:\n  group_isolation: true\n", "", false, true},
+		{"env opt-in", RunModeSimple, "", "true", false, true},
+		{"explicit opt-out", RunModeSimple, "simple_mode:\n  group_isolation: true\n", "false", true, false},
+		{"standard", RunModeStandard, "", "true", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.yaml), 0o600))
+			t.Setenv("CONFIG_FILE", path)
+			t.Setenv("RUN_MODE", tt.mode)
+			t.Setenv("SIMPLE_MODE_GROUP_ISOLATION", tt.env)
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tt.shared, cfg.UsesSharedSimpleModePool())
+			require.Equal(t, tt.isolated, cfg.SimpleModeGroupIsolationEnabled())
+		})
+	}
 }
 
 func TestLoadRedisUsernameFromEnvironment(t *testing.T) {

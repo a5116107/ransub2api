@@ -5,8 +5,6 @@ package repository
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -316,10 +314,8 @@ func testRegionalAvailabilitySQLSnapshotFaultAndRecovery(t *testing.T, platform 
 			if err != nil {
 				return nil, err
 			}
-			sum := sha256.Sum256(payload)
 			now := time.Now()
-			return codec.Seal("test", regional.Snapshot{SchemaVersion: regional.SchemaVersion, RegionID: regionID, Kind: regional.SnapshotScheduler,
-				Revision: revision, IssuedAt: now, ExpiresAt: now.Add(time.Minute), Payload: payload, PayloadSHA256: hex.EncodeToString(sum[:])})
+			return codec.Seal("test", regional.NewSnapshot(policy.RegionID, regional.SnapshotScheduler, revision, now, now.Add(time.Minute), payload))
 		})
 		require.NoError(t, err)
 		require.NoError(t, source.Accept(ctx, wire))

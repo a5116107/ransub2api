@@ -22,7 +22,7 @@ afterEach(() => { vi.restoreAllMocks() })
 describe('mark all announcements read', () => {
   it('keeps successful results and retries only failed announcements', async () => {
     const store = useAnnouncementStore()
-    store.announcements = [announcement(1), announcement(2)]
+    store.visibleAnnouncements = [announcement(1), announcement(2)]
     const error = new Error('offline')
     markRead.mockImplementation((id: number) => id === 1 ? Promise.resolve() : Promise.reject(error))
     await expect(store.markAllAsRead()).rejects.toBe(error)
@@ -37,7 +37,7 @@ describe('mark all announcements read', () => {
 
   it('keeps loading until all submitted requests finish, even after a rejection', async () => {
     const store = useAnnouncementStore()
-    store.announcements = [announcement(1), announcement(2)]
+    store.visibleAnnouncements = [announcement(1), announcement(2)]
     let finish!: () => void
     const error = new Error('offline')
     markRead.mockImplementation((id: number) => id === 1
@@ -53,11 +53,11 @@ describe('mark all announcements read', () => {
 
   it('does not mark a newly arrived announcement that was not submitted', async () => {
     const store = useAnnouncementStore()
-    store.announcements = [announcement(1)]
+    store.visibleAnnouncements = [announcement(1)]
     let finish!: () => void
     markRead.mockImplementation(() => new Promise<void>(resolve => { finish = resolve }))
     const result = store.markAllAsRead()
-    store.announcements.push(announcement(2))
+    store.visibleAnnouncements.push(announcement(2))
     finish()
     await result
     expect(markRead.mock.calls).toEqual([[1]])

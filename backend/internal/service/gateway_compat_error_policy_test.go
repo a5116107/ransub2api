@@ -20,6 +20,7 @@ func TestAnthropicCompatAccountErrorPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		status       int
+		body         string
 		credentials  map[string]any
 		wantError    int
 		wantTemp     int
@@ -67,6 +68,15 @@ func TestAnthropicCompatAccountErrorPolicy(t *testing.T) {
 			},
 		},
 		{name: "request error", status: http.StatusBadRequest},
+		{
+			name: "empty pool", status: http.StatusBadRequest,
+			body: `{"error":{"message":"No available accounts"}}`,
+			credentials: map[string]any{
+				"pool_mode":                    true,
+				"pool_mode_retry_status_codes": []any{float64(http.StatusBadRequest)},
+			},
+			wantFailover: true,
+		},
 		{name: "default server failover", status: http.StatusInternalServerError, wantFailover: true},
 	} {
 		for _, chat := range []bool{false, true} {
@@ -78,10 +88,14 @@ func TestAnthropicCompatAccountErrorPolicy(t *testing.T) {
 					for key, value := range tc.credentials {
 						account.Credentials[key] = value
 					}
+					responseBody := tc.body
+					if responseBody == "" {
+						responseBody = `{"type":"error","error":{"type":"invalid_request_error","message":"Service moved"}}`
+					}
 					repo := &rateLimitAccountRepoStub{}
 					upstream := &anthropicHTTPUpstreamRecorder{resp: &http.Response{
 						StatusCode: tc.status, Header: http.Header{},
-						Body: io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"invalid_request_error","message":"Service moved"}}`)),
+						Body: io.NopCloser(strings.NewReader(responseBody)),
 					}}
 					svc := &GatewayService{
 						cfg: &config.Config{}, httpUpstream: upstream,
@@ -120,5 +134,49 @@ func TestAnthropicCompatAccountErrorPolicy(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestUpstreamPoolExhausted(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		exhausted  bool
+	}{
+		{"plain", "  NO available accounts  ", true},
+		{"detail", `{"error":{"message":"No available accounts: no available accounts supporting model: example"}}`, true},
+		{"nested", `{"response":{"error":{"message":"No available accounts"}}}`, true},
+		{"top", `{"message":"no available accounts"}`, true},
+		{"parameter", `{"error":{"message":"messages.0.content: No available accounts"}}`, false},
+		{"echo", `{"error":{"message":"invalid"},"message":"No available accounts","request":{"input":"No available accounts"}}`, false},
+		{"object", `{"error":{"message":{"text":"No available accounts"}}}`, false},
+		{"truncated", `{"error":{"message":"No available accounts"}`, false},
+		{"policy", `{"error":{"code":"content_policy_violation","message":"No available accounts"}}`, false},
+		{"context", `{"error":{"code":"context_length_exceeded","message":"No available accounts"}}`, false},
+		{"suffix", "No available accounts listed in this request", false},
+		{"empty", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(tc.body)
+			require.Equal(t, tc.exhausted, IsUpstreamPoolExhausted(http.StatusBadRequest, body))
+			require.False(t, IsUpstreamPoolExhausted(http.StatusForbidden, body))
+			if !tc.exhausted {
+				return
+			}
+			account := &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+			require.True(t, (&OpenAIGatewayService{}).shouldFailoverOpenAIUpstreamResponse(account, http.StatusBadRequest, "", body))
+			require.True(t, shouldFailoverOpenAIPassthroughResponse(account, http.StatusBadRequest, body))
+			require.False(t, newOpenAIUpstreamFailoverError(http.StatusBadRequest, nil, body, "", true).RetryableOnSameAccount)
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			resp := &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}
+			defer resp.Body.Close()
+			account.Platform = PlatformAnthropic
+			_, err := (&GatewayService{cfg: &config.Config{}}).handleErrorResponse(c.Request.Context(), resp, c, account)
+			var failure *UpstreamFailoverError
+			require.ErrorAs(t, err, &failure)
+			require.False(t, failure.RetryableOnSameAccount)
+			require.False(t, c.Writer.Written())
+		})
 	}
 }

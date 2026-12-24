@@ -62,6 +62,17 @@ type Snapshot struct {
 	Payload       []byte       `json:"payload"`
 }
 
+// NewSnapshot freezes the exact bytes covered by the digest. The publisher
+// allocates the revision and the receiver validates the envelope against its policy.
+func NewSnapshot(regionID string, kind SnapshotKind, revision uint64, issued, expires time.Time, payload []byte) Snapshot {
+	body := bytes.Clone(payload)
+	sum := sha256.Sum256(body)
+	return Snapshot{
+		SchemaVersion: SchemaVersion, RegionID: regionID, Kind: kind, Revision: revision,
+		IssuedAt: issued, ExpiresAt: expires, Payload: body, PayloadSHA256: hex.EncodeToString(sum[:]),
+	}
+}
+
 // Validate checks an authenticated envelope before activation. The sync layer
 // must authenticate the issuer and atomically persist payload + revision.
 // Retrying an already-applied revision is handled by that layer without applying

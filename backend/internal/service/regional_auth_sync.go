@@ -74,7 +74,7 @@ func ExportRegionalAuth(ctx context.Context, source RegionalAuthSource, allowed 
 	mapper := &APIKeyService{}
 	for _, record := range records {
 		key := record.APIKey
-		if key == nil || key.User == nil || key.Key == "" || len(key.Key) > MaxAPIKeyCredentialBytes {
+		if key == nil || key.User == nil || key.Key == "" || len(key.Key) > MaxAPIKeyCredentialBytes || IsAppBinding(key.Key) {
 			return nil, errors.New("invalid regional auth source record")
 		}
 		snapshot := mapper.snapshotFromAPIKey(ctx, key)
@@ -166,7 +166,7 @@ func (r *RegionalAuthReader) GetByKey(ctx context.Context, key string) (*APIKey,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(key) == 0 || len(key) > MaxAPIKeyCredentialBytes {
+	if len(key) == 0 || len(key) > MaxAPIKeyCredentialBytes || IsAppBinding(key) {
 		return nil, ErrAPIKeyNotFound
 	}
 	snapshot, err := r.replica.Current()

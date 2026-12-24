@@ -533,11 +533,20 @@ func TestProviderProfitReportPreservesHistoricalJoinMultiplicity(t *testing.T) {
 			})
 			require.NoError(t, err)
 			var report struct {
-				Summary map[string]json.RawMessage
-				Rows    []map[string]json.RawMessage
+				Historical *int64 `json:"historical_upstream_snapshot_requests"`
+				Summary    map[string]json.RawMessage
+				Rows       []map[string]json.RawMessage
 			}
 			require.NoError(t, json.Unmarshal(snap.Usage, &report))
 			require.Len(t, report.Rows, 1)
+			require.NotNil(t, report.Historical)
+			var expected int64
+			if tc.assignment == "provider_import" || tc.assignment == "explicit" {
+				expected = tc.requests
+			}
+			require.Equal(t, expected, *report.Historical, "current URL attribution is not a historical snapshot")
+			require.NotContains(t, report.Summary, "historical_channel_requests")
+			require.NotContains(t, report.Rows[0], "historical_channel_requests")
 			row := report.Rows[0]
 			key := base
 			supplierRequests := int64(0)

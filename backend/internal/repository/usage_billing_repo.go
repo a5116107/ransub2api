@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -14,6 +15,7 @@ import (
 )
 
 type usageBillingRepository struct {
+	mergeScope   atomic.Pointer[service.BalanceMergeScope]
 	db           *sql.DB
 	admission    billingAdmission
 	stagedLanes  stagedBillingLanes
@@ -37,6 +39,9 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		return nil, service.ErrUsageBillingRequestIDRequired
 	}
 
+	if err := prepareUsageFunding(cmd, nil); err != nil {
+		return nil, err
+	}
 	result, _, err := r.applyWithUsage(ctx, cmd, nil)
 	return result, err
 }
@@ -52,6 +57,9 @@ func (r *usageBillingRepository) ApplyUsage(ctx context.Context, cmd *service.Us
 	if cmd.RequestID == "" || cmd.RequestID != usage.RequestID || cmd.APIKeyID != usage.APIKeyID ||
 		cmd.AccountID != usage.AccountID || cmd.UserID != usage.UserID {
 		return nil, service.ErrUsageBillingRequestConflict
+	}
+	if err := prepareUsageFunding(cmd, usage); err != nil {
+		return nil, err
 	}
 	release, err := r.admission.acquireSQL(ctx, r.db.Stats().MaxOpenConnections)
 	if err != nil {
@@ -90,10 +98,18 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 		}
 		return result, canonical, err
 	}
+	var queuedID int64
+	if r.balanceMergeEnabled(cmd.UserID) && canQueueBalance(cmd, usage) {
+		queuedID, err = enqueueBalanceSettlement(ctx, tx, cmd)
+		result.BalanceQueued = queuedID != 0
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
 		return nil, nil, err
 	}
-	if err := insertUsageBillingQuote(ctx, tx, cmd); err != nil {
+	if err := insertUsageBillingQuote(ctx, tx, cmd, result.BalanceQueued); err != nil {
 		return nil, nil, err
 	}
 	if usage != nil {
@@ -108,13 +124,22 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 		}
 		usage = &canonical
 	}
+	if result.BalanceQueued {
+		// Last write: never hold a pending stripe across the canonical usage insert.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO billing_balance_pending AS p(user_id,stripe,amount_usd,event_count)
+            SELECT user_id,id%128,amount_usd,1 FROM billing_balance_settlements WHERE id=$1
+            ON CONFLICT(user_id,stripe) DO UPDATE SET
+            amount_usd=p.amount_usd+EXCLUDED.amount_usd,event_count=p.event_count+1`, queuedID); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
 	return result, usage, nil
 }
 
-func insertUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) error {
+func insertUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, queued bool) error {
 	if cmd.QuotedActualCost == nil {
 		return nil
 	}
@@ -127,20 +152,31 @@ func insertUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.Usage
 	// of the quote (and independently of AccountQuotaCost's upstream cost basis).
 	quoted := strconv.FormatFloat(*cmd.QuotedActualCost, 'f', -1, 64)
 	canonical := max(cmd.BalanceCost, cmd.SubscriptionCost, cmd.APIKeyQuotaCost, cmd.APIKeyRateLimitCost)
-	// Both callers have already applied the normalized command's effects in tx.
-	// Quota-only, subscription and legacy quotes carry no wallet-debit evidence.
-	var payer, debit any
-	if cmd.BalanceCost > 0 {
-		payer, debit = cmd.UserID, cmd.BalanceCost
+	// Only an actual wallet debit creates payer evidence.
+	var payer, team, debit any
+	if cmd.BalanceCost > 0 && !queued {
+		debit = cmd.BalanceCost
+		if cmd.TeamID != nil {
+			team = *cmd.TeamID
+		} else {
+			payer = cmd.UserID
+		}
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO usage_billing_quotes
-		(request_id,api_key_id,request_fingerprint,quoted_actual_cost,canonical_actual_cost,quote_encoding_version,debited_user_id,wallet_debit)
-		VALUES($1,$2,$3,$4::numeric,$5,1,$6,$7)`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, quoted, canonical, payer, debit)
+		(request_id,api_key_id,request_fingerprint,quoted_actual_cost,canonical_actual_cost,quote_encoding_version,debited_user_id,debited_team_id,wallet_debit)
+		VALUES($1,$2,$3,$4::numeric,$5,1,$6,$7,$8)`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, quoted, canonical, payer, team, debit)
 	return err
 }
 
 func (r *usageBillingRepository) claimUsageBillingKey(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) (bool, error) {
-	return r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
+	applied, err := r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
+	if err != nil || !applied {
+		return false, err
+	}
+	if err := checkUsageBillingOwners(ctx, tx, []*service.UsageBillingCommand{cmd}, nil); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *usageBillingRepository) claimUsageBillingRequest(ctx context.Context, tx *sql.Tx, requestID string, apiKeyID int64, requestFingerprint string) (bool, error) {
@@ -178,7 +214,7 @@ func (r *usageBillingRepository) claimUsageBillingRequest(ctx context.Context, t
 		if strings.TrimSpace(archivedFingerprint) != strings.TrimSpace(requestFingerprint) {
 			return false, service.ErrUsageBillingRequestConflict
 		}
-		return false, nil
+		return false, releaseArchivedBillingClaims(ctx, tx, id)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
@@ -246,6 +282,23 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 	if cmd.MonetaryVersion >= 2 {
 		result, err = applyOwnedBatchImageMoney(ctx, tx, cmd, operation, apply)
 	} else {
+		// Serialize legacy finalization before reading the opposite dedup claim.
+		// The same user lock is used by owned holds, including legacy/v2 races.
+		var userID int64
+		if err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE", cmd.UserID).Scan(&userID); err != nil {
+			return nil, err
+		}
+		if operation == "hold" && cmd.BatchID != "" {
+			for _, terminalID := range []string{service.BatchImageReleaseRequestID(cmd.BatchID), service.BatchImageCaptureRequestID(cmd.BatchID)} {
+				terminal, terminalErr := batchImageHoldClaimExists(ctx, tx, terminalID, cmd.APIKeyID)
+				if terminalErr != nil {
+					return nil, terminalErr
+				}
+				if terminal {
+					return nil, service.ErrUsageBillingRequestConflict
+				}
+			}
+		}
 		var owned bool
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM batch_image_money_holds WHERE batch_id=$1 AND api_key_id=$2)`, cmd.BatchID, cmd.APIKeyID).Scan(&owned); err != nil {
 			return nil, err
@@ -277,7 +330,11 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 	}
 
-	if cmd.BalanceCost > 0 {
+	if cmd.TeamID != nil {
+		if err := applyTeamBilling(ctx, tx, cmd, result); err != nil {
+			return err
+		}
+	} else if cmd.BalanceCost > 0 && !result.BalanceQueued {
 		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
 		if err != nil {
 			return err
@@ -315,13 +372,13 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 		result.PlatformQuotaApplied = true
 	}
-	if cmd.BalanceCost > 0 {
+	if cmd.TeamID == nil && cmd.BalanceCost > 0 && !result.BalanceQueued {
 		if err := advanceAutoCreditAfterDebit(ctx, tx, cmd, result); err != nil {
 			return err
 		}
 	}
 
-	return nil
+	return finishUsageFunding(ctx, tx, cmd)
 }
 
 func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscriptionID int64, costUSD float64) error {
@@ -388,15 +445,21 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}
+	// Lock before taking the snapshot used for pending debits. A producer
+	// holds KEY SHARE; a settlement may finish while this lock is waiting.
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM users WHERE id=$1 FOR UPDATE", cmd.UserID); err != nil {
+		return nil, err
+	}
 	var balance, frozen float64
-	err := tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, personalSpendingFunds+`
 		UPDATE users
-		SET balance = balance - $1,
-			frozen_balance = COALESCE(frozen_balance, 0) + $1,
+		SET balance = balance - $2,
+			frozen_balance = COALESCE(frozen_balance, 0) + $2,
 			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
+		FROM funds f
+		WHERE id = $1 AND deleted_at IS NULL AND NOT f.blocked AND balance >= $2 + f.pending
 		RETURNING balance, frozen_balance
-	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
+	`, cmd.UserID, cmd.HoldAmount).Scan(&balance, &frozen)
 	if err == nil {
 		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}
@@ -417,6 +480,22 @@ func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	}
 	if cmd.ActualAmount-cmd.HoldAmount > 0.00000001 {
 		return nil, service.ErrBatchImageSettlementCostExceedsHold
+	}
+	if cmd.BatchID != "" {
+		held, heldErr := batchImageHoldClaimExists(ctx, tx, service.BatchImageHoldRequestID(cmd.BatchID), cmd.APIKeyID)
+		if heldErr != nil {
+			return nil, heldErr
+		}
+		if !held {
+			return nil, service.ErrUsageBillingRequestConflict
+		}
+		released, relErr := batchImageHoldClaimExists(ctx, tx, service.BatchImageReleaseRequestID(cmd.BatchID), cmd.APIKeyID)
+		if relErr != nil {
+			return nil, relErr
+		}
+		if released {
+			return nil, service.ErrUsageBillingRequestConflict
+		}
 	}
 	var balance, frozen float64
 	err := tx.QueryRowContext(ctx, `
@@ -456,6 +535,15 @@ func releaseUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	if !held {
 		logger.LegacyPrintf("repository.usage_billing", "[BatchImage] release skipped, hold was never reserved: batch=%s", cmd.BatchID)
 		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	if cmd.BatchID != "" {
+		captured, capErr := batchImageHoldClaimExists(ctx, tx, service.BatchImageCaptureRequestID(cmd.BatchID), cmd.APIKeyID)
+		if capErr != nil {
+			return nil, capErr
+		}
+		if captured {
+			return nil, service.ErrUsageBillingRequestConflict
+		}
 	}
 	var balance, frozen float64
 	err := tx.QueryRowContext(ctx, `
@@ -525,6 +613,12 @@ func userExistsForBilling(ctx context.Context, tx *sql.Tx, userID int64) (bool, 
 	return true, nil
 }
 
+// Migration 421 carries late usage forward to the latest binding. Deleted
+// personal keys and unbound records remain ineligible for late charges.
+const billableAPIKey = `(deleted_at IS NULL OR (key LIKE 'app:%' AND EXISTS (
+ SELECT 1 FROM oauth_app_bindings b WHERE b.api_key_id=api_keys.id AND b.retired_at IS NOT NULL
+)))`
+
 // usageBillingAPIKeyQuotaUpdate 累加 Key 已用额度（$1），本次累加从未达额度跨到达到额度时把 active 状态置为额度耗尽。
 // 参数：$1=金额 $2=api_key_id $3=active 状态 $4=额度耗尽状态。
 const usageBillingAPIKeyQuotaUpdate = `
@@ -539,7 +633,7 @@ const usageBillingAPIKeyQuotaUpdate = `
 				ELSE status
 			END,
 			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL`
+		WHERE id = $2 AND ` + billableAPIKey
 
 func incrementUsageBillingAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64) (bool, error) {
 	var exhausted bool

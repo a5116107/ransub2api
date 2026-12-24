@@ -302,8 +302,13 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 	if s.groupRouter == nil || s.localAuth != nil {
 		return nil, infraerrors.ServiceUnavailable("MULTI_GROUP_ROUTING_UNAVAILABLE", "Multi-group routing is unavailable on this gateway")
 	}
+	// Capacity probes run before admission installs the request constraints.
+	ctx = WithAPIKeyGroupConstraint(ctx, key)
 	var candidates []apiKeyGroupCandidate
 	now := time.Now()
+	if authority, ok := ctx.Value(gatewaySaleAuthorityKey{}).(gatewaySaleAuthority); ok {
+		now = authority.pricingAt
+	}
 	var lastErr error
 	for _, id := range ids {
 		group, err := s.groupRepo.GetByIDLite(ctx, id)
@@ -348,6 +353,14 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 		if err != nil {
 			return nil, err
 		}
+		candidate, err = BindGatewaySale(ctx, candidate)
+		if err != nil {
+			if errors.Is(err, ErrGatewaySaleForbidden) {
+				lastErr = err
+				continue
+			}
+			return nil, err
+		}
 		permitted := true
 		for _, model := range models {
 			if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(model) {
@@ -359,7 +372,9 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 			continue
 		}
 		rate := group.RateMultiplier
-		if s.userGroupRateRepo != nil {
+		if candidate.AgentPricing != nil {
+			rate = candidate.AgentPricing.CustomerRateMultiplier
+		} else if s.userGroupRateRepo != nil {
 			userRate, err := s.userGroupRateRepo.GetByUserAndGroup(ctx, key.UserID, id)
 			if err != nil {
 				return nil, err
@@ -375,6 +390,9 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 			rate = resolveVideoRateMultiplier(candidate, rate)
 		default:
 			rate *= group.PeakMultiplierAt(now)
+		}
+		if terms := candidate.AgentPricing; terms != nil {
+			rate *= terms.SellMultiplier
 		}
 		if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 {
 			continue
@@ -397,7 +415,7 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 		if len(models) > 0 {
 			model = models[0]
 		}
-		availability, err := s.groupRouter.ProbeAPIKeyGroup(ctx, candidate.key.Group, model, kind)
+		availability, err := s.groupRouter.ProbeAPIKeyGroup(WithAdmittedGatewaySale(ctx, candidate.key), candidate.key.Group, model, kind)
 		if err != nil {
 			lastErr = err
 			continue
