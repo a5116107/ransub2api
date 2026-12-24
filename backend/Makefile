@@ -27,11 +27,7 @@ test: test-collection
 TEST_FLAGS ?=
 TEST_PACKAGES ?= ./...
 
-ifeq ($(OS),Windows_NT)
-INTEGRATION_PACKAGES = $(shell go list -tags=integration ./... | findstr /V /C:"/tmp/availability-non5xx-regression")
-else
-INTEGRATION_PACKAGES = $(shell go list -tags=integration ./... | grep -v '/tmp/availability-non5xx-regression$')
-endif
+INTEGRATION_PACKAGES = $(shell go list -tags=integration -f '{{if ne .ImportPath "github.com/Wei-Shaw/sub2api/tmp/availability-non5xx-regression"}}{{.ImportPath}}{{end}}' ./...)
 
 test-unit: test-collection
 	$(MAKE) test-unit-packages

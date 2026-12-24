@@ -8862,3 +8862,6 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 ### 2026-12-25 · PR19 · 跨平台集成包发现
 - `f6b3e75ee1eeee5afcc8bf7d77634c636f71584d` 已推至自有候选分支。Linux `go list -tags=integration ./...` 发现 163 包，精确排除忽略的历史 overlay 后保留 162；不删除 overlay。标准/混合双史证据 SHA256：`564ED0343FDEED73792D99B7365AEA4F3DDBAE26918461C9598DE0E498523702` / `C68E7DCBB0D2B913C59393D9013502BBA1C1E006197659F922807554EF5330DB`。报告只证明隔离环境回退/恢复，不证明混版。
 - Windows Make 再运行退出 0，仓储与聚焦 V2/V3 时钟集成通过，22 个其余包均 PASS/no tests to run，耗时 249.7s。独立 Sol 复审待收。PR #19 机器标记区已刷新至 `ac2d4542e0f548dde702daa62204ddb7f4e17f5c`，人工正文保留，`requires_integration` 保持。技术复审不等同于托管平台审批。
+
+### 2026-12-25 · PR19 · 精确包过滤复核修正
+- Sol 复审指出 Windows indstr 与 Linux grep 仍是非精确匹配。改为 Go go list -f 模板按 .ImportPath 与完整目标路径比较，所有平台使用同一条件；不再依赖外部文本筛选器。mingw32-make test-integration TEST_FLAGS=-run=^$ 在 Windows 以退出 0 完成，Make 实际参数含 162 包，不含历史坏包；全部包编译通过/no tests to run。先前真实时钟聚焦重跑因测试耗时中断，不作为通过证据；原先 Windows/双史证据仍适用于未改变逻辑的历史提交，须以后续候选复验。新过滤逻辑复审待收。
