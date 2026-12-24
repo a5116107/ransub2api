@@ -8845,3 +8845,11 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 ### 2026-12-24 · D8.35 双网关旧成功回包 / PR #19
 - 同组两个隔离网关共用 PG、Redis 和回环供应商。旧一小时延期发出后只延迟成功回复，令修改租约过期，对端接管还原，再发半小时延期或删除。新延期发送后、结算后、删除后放行的旧请求均返回 409。新占款在 PG 和两处 Redis 分别唯一为 2.25，仅新延期结算一笔，删除不复活且零收费；有效期、钱包、Key、事件/用量/报价、四个 Redis 键逐项核实。不是供应商迟到执行旧命令的顺序保证。
 - 初测三场 race 22.727s 通过，vet 报 `releaseOriginal` lostcancel；两个子上下文均改为无条件释放，结束前等待请求退出，抽掉两处重复网关初始化。`go -C backend test -race -vet=off -tags 'unit integration' ./internal/repository -run '^TestGatewaySaleCache' -count=1 -v` 8 个顶层测试通过 `ok 57.555s`；同包双标签 vet 退出 0，Astra 复审 APPROVE。只改测试和文档；不改变 786643228 的应用或回退逻辑。
+
+### 2026-12-24 · PR #19 · 仓储回归清理边界
+- 双标签原规则发现仓储 60 项：55 处未检查结果、4 处测试无效赋值与 1 处采购分支提示。保留完整规则、判定与故障注入。测试内统一核对适配器能力和响应字段类型，只显示类型而非敏感值；流式写入失败须可见。只清理无用的返回值，仍执行原采购轮次并断言效果。
+- 运行代码只处理来源及团队列表的游标收尾、采购确认分支中重复的账号锁定。保留行错误、事务边界、先决条件、加锁顺序、到期与冲突判定；不改表或接口。验证原规则 lint、vet、采购与资金 HTTP/PG/Redis、并发及受影响的原用例。对变更运行代码的干净提交重建隔离包并重跑双史，异常退回上一已验候选，不直接切换生产。
+
+### 2026-12-24 · D8 / U19 同组增长与错答恢复
+- PostgreSQL 18.1、Redis 8.4 与回环 HTTP。原糖果分钟定时 48→56→64，7 轮 112 次实发、784 Token；空闲探测指定时槽 60→80→100，8 轮 160 次、1120 Token。每条路径四个旧模型首答错、第二次正确，逐模型历史保留。前三轮旧模型各一次，最终旧各两次、新各一次。每轮新增预算延期，不作错答或恢复；账号不变，客户用量、等待、占位归零。仅本机顺次进程重建，不证明真实供应商、跨主机或混版。
+- 首测 434.659s。Astra 指出跨 UTC 日误红；按 PG 时钟预检完整子进程期限并明示跳过，增强每轮新增延期及错答计数。修后 `go -C backend test -race -vet=off -tags 'unit integration' ./internal/repository -run '^TestGroupMonitoring(ModelGrowthAndRecovery|TurnsIndependentProcessesBudgetRotation|NativeReviewPriorityAndRebuild|TurnsPersistenceCASAndInventory|TurnsConfigMigrationFailureAndRecovery|NativeReviewClocks)$' -count=1 -timeout=30m -v` 六项通过、无跳过 `ok 773.567s`；监测 service 聚焦 race `ok 1.757s`，仓储 vet 通过。Astra 复审 APPROVE。Sol 独审 `8b577be98..786643228` 资金回退及双史报告 APPROVE，范围不含生产操作。
