@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import importlib.util
 import io
 import json
@@ -15,6 +16,8 @@ import zipfile
 from unittest.mock import patch
 
 import yaml
+
+import release_rehearsal as rehearsal
 
 ROOT = Path(__file__).resolve().parents[2]
 CUSTOM_FILES = {'deploy/check-v2255-rollback.sql': b'SELECT 1;\n', 'THIRD_PARTY_NOTICES.md': b'Notice\n',
@@ -215,6 +218,30 @@ class ReleaseMatrixTest(unittest.TestCase):
                     (directory / f"manifest-{target['goos']}-{target['goarch']}.json").write_text(json.dumps(manifest))
                     with patch.object(release, 'targets', return_value=[target]), self.assertRaises(ValueError):
                         release.verify(argparse.Namespace(**{**vars(args), 'input': str(directory)}))
+
+    def test_tar_verification_rejects_other_updater_executables(self):
+        target = release.targets(True)[0]
+        for extra in ('nested/sub2api', 'sub2api.exe', 'nested/sub2api.exe', './a/../sub2api'):
+            with self.subTest(extra=extra):
+                archive = Path('linux.tar.gz')
+                with tarfile.open(archive, 'w:gz') as out:
+                    for name in (extra, 'sub2api'):
+                        entry = tarfile.TarInfo(name)
+                        entry.size = 1
+                        out.addfile(entry, io.BytesIO(b'x'))
+                with self.assertRaisesRegex(ValueError, 'one regular sub2api'):
+                    release.verify_archive(archive, target, '2.25.5-ransub.9', 'a' * 40)
+
+    def test_tar_verification_ignores_an_unrelated_directory_named_like_the_binary(self):
+        archive = Path('linux.tar.gz')
+        with tarfile.open(archive, 'w:gz') as out:
+            directory = tarfile.TarInfo('docs/sub2api/')
+            directory.type = tarfile.DIRTYPE
+            out.addfile(directory)
+            entry = tarfile.TarInfo('sub2api')
+            entry.size = 1
+            out.addfile(entry, io.BytesIO(b'x'))
+        release.verify_archive(archive, release.targets(True)[0], '2.25.5-ransub.9', 'a' * 40)
 
     def test_local_build_releases_fresh_frontend_after_compiler_failure(self):
         observed = {}
@@ -447,6 +474,128 @@ class ReleaseMatrixTest(unittest.TestCase):
         (output / 'checksums.txt').write_text(checksums)
         Path('notes.md').write_text('Fixture release\n')
         return argparse.Namespace(input=str(output), notes='notes.md', automatic=True)
+
+    def rehearsal_bundles(self):
+        self.publication_fixture()
+        manifest = Path('release/release-manifest.json')
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()), 'targets': release.targets(True),
+                                        'build_type': 'release'}))
+        old = self.fixture_artifacts(True, '2.25.5-ransub.9', worker_runtime=False)
+        Path('old').mkdir()
+        Path(old.input).rename('old/input')
+        manifest = Path('old/input/manifest-linux-amd64.json')
+        data = json.loads(manifest.read_text())
+        data['sha'] = '6a1a140fa5955af33152b49bc23098a821eeae2d'
+        manifest.write_text(json.dumps(data))
+        Path('old/release-manifest.json').write_text(json.dumps(dict(repository=release.CUSTOM_REPOSITORY,
+            version=old.version, simple=True, sha=data['sha'])))
+        self.enterContext(patch.object(rehearsal.Rehearsal, 'preflight'))
+        self.enterContext(patch.object(rehearsal.Rehearsal, 'version', autospec=True,
+            side_effect=lambda run, binary: f"Sub2API {old.version} (commit: {data['sha']}, built: now)"
+            if binary == run.baseline else
+            'Sub2API 9.8.7-ransub.3 (commit: ' + 'a' * 40 + ', built: now)'))
+        return argparse.Namespace(candidate='release', candidate_sha='a' * 40, baseline='old', scratch='scratch',
+                                  output='standard.json', mixed_v2255_history=False)
+
+    def test_rehearsal_uses_verified_archive_and_sql_and_binds_both_histories(self):
+        args = self.rehearsal_bundles()
+        def exercise(run):
+            self.assertEqual(run.candidate.read_bytes(), b'fixture')
+            with patch.object(run, 'sql', return_value='[]') as sql:
+                run.require_drained()
+                sql.assert_called_once_with('SELECT 1;\n')
+            for stage in ('baseline', 'candidate', 'rollback', 'candidate_again'):
+                origin = 'baseline' if stage in ('baseline', 'rollback') else 'candidate'
+                run.result['stages'].append(dict(stage=stage, health=True, login=True, fixture_onboarding=True,
+                                                 loaded_sha256=run.result[origin + '_binary_sha256']))
+            run.result['cleanup'].append(dict(kind='network', removed=True))
+            count = 524 if args.mixed_v2255_history else 520
+            run.result.update(passed=True, before_migrations=count, after_migrations=count + 39,
+                              old_checksums_preserved=True, rollback_read_write=True, reupgrade_idempotent=True)
+        with patch.object(rehearsal.Rehearsal, 'exercise', exercise):
+            release.local_rehearse(args, release.verify, release.sha256)
+            standard = Path(args.output)
+            result = json.loads(standard.read_text())
+            self.assertEqual(result['candidate_archive_sha256'], release.sha256(next(Path('release/input').glob('*.tar.gz'))))
+            self.assertEqual(result['candidate_binary_sha256'], hashlib.sha256(b'fixture').hexdigest())
+            self.assertEqual(result['rollback_sql_sha256'], hashlib.sha256(b'SELECT 1;\n').hexdigest())
+            args.mixed_v2255_history, args.output = str(standard), 'mixed.json'
+            release.local_rehearse(args, release.verify, release.sha256)
+            self.assertEqual(json.loads(Path(args.output).read_text())['standard_result_sha256'], release.sha256(standard))
+        self.assertFalse(any(Path(args.scratch).iterdir()))
+        cases = {key: {k: v for k, v in result.items() if k != key} for key in (
+            'candidate_archive_sha256', 'candidate_binary_sha256', 'rollback_sql_sha256', 'baseline_archive_sha256',
+            'baseline_binary_sha256', 'source', 'passed', 'before_migrations', 'old_checksums_preserved',
+            'rollback_read_write', 'reupgrade_idempotent', 'stages', 'cleanup', 'after_migrations')}
+        cases['not_clean'] = {**result, 'cleanup': [{'kind': 'network', 'removed': False}]}
+        cases['no_cleanup'] = {**result, 'cleanup': []}
+        cases['repacked'] = {**result, 'candidate_archive_sha256': 'c' * 64}
+        cases['mixed'] = {**result, 'mixed_history_sha256': 'd' * 64}
+        for idx, stage in enumerate(result['stages']):
+            stages = result['stages'].copy()
+            stages[idx] = {**stage, 'loaded_sha256': 'f' * 64}
+            cases[stage['stage']] = {**result, 'stages': stages}
+        for key, invalid in cases.items():
+            with self.subTest(key=key), patch.object(rehearsal.Rehearsal, 'version') as version:
+                args.output = 'reject-' + key + '.json'
+                Path('different.json').write_text(json.dumps(invalid))
+                args.mixed_v2255_history = 'different.json'
+                with self.assertRaisesRegex(RuntimeError, 'standard|rehearsal failed'):
+                    release.local_rehearse(args, release.verify, release.sha256)
+                version.assert_not_called()
+                self.assertIn('standard result', json.loads(Path(args.output).read_text())['error'])
+                self.assertFalse(any(Path(args.scratch).iterdir()))
+
+    def test_rehearsal_preserves_replaced_scratch_binary_on_cleanup(self):
+        args = self.rehearsal_bundles()
+        def replace(run):
+            run.candidate.rename('displaced')
+            run.candidate.write_bytes(b'other owner')
+            raise RuntimeError('interrupted')
+        with patch.object(rehearsal.Rehearsal, 'exercise', replace), self.assertRaisesRegex(RuntimeError, 'failed'):
+            release.local_rehearse(args, release.verify, release.sha256)
+        self.assertEqual(Path('scratch/candidate-sub2api').read_bytes(), b'other owner')
+        self.assertFalse(Path('scratch/baseline-sub2api').exists())
+        self.assertIn('candidate', json.loads(Path(args.output).read_text())['cleanup_error'])
+
+    def test_rehearsal_preserves_scratch_overwritten_in_place(self):
+        args = self.rehearsal_bundles()
+        def replace(run):
+            run.baseline.write_bytes(b'changed')  # Same inode and length as the extracted fixture.
+            raise RuntimeError('interrupted')
+        with patch.object(rehearsal.Rehearsal, 'exercise', replace), self.assertRaisesRegex(RuntimeError, 'failed'):
+            release.local_rehearse(args, release.verify, release.sha256)
+        self.assertEqual(Path('scratch/baseline-sub2api').read_bytes(), b'changed')
+        self.assertFalse(Path('scratch/candidate-sub2api').exists())
+        self.assertIn('baseline', json.loads(Path(args.output).read_text())['cleanup_error'])
+
+    def test_rehearsal_preserves_packages_scratch_and_rejects_wrong_build(self):
+        args = self.rehearsal_bundles()
+        for key, path in (('scratch', 'release/tmp'), ('output', 'release/new.json'), ('scratch', 'old/tmp')):
+            with self.subTest(path=path), self.assertRaisesRegex(RuntimeError, 'location'):
+                release.local_rehearse(argparse.Namespace(**{**vars(args), key: path}), release.verify, release.sha256)
+            self.assertFalse(Path(path).exists())
+        busy = Path('scratch/candidate-sub2api')
+        busy.parent.mkdir()
+        busy.write_bytes(b'other run')
+        with patch.object(rehearsal.Rehearsal, 'exercise') as exercise:
+            with self.assertRaisesRegex(RuntimeError, 'rehearsal failed'):
+                release.local_rehearse(args, release.verify, release.sha256)
+            self.assertEqual(busy.read_bytes(), b'other run')
+            busy.unlink()
+            baseline_sha = json.loads(Path('old/release-manifest.json').read_text())['sha']
+            for role in ('baseline', 'candidate'):
+                args.output = 'wrong-' + role + '-version.json'
+                versions = ['2.25.5-ransub.9', '9.8.7-ransub.3']
+                versions[0 if role == 'baseline' else 1] = 'dev'
+                banners = [f'Sub2API {version} (commit: {sha}, built: now)'
+                           for version, sha in zip(versions, (baseline_sha, args.candidate_sha))]
+                with self.subTest(role=role), patch.object(rehearsal.Rehearsal, 'version', side_effect=banners):
+                    with self.assertRaisesRegex(RuntimeError, 'rehearsal failed'):
+                        release.local_rehearse(args, release.verify, release.sha256)
+                    self.assertIn(role + ' binary version mismatch', json.loads(Path(args.output).read_text())['error'])
+            self.assertFalse(any(busy.parent.iterdir()))
+            exercise.assert_not_called()
 
     def publication_api(self, corrupt_upload=False):
         assets = {}

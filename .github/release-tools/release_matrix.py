@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 import yaml
 from github_api import github
-from release_rehearsal import MIXED_HISTORY_FIXTURE, local_rehearse
+from release_rehearsal import MIXED_HISTORY_FIXTURE, ROLLBACK_SQL, local_rehearse, tar_executable
 
 FULL_CONFIG = Path('.goreleaser.yaml')
 SIMPLE_CONFIG = Path('.goreleaser.simple.yaml')
@@ -34,7 +34,7 @@ WORKER_FILES = ('bootstrap.py', 'controller.py', 'enroll.py', 'ingress.py', 'nod
 WORKER_BUNDLE_MIN_VERSION = (2, 29, 5)
 LEGACY_CUSTOM_MAX = (2, 25, 5, 9)
 IMAGE_NOTICES = ('THIRD_PARTY_NOTICES.md', 'LICENSES/BEpusdt-GPL-3.0.txt')
-RELEASE_FILES = ('deploy/check-v2255-rollback.sql', *IMAGE_NOTICES)
+RELEASE_FILES = (ROLLBACK_SQL, *IMAGE_NOTICES)
 
 
 def custom_version(tag):
@@ -295,18 +295,18 @@ def verify_archive(path, target, version, sha):
                 raise ValueError(f'archive must contain one regular sub2api binary: {path.name}')
             size = members[0].file_size
         else:
-            members = [item for item in archive.getmembers() if item.name in ('sub2api', './sub2api')]
-            if len(members) != 1 or not members[0].isfile():
-                raise ValueError(f'archive must contain one regular sub2api binary: {path.name}')
-            size = members[0].size
+            size = tar_executable(archive).size
         if not 0 < size <= MAX_UPDATE_BINARY_BYTES:
             raise ValueError(f'binary is empty or exceeds online updater binary limit: {path.name}')
         verify_release_files(archive, version, sha)
 
 
-def verify(args):
+def verify(args, *, require_rollback=False):
+    if require_rollback and not requires_release_files(args.version):
+        raise ValueError('candidate bundle requires a release with a verified rollback SQL file')
     directory = Path(args.input)
     expected = set()
+    digests = {}
     for target in targets(args.simple):
         name = archive_name(args.version, target)
         manifest_name = f"manifest-{target['goos']}-{target['goarch']}.json"
@@ -316,8 +316,10 @@ def verify(args):
                         'archive': name, 'sha256': sha256(directory / name)}:
             raise ValueError(f'build provenance or checksum mismatch: {name}')
         verify_archive(directory / name, target, args.version, args.sha)
+        digests[name] = manifest['sha256']
     if {p.name for p in directory.iterdir()} != expected:
         raise ValueError('missing or unexpected release artifacts')
+    return digests
 
 
 def contexts(args):
@@ -328,10 +330,7 @@ def contexts(args):
         dest = Path(args.output) / target['goarch']
         dest.mkdir(parents=True, exist_ok=True)
         with tarfile.open(Path(args.input) / archive_name(args.version, target), 'r:gz') as archive:
-            members = [member for member in archive.getmembers() if member.name in ('sub2api', './sub2api')]
-            if len(members) != 1 or not members[0].isfile():
-                raise ValueError('archive must contain one regular sub2api binary')
-            with archive.extractfile(members[0]) as source, (dest / 'sub2api').open('wb') as output:
+            with archive.extractfile(tar_executable(archive)) as source, (dest / 'sub2api').open('wb') as output:
                 shutil.copyfileobj(source, output)
             for name in IMAGE_NOTICES:
                 path = dest / name
@@ -519,7 +518,8 @@ def main():
     p.add_argument('--input', required=True)
     p.set_defaults(run=automatic_publish)
     p = commands.add_parser('local-rehearse')
-    for arg in ('baseline', 'candidate', 'candidate-sha', 'scratch', 'output'):
+    p.add_argument('--candidate', required=True, help='Verified local-build directory, or a development binary')
+    for arg in ('baseline', 'candidate-sha', 'scratch', 'output'):
         p.add_argument('--' + arg, required=True)
     p.add_argument('--overlap-config', action='store_true', help='Also verify concurrent old/new control-plane writes; does not authorize mixed traffic')
     p.add_argument('--overlap-requests', action='store_true', help='Also verify two-version Responses HTTP/native WebSocket shared-key capacity, cancellation, WS continuation and actual-turn settlement using an isolated upstream')
@@ -535,8 +535,8 @@ def main():
                    help='With --overlap-requests, check application consent, revocation and binding retirement across rollback')
     p.add_argument('--video-recovery', action='store_true',
                    help='With --l1-peer candidate, verify an unsent video refund across worker restart without media calls')
-    p.add_argument('--mixed-v2255-history', action='store_true',
-                   help='Reproduce the 524-entry mixed migration history on the 2.25.5-ransub.9 baseline')
+    p.add_argument('--mixed-v2255-history', nargs='?', const=True, metavar='STANDARD_RESULT',
+                   help='Reproduce the 524-entry .9 history; for a bundle, supply its standard rehearsal JSON')
     p.add_argument('--snapshot-until', metavar='YYYY-MM-DDTHH:MM:SSZ',
                    type=lambda value: datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc),
                    help='With --overlap-requests, check admin and personal usage windows on both candidate starts')

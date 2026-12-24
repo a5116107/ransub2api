@@ -11,12 +11,13 @@ import secrets
 import subprocess
 import tarfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
 
 LABEL = 'io.ransub2api.rehearsal'
+ROLLBACK_SQL = 'deploy/check-v2255-rollback.sql'
 MIXED_HISTORY_FIXTURE = 'backend/internal/repository/testdata/v2255_mixed_history.sql'
 # Each settled turn adds a usage row, a claim and a quote. The seeded bill has only usage.
 HTTP_SETTLED = 6 + 2  # successful streams and drained cancellations
@@ -255,6 +256,16 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def tar_executable(archive):
+    # The online updater matches either basename, even in a nested directory.
+    roots = ('sub2api', './sub2api')
+    members = [m for m in archive.getmembers() if m.name in roots or
+               (m.isfile() and PurePosixPath(m.name).name in ('sub2api', 'sub2api.exe'))]
+    if len(members) != 1 or members[0].name not in roots or not members[0].isfile():
+        raise ValueError('archive must contain one regular sub2api binary')
+    return members[0]
+
+
 class Rehearsal:
     def __init__(self, args):
         self.args = args
@@ -269,7 +280,9 @@ class Rehearsal:
         self.app_secrets = set()
         self.request_keys = []
         self.baseline = Path(args.scratch).resolve() / 'baseline-sub2api'
-        self.baseline_owned = False
+        self.candidate = Path(args.candidate).absolute()
+        self.bundle_sql = None
+        self.extracted = {}
         self.result = {'source': self.owner, 'run_id': self.run_id, 'production_changed': False,
                        'rollout_mode': 'drained_serial', 'mixed_version_isolation_verified': False,
                        'stages': [], 'cleanup': [], 'passed': False}
@@ -317,7 +330,7 @@ class Rehearsal:
                     'cutoff must allow the full historical usage window')
             require(cutoff <= datetime.now(timezone.utc) - timedelta(days=1), 'fixed snapshot must end at least 24 hours ago')
         require(re.fullmatch(r'[0-9a-f]{40}', self.owner), 'invalid candidate source SHA')
-        candidate = Path(self.args.candidate)
+        candidate = self.candidate
         require(candidate.is_file() and not candidate.is_symlink(), 'candidate must be a regular file')
         with candidate.open('rb') as stream:
             header = stream.read(20)
@@ -383,6 +396,24 @@ class Rehearsal:
             except (RuntimeError, OSError, subprocess.SubprocessError):
                 continue
 
+        if any(not item['removed'] for item in self.result['cleanup']):
+            self.result['passed'] = False
+            return
+        for role, (path, created, expected) in self.extracted.items():
+            try:
+                require(os.path.samestat(created, path.lstat()), f'extracted {role} was replaced; retained')
+                with path.open('rb') as binary:
+                    require(hashlib.file_digest(binary, 'sha256').digest() == expected.digest(),
+                            f'extracted {role} was modified; retained')
+                require(os.path.samestat(created, path.lstat()), f'extracted {role} was replaced; retained')
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except RuntimeError as error:
+                self.result.update(passed=False, cleanup_error=str(error))
+            except OSError:
+                self.result.update(passed=False, cleanup_error=f'could not remove extracted {role}')
+
     def stop_app(self, app=None, *, restart_token=None):
         kind, identity = self.resources[-1]
         require(kind == 'container' and identity == (app or self.app), 'application cleanup order changed')
@@ -407,6 +438,28 @@ class Rehearsal:
         self.docker('rm', '-v', identity)
         self.resources.pop()
         self.result['cleanup'].append({'kind': 'container', 'id': identity, 'removed': True})
+
+    def extract(self, archive, role, digest):
+        path = self.baseline if role == 'baseline' else self.candidate
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open('rb') as stream:
+            if digest:
+                require(hashlib.file_digest(stream, 'sha256').hexdigest() == digest,
+                        f'{role} archive changed after verification')
+                stream.seek(0)
+            with tarfile.open(fileobj=stream, mode='r:gz') as source:
+                if role == 'candidate':
+                    with source.extractfile(ROLLBACK_SQL) as check:
+                        self.bundle_sql = check.read().replace(b'\r\n', b'\n').decode('utf-8')
+                binary_hash = hashlib.sha256()
+                member = tar_executable(source)
+                with source.extractfile(member) as binary, path.open('xb') as dest:
+                    self.extracted[role] = (path, os.fstat(dest.fileno()), binary_hash)
+                    while data := binary.read(1024 * 1024):
+                        dest.write(data)
+                        binary_hash.update(data)
+        path.chmod(0o755)
+        return binary_hash.hexdigest()
 
     def version(self, binary):
         role = 'baseline' if binary == self.baseline else 'candidate'
@@ -657,8 +710,9 @@ class Rehearsal:
         return json.loads(self.sql("SELECT jsonb_object_agg(filename,checksum) FROM schema_migrations"))
 
     def rollback_blockers(self):
-        check = Path(__file__).resolve().parents[2] / 'deploy' / 'check-v2255-rollback.sql'
-        sql = check.read_text(encoding='utf-8')
+        sql = self.bundle_sql
+        if sql is None:
+            sql = (Path(__file__).resolve().parents[2] / ROLLBACK_SQL).read_text(encoding='utf-8')
         digest = hashlib.sha256(sql.encode()).hexdigest()
         require(self.result.setdefault('rollback_sql_sha256', digest) == digest,
                 'rollback SQL changed during rehearsal')
@@ -1271,7 +1325,7 @@ class Rehearsal:
         self.result['team_overlap'] = overlap
         peer = None
         try:
-            self.start_app(Path(self.args.candidate).resolve(), 'candidate_team_requests', name='peer')
+            self.start_app(self.candidate, 'candidate_team_requests', name='peer')
             peer = self.result['stages'][-1]['container_id']
             require(peer != self.app, 'team overlap needs independent candidates')
             self.exercise_http_capacity(peer, (key, self.request_keys[1]), routes, overlap, team_id)
@@ -1421,7 +1475,7 @@ class Rehearsal:
             before = self.seed_mixed_history(before)
         self.result['before_migrations'] = len(before)
         self.stop_app()
-        token = self.start_app(Path(self.args.candidate).resolve(), 'candidate')
+        token = self.start_app(self.candidate, 'candidate')
         verify_historical_bill('candidate_upgrade', token)
         after = self.migrations()
         if check_announcements:
@@ -1494,7 +1548,7 @@ class Rehearsal:
             require(self.video_snapshot() == terminal_records, 'rollback changed terminal video records')
         self.result['rollback_read_write'] = True
         self.stop_app()
-        token = self.start_app(Path(self.args.candidate).resolve(), 'candidate_again')
+        token = self.start_app(self.candidate, 'candidate_again')
         verify_historical_bill('candidate_reupgrade', token)
         if check_announcements:
             self.verify_announcement(token, notice_id, hidden['id'], old_edit, enabled=True, read=True)
@@ -1533,7 +1587,7 @@ class Rehearsal:
         self.result['reupgrade_idempotent'] = True
         if getattr(self.args, 'admin_restart', False):
             self.stop_app(restart_token=token)
-            token = self.start_app(Path(self.args.candidate).resolve(), 'admin_restart')
+            token = self.start_app(self.candidate, 'admin_restart')
             require(self.migrations() == after and self.snapshot(account) == original,
                     'admin restart changed migrations or account settings')
             self.verify_billing_counts('admin_restart')
@@ -1626,9 +1680,9 @@ class Rehearsal:
         self.stop_app(self.result['mixed_shared_state']['legacy_container_id'])
         refund = self.stage_video_refund(key_id, account) if getattr(self.args, 'video_recovery', False) else None
         self.stop_app(candidate)
-        candidate_token = self.start_app(Path(self.args.candidate).resolve(), 'mixed_l1_candidate', l1_enabled=True)
+        candidate_token = self.start_app(self.candidate, 'mixed_l1_candidate', l1_enabled=True)
         candidate = self.app
-        peer_binary = self.baseline if self.args.l1_peer == 'baseline' else Path(self.args.candidate).resolve()
+        peer_binary = self.baseline if self.args.l1_peer == 'baseline' else self.candidate
         peer_token = self.start_app(peer_binary, 'mixed_l1_peer', slot='legacy', l1_enabled=True)
         peer = self.result['stages'][-1]['container_id']
         nodes = (peer, candidate)
@@ -1742,57 +1796,116 @@ class Rehearsal:
         return result
 
 
+def check_bundle_run(result, sql_digest, label):
+    required = ('passed', 'old_checksums_preserved', 'rollback_read_write', 'reupgrade_idempotent')
+    require(isinstance(result, dict) and all(result.get(field) is True for field in required)
+            and result.get('production_changed') is False and result.get('rollback_sql_sha256') == sql_digest
+            and result.get('rollback_blockers') == [], f'{label} is missing completed upgrade or rollback checks')
+    before, after = result.get('before_migrations'), result.get('after_migrations')
+    require(type(before) is int and type(after) is int and 0 < before <= after,
+            f'{label} is missing migration counts')
+    expected = ('baseline', 'candidate', 'rollback', 'candidate_again')
+    stages = result.get('stages')
+    require(isinstance(stages, list) and all(isinstance(s, dict) for s in stages), f'{label} is missing runtime evidence')
+    core = [s for s in stages if s.get('stage') in expected]
+    require(tuple(s['stage'] for s in core) == expected, f'{label} is missing required runtime stages')
+    for stage in core:
+        role = 'baseline' if stage['stage'] in ('baseline', 'rollback') else 'candidate'
+        require(all(stage.get(key) is True for key in ('health', 'login', 'fixture_onboarding'))
+                and stage.get('loaded_sha256') == result.get(role + '_binary_sha256'),
+                f'{label} does not prove the running {role} binary')
+
+
 def local_rehearse(args, verify, sha256):
     baseline = Path(args.baseline).resolve()
     metadata = json.loads((baseline / 'release-manifest.json').read_text(encoding='utf-8'))
     require(metadata['repository'] == 'a5116107/ransub2api', 'unexpected baseline repository')
     require(metadata.get('simple') is True, 'baseline rehearsal expects the Linux amd64 release')
-    if getattr(args, 'mixed_v2255_history', False):
+    mixed = getattr(args, 'mixed_v2255_history', False)
+    require(mixed != '', 'standard result path must not be empty')
+    if mixed:
         require(metadata['version'] == '2.25.5-ransub.9' and
                 metadata['sha'] == '6a1a140fa5955af33152b49bc23098a821eeae2d',
                 'mixed history requires the 2.25.5-ransub.9 release')
-    verify(argparse.Namespace(input=str(baseline / 'input'), version=metadata['version'],
-                              sha=metadata['sha'], simple=True))
+    verified = verify(argparse.Namespace(input=str(baseline / 'input'), version=metadata['version'],
+                                         sha=metadata['sha'], simple=True))
     run = Rehearsal(args)
+    candidate = run.candidate
+    bundle = candidate.resolve() if candidate.is_dir() else None
+    require(not candidate.is_symlink(), 'candidate must not be a symlink')
+    roots = [baseline]
+    if bundle:
+        roots.append(bundle)
+        require(not mixed or isinstance(mixed, str), 'supply the standard result for a mixed bundle rehearsal')
+        run.candidate = run.baseline.with_name('candidate-sub2api')
+    else:
+        require(not isinstance(mixed, str), 'standard result requires a candidate bundle')
     output = Path(args.output)
     destination = output.resolve()
-    require(output.parent.is_dir() and not destination.is_relative_to(baseline)
-            and destination not in (run.baseline, Path(args.candidate).resolve()), 'invalid rehearsal output location')
+    require(output.parent.is_dir() and destination not in (run.baseline, run.candidate.resolve())
+            and not any(destination.is_relative_to(root) or run.baseline.parent.is_relative_to(root) for root in roots),
+            'invalid rehearsal scratch or output location')
     try:
         evidence = output.open('x', encoding='utf-8')
     except OSError as error:
         raise RuntimeError('rehearsal output must be a new writable file') from error
     with evidence:
         try:
+            if bundle:
+                info = json.loads((bundle / 'release-manifest.json').read_text(encoding='utf-8'))
+                require(isinstance(info, dict) and info.get('repository') == metadata['repository']
+                        and info.get('simple') is True and info.get('build_type') == 'release'
+                        and info.get('targets') == [{'goos': 'linux', 'goarch': 'amd64'}]
+                        and isinstance(info.get('version'), str)
+                        and info.get('sha') == run.owner and re.fullmatch(r'[0-9a-f]{40}', run.owner),
+                        'candidate release identity mismatch')
+                version = info['version']
+                files = verify(argparse.Namespace(input=str(bundle / 'input'), version=version,
+                                                  sha=run.owner, simple=True), require_rollback=True)
+                (name, digest), = files.items()
+                require((bundle / 'checksums.txt').read_text(encoding='utf-8') == f'{digest}  {name}\n',
+                        'candidate release checksum mismatch')
+                candidate_hash = run.extract(bundle / 'input' / name, 'candidate', digest)
+                run.result.update(candidate_version=version, candidate_archive_sha256=digest)
             run.preflight()
-            run.baseline.parent.mkdir(parents=True, exist_ok=True)
             archive = baseline / 'input' / f"sub2api_{metadata['version']}_linux_amd64.tar.gz"
-            with tarfile.open(archive, 'r:gz') as source:
-                members = [m for m in source.getmembers() if m.name in ('sub2api', './sub2api')]
-                require(len(members) == 1 and members[0].isfile(), 'baseline must contain one regular binary')
-                with source.extractfile(members[0]) as binary, run.baseline.open('xb') as dest:
-                    run.baseline_owned = True
-                    while data := binary.read(1024 * 1024):
-                        dest.write(data)
-            run.baseline.chmod(0o755)
-            for name, binary, sha in (('baseline', run.baseline, metadata['sha']),
-                                      ('candidate', Path(args.candidate).resolve(), args.candidate_sha)):
-                commits = re.findall(r'\bcommit: *([^,\s)]*)', run.version(binary))
-                require(re.fullmatch(r'[0-9a-f]{40}', sha) and commits == [sha], f'{name} binary source mismatch')
+            baseline_digest = verified[archive.name] if bundle else None
+            baseline_hash = run.extract(archive, 'baseline', baseline_digest)
             run.result.update(baseline_source=metadata['sha'], baseline_version=metadata['version'],
-                              baseline_binary_sha256=sha256(run.baseline), candidate_binary_sha256=sha256(Path(args.candidate)))
+                              baseline_binary_sha256=sha256(run.baseline), candidate_binary_sha256=sha256(run.candidate))
+            if bundle:
+                require(run.result['candidate_binary_sha256'] == candidate_hash and
+                        run.result['baseline_binary_sha256'] == baseline_hash, 'extracted binary mismatch')
+                run.result['baseline_archive_sha256'] = baseline_digest
+                sql_digest = hashlib.sha256(run.bundle_sql.encode()).hexdigest()
+                if mixed:
+                    raw = Path(mixed).read_bytes()
+                    previous = json.loads(raw)
+                    check_bundle_run(previous, sql_digest, 'standard result')
+                    cleanup = previous.get('cleanup')
+                    require(isinstance(cleanup, list) and cleanup and not previous.get('cleanup_error')
+                            and all(isinstance(item, dict) and item.get('removed') is True for item in cleanup),
+                            'standard result is missing successful cleanup')
+                    fields = ('source', 'candidate_version', 'candidate_archive_sha256', 'candidate_binary_sha256',
+                              'baseline_source', 'baseline_version', 'baseline_archive_sha256', 'baseline_binary_sha256')
+                    require(previous.get('before_migrations') == 520 and 'mixed_history_sha256' not in previous
+                            and all(previous.get(field) == run.result[field] for field in fields),
+                            'standard result did not pass with this baseline, candidate archive, binary and rollback SQL')
+                    run.result['standard_result_sha256'] = hashlib.sha256(raw).hexdigest()
+            for name, binary, sha in (('baseline', run.baseline, metadata['sha']), ('candidate', run.candidate, run.owner)):
+                banner = run.version(binary)
+                commits = re.findall(r'\bcommit: *([^,\s)]*)', banner)
+                require(re.fullmatch(r'[0-9a-f]{40}', sha) and commits == [sha], f'{name} binary source mismatch')
+                if bundle:
+                    require(re.findall(r'\bSub2API (\S+) \(commit:', banner) == [run.result[name + '_version']],
+                            f'{name} binary version mismatch')
             run.exercise()
-        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+            if bundle:
+                check_bundle_run(run.result, sql_digest, 'candidate result')
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, tarfile.TarError, KeyError) as error:
             run.result.update(passed=False, error=str(error))
         finally:
             run.cleanup()
-            if any(not x['removed'] for x in run.result['cleanup']):
-                run.result['passed'] = False
-            elif run.baseline_owned:
-                try:
-                    run.baseline.unlink(missing_ok=True)
-                except OSError:
-                    run.result.update(passed=False, cleanup_error='could not remove extracted baseline')
             evidence.write(json.dumps(run.result, indent=2) + '\n')
     print(json.dumps(run.result))
     require(run.result['passed'], 'local rehearsal failed; inspect the result for the remaining observation')

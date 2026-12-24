@@ -79,17 +79,48 @@ To recover a missing GHCR runtime image for a locally published release, manuall
 
 ## Local upgrade, rollback and shared-state rehearsal
 
-Use the existing CLI with a saved, verified Linux amd64 custom release and a locally built candidate:
+For release acceptance, use the **directory** produced by `local-build --simple`,
+not a separately compiled binary. The following example uses a retained `.9`
+baseline and a candidate that includes the rollback SQL, migrations and features
+exercised below. Set the candidate directory, full 40-character source SHA and
+new evidence paths for your run. Run from a checkout containing both commits.
 
 ```powershell
-python .github/release-tools/release_matrix.py local-rehearse `
-  --baseline H:/Root/DevCache/releases/ransub2api/2.21.0-ransub.3 `
-  --candidate CANDIDATE_BINARY --candidate-sha CANDIDATE_SHA `
-  --scratch H:/Root/DevCache/tmp/sub2api-v2211-verify `
-  --output H:/Root/DevCache/evidence/sub2api-v2211-integration/mixed-shared-state.json
+$standard = 'H:/Root/DevCache/evidence/upgrade-standard.json'
+$mixed = 'H:/Root/DevCache/evidence/upgrade-mixed.json'
+$common = @(
+  '--baseline', 'H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.9',
+  '--candidate', 'CANDIDATE_BUILD_DIRECTORY', '--candidate-sha', 'CANDIDATE_SHA',
+  '--scratch', 'H:/Root/DevCache/scratch/sub2api-verify',
+  '--postgres-image', 'postgres:18.1-alpine3.23', '--redis-image', 'redis:8.4-alpine',
+  '--overlap-config', '--overlap-requests', '--l1-peer', 'candidate',
+  '--announcement-rollback', '--admin-restart', '--app-rollback', '--video-recovery',
+  '--snapshot-until', '2026-12-14T12:46:19Z'
+)
+python -B .github/release-tools/release_matrix.py local-rehearse @common --output $standard
+if ($LASTEXITCODE) { throw 'Inspect the standard rehearsal before continuing' }
+python -B .github/release-tools/release_matrix.py local-rehearse @common --output $mixed --mixed-v2255-history $standard
+if ($LASTEXITCODE) { throw 'Inspect the mixed rehearsal' }
 ```
 
-Use a new result file in an existing evidence directory outside the baseline release. The command rejects existing outputs (including links), the scratch binary path and paths inside the baseline before starting Docker. It never replaces a previous result, even on a failed preflight. Startup and Docker diagnostics redact known fixture credentials before truncation. A Docker cleanup error marks the run failed and leaves the extracted baseline for recovery.
+The CLI verifies both archives and their manifests, the candidate's `checksums.txt`
+and the rollback SQL against the selected source. Each tar must contain one
+regular root `sub2api` and no other updater-selectable executable. Each program's
+`-version` must match its manifest version and commit. The candidate executable
+and rollback check come from the same verified archive. The report records both
+archive and executable hashes, the LF-normalized `rollback_sql_sha256` and the
+loaded executable digest at each start.
+
+For development only, `--candidate` also accepts a standalone Linux amd64
+binary. This mode uses the checkout's rollback SQL and verifies the commits,
+not a candidate release bundle. Do not use its result for release acceptance.
+
+Keep scratch and evidence outside **both** release directories. Use a new result
+file in an existing directory. Existing output files (including links) and
+reserved scratch binary paths are rejected. Startup and Docker diagnostics redact
+known fixture credentials before truncation. A Docker cleanup failure fails the
+run and retains extracted files for recovery. A replaced or modified scratch
+binary is retained and reported as a cleanup failure.
 
 If Docker creation times out or returns an invalid ID, the run still fails. Cleanup uses the pending name only for inspection. Both the candidate SHA and the unique run label must match before removal by full ID. A missing or inconclusive lookup after a lost receipt leaves `removed=false` and the pending name in the report: check for late creation before retrying. Never delete by name alone, even for a repeat run of the same commit.
 
@@ -113,7 +144,6 @@ workers. Run the check again with writes stopped.
 For candidates with the custom 429 migration, the stopped-writer rehearsal
 checks a synthetic PATCH and a stale DELETE before and after cache expiry.
 Only the isolated fixture is retired, and only with its expected token.
-Match `rollback_sql_sha256` (LF-normalized) to the verified candidate archive;
 `gemini_cache_rollback` covers the local interlock, not upstream recovery.
 For candidates with application consent enabled, add `--app-rollback` to
 `--overlap-requests`. This uses a group that has already served the fixture's
@@ -160,12 +190,19 @@ The L1 phase also removes subscription permissions only on its disposable Redis,
 
 The default `--l1-peer baseline` checks the old and new binaries together. For recovery after a fully drained upgrade, use `--l1-peer candidate`: only the final L1 pair uses two candidate processes; all earlier serial upgrade/rollback and shared-state stages still exercise both versions. `mixed_l1_invalidation.peer_kind` distinguishes the profiles. A passing candidate pair does not replace a failed baseline-compatibility result or permit an incompatible old node to continue serving strict products. The current subscriber surfaces Redis protocol errors to the existing service retry loop, reports acknowledged reconnects to invalidate stale L1 epochs, checks an idle socket after three seconds and bounds a missing heartbeat response to five more seconds. Cancellation closes pending reads. These are local recovery bounds, not a production revocation SLA. With source `06b1305e5`, the two-candidate profile passed the complete local exercise. Pairing the same candidate with the retained `2.21.0-ransub.3` binary recovered only one of two subscriptions and failed the recovery observation. Keep this failure visible and drain/replace old nodes before relying on the new behavior; no mixed-version isolation or production acceptance is inferred.
 
-This proves a serial, drained rollout, shared configuration/authentication compatibility and cross-node L1 Key revocation/recovery on newly initialized disposable data. It does not prove strict scheduling/admission enforcement by old nodes, all cache/network failure modes, a restored production-data upgrade, upstream model quality or cache lifetime. Retain those acceptance items separately; passing shared-state probes do not authorize mixed-version production routing. Resource IDs and outcomes are written to the requested result; cleanup verifies ownership before removing only its containers/network and extracted baseline. Unknown ownership, Docker errors and failed cleanup remain failures with retained evidence. The caller owns the candidate binary and removes it after verification; release archives are retained.
+This proves a serial, drained rollout, shared configuration/authentication compatibility and cross-node L1 Key revocation/recovery on newly initialized disposable data. It does not prove strict scheduling/admission enforcement by old nodes, all cache/network failure modes, a restored production-data upgrade, upstream model quality or cache lifetime. Retain those acceptance items separately; passing shared-state probes do not authorize mixed-version production routing. Resource IDs and outcomes are written to the requested result; cleanup verifies ownership before removing its containers, network and extracted binaries. Unknown ownership, Docker errors and failed cleanup remain failures with retained evidence. Both release archives and any caller-supplied development binary are retained.
 
 ### Optional mixed migration history
 
-For the `2.25.5-ransub.9` archive from `6a1a140fa`, add `--mixed-v2255-history`
-to `local-rehearse`. After the baseline creates 520 migration records in the
+For the `2.25.5-ransub.9` archive from `6a1a140fa`, run standard history first,
+then pass its JSON to `--mixed-v2255-history` as shown above. Both runs must
+use the same baseline and candidate (archives, binaries, versions and commits)
+and rollback SQL. The CLI checks the standard result's migration, startup,
+login, rollback, re-upgrade and cleanup evidence and records its file digest as
+`standard_result_sha256`. A standalone development binary uses the flag without
+a result path and does not link the runs.
+
+After the baseline creates 520 migration records in the
 disposable database, the rehearsal inserts the [four legacy records](../../backend/internal/repository/testdata/v2255_mixed_history.sql)
 used by the PostgreSQL integration test. It checks the SHA-256 of the full
 524-entry filename-to-checksum map, encoded as compact JSON with sorted keys.
