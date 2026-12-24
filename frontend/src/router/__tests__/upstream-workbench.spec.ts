@@ -46,7 +46,8 @@ describe('legacy channel routes converge without losing filters or authorization
     if (role === 'anonymous') expect(router.currentRoute.value.query.redirect).toContain('view=configuration')
   })
   it('does not convert malformed or repeated view selectors into extra configuration access', () => {
-    for (const value of [undefined, null, 'unknown', ['configuration', 'products']]) expect(upstreamWorkbenchView(value)).toBe('all')
+    for (const value of [undefined, null, 'unknown', ['configuration', 'products']]) expect(upstreamWorkbenchView(value)).toBe('overview')
+    expect(upstreamWorkbenchView('all')).toBe('all')
     expect(channelConfigurationLocation({ query: { channel_id: '7', panel: 'accounts' }, hash: '#x' })).toEqual({ path: '/admin/upstream-overview', query: { channel_id: '7', panel: 'accounts', view: 'configuration' }, hash: '#x' })
     const current = { path: '/admin/upstream-overview', query: { view: 'configuration' } }
     expect(isWorkbenchMenuActive('/admin/channel-config', current)).toBe(true)

@@ -1,3 +1,25 @@
+import { inject, type InjectionKey } from 'vue'
+
+// The app supplies live site preferences to nested operations panels. Standalone
+// panels have no site shell; route authorization always remains independent.
+export const smartToolVisibility: InjectionKey<(path: string) => boolean> = Symbol('smartToolVisibility')
+export const useSmartToolVisibility = () => inject(smartToolVisibility, () => true)
+
+interface SmartToolAuth { isAdmin: boolean; isSimpleMode: boolean }
+interface SmartToolSettings { requestCaptureEnabled: boolean }
+
+export function smartToolEnabled(path: string, auth: SmartToolAuth, settings: SmartToolSettings) {
+  return auth.isAdmin &&
+    (path !== '/admin/request-captures' || settings.requestCaptureEnabled) &&
+    (!auth.isSimpleMode || (path !== '/admin/lottery' && path !== '/admin/oauth-apps'))
+}
+
+export function smartToolAllowed(path: string, auth: SmartToolAuth, settings: SmartToolSettings & {
+  smartOpsHiddenMenuItems: readonly string[]
+}) {
+  return smartToolEnabled(path, auth, settings) && !settings.smartOpsHiddenMenuItems.includes(path)
+}
+
 interface SidebarEntry {
   path: string
   children?: SidebarEntry[]

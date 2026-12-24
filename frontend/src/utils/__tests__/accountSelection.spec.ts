@@ -65,4 +65,12 @@ describe('fetchAllAccountIds', () => {
 
     await expect(fetchAllAccountIds(fetchPage, { group: '7' })).rejects.toThrow('page 2 failed')
   })
+  it.each([
+    { page: 1 }, { total: 3 }, { items: [{ id: 1 }, { id: 2 }] }, { items: [{ id: 0 }] }, { items: [{ id: 1.2 }] }
+  ])('rejects ambiguous or changed pages (%o)', async override => {
+    const read = vi.fn()
+      .mockResolvedValueOnce({ items: [{ id: 1 }], total: 2, page: 1, page_size: 1, pages: 2 })
+      .mockResolvedValueOnce({ items: [{ id: 2 }], total: 2, page: 2, page_size: 1, pages: 2, ...override })
+    await expect(fetchAllAccountIds(read, {})).rejects.toThrow('账号列表结果不完整')
+  })
 })

@@ -54,9 +54,15 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		defer cancel()
 		public, known := RequestedPublicModelFromContext(ctx)
 		appliedKeyModel := APIKeyMappedModelFromContext(ctx)
+		appliedMapping, captured := ctx.Value(gatewayChannelMappingKey{}).(ChannelMappingResult)
 		nativeMessages := account != nil && account.Platform == PlatformAnthropic && scope != nil && scope.Protocol == "messages_http"
 		nativeGemini := account != nil && account.Platform == PlatformGemini && scope != nil && scope.Protocol == "gemini_http"
-		if (nativeMessages || nativeGemini) && !known && appliedKeyModel == "" {
+		// Unmapped native Responses has no alias in the key/composite middleware.
+		// Only use the authenticated product selection with its captured mapping;
+		// the wire model alone (including a WS bridge) is not a selling price.
+		nativeResponses := group.Platform == PlatformOpenAI && account != nil && account.Platform == PlatformOpenAI &&
+			scope != nil && scope.Protocol == "responses_http" && captured && openAIClientTransportFromContext(ctx) == OpenAIClientTransportHTTP
+		if (nativeMessages || nativeGemini || nativeResponses) && !known && appliedKeyModel == "" {
 			if selection, valid := requestGatewaySelection(ctx, &group.ID, account.Platform); valid && selection.model == selection.publicModel {
 				public, known = selection.publicModel, true
 			}
@@ -85,14 +91,13 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		if channel != nil && channel.BillingModelSource == BillingModelSourceResponse {
 			return nil
 		}
-		appliedMapping, captured := ctx.Value(gatewayChannelMappingKey{}).(ChannelMappingResult)
 		if captured && appliedMapping != mapping || appliedKeyModel != "" && appliedKeyModel != public && !captured {
 			return nil // Never replace an admitted request's billing source with a newer cache value.
 		}
 		if !procurementTextCostScopeSupported(&group, account, public, appliedKeyModel, scope, mapping) {
 			return nil
 		}
-		mappedModels := mapping.Mapped || routeModel != public || public != scope.Model
+		mappedModels := procurementTextModelMapped(public, appliedKeyModel, scope.Model, mapping)
 		// Candidate scope describes the incoming frame; the send guard replaces
 		// it with the actual transport. Neither can stand in for the other.
 		bridge := false
@@ -129,6 +134,10 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 	}
 }
 
+func procurementTextModelMapped(public, key, wire string, mapping ChannelMappingResult) bool {
+	return mapping.Mapped || public != wire || key != "" && key != public
+}
+
 // Administrative quotes and terminal admission share the same mapping rules.
 // A price never replaces the turn and physical wire checks or grants membership.
 func procurementTextCostScopeSupported(group *Group, account *Account, public, appliedKeyModel string, scope *AvailabilityRequestScope, mapping ChannelMappingResult) bool {
@@ -153,7 +162,7 @@ func procurementTextCostScopeSupported(group *Group, account *Account, public, a
 	}
 	accountMapped := forwardModel != scope.Model
 	ws := scope.Protocol == "responses_ws_v2"
-	wsMapped := ws && (mapping.Mapped || public != scope.Model || appliedKeyModel != "" && appliedKeyModel != public)
+	wsMapped := ws && procurementTextModelMapped(public, appliedKeyModel, scope.Model, mapping)
 	if (accountMapped || wsMapped) &&
 		(scope.Capability != "text" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil) {
 		return false
@@ -243,6 +252,9 @@ func procurementTextCostVetoReason(ctx context.Context, gate *openAIProfitContro
 		return ""
 	}
 	if !physical {
+		if candidate, _ := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate); candidate.wsMappedRouteChanged {
+			return "procurement_text_cost_unavailable"
+		}
 		return upstreamCandidateScopeVetoReason(ctx, account, func(scope *AvailabilityRequestScope) string {
 			if scope == nil {
 				return ""

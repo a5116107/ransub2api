@@ -3477,8 +3477,8 @@
         data-testid="create-openai-ws-mode"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between">
-          <div>
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="min-w-0 [overflow-wrap:anywhere]">
             <label class="input-label mb-0">{{ t('admin.accounts.openai.wsMode') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.wsModeDesc') }}
@@ -3487,7 +3487,7 @@
               {{ t(openAIWSModeHintKey) }}
             </p>
           </div>
-          <div class="w-52">
+          <div class="w-full min-w-0 sm:w-52 sm:shrink-0">
             <Select v-model="openaiResponsesWebSocketV2Mode" :options="openAIWSModeOptions" />
           </div>
         </div>
@@ -4407,6 +4407,7 @@ import OpenAIRequestTimezoneField from '@/components/account/OpenAIRequestTimezo
 import ExtraImageModelsField from '@/components/account/ExtraImageModelsField.vue'
 import { parseExtraImageModels } from '@/utils/extraImageModels'
 import { DEFAULT_ACCOUNT_COST_MULTIPLIER, isValidAccountCostMultiplier } from '@/utils/accountCost'
+import { readBillingProbe } from '@/utils/upstreamBillingProbe'
 
 import OpenAITwoFAImport from './OpenAITwoFAImport.vue'
 import { createTokenGuardV2Account } from '@/api/admin/accountTokenGuardV2'
@@ -6157,7 +6158,10 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       payload.upstream_billing_probe_enabled === true
     ) {
       try {
-        await adminAPI.accounts.probeUpstreamBilling(account.id)
+        const { notice, snapshot, deferred, balance } = readBillingProbe(account.id, await adminAPI.accounts.probeUpstreamBilling(account.id))
+        if (notice) appStore.showWarning(t(notice))
+        if (deferred && snapshot) appStore.showWarning(t('admin.accounts.upstreamBilling.balancesDeferred', { count: 1 }))
+        if (balance?.status === 'failed') appStore.showWarning(t('accountOps.balanceRefreshFailed'))
       } catch {
         appStore.showWarning(t('admin.accounts.upstreamBilling.probeFailed'))
       }

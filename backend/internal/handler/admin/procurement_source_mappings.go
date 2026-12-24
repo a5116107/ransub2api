@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -17,12 +18,60 @@ import (
 )
 
 func procurementSourceMappingError(c *gin.Context, err error) {
-	if errors.Is(err, service.ErrProcurementSourceMappingInvalid) || errors.Is(err, service.ErrProcurementSourceMappingConflict) ||
+	if errors.Is(err, service.ErrProcurementInventoryTooLarge) || errors.Is(err, service.ErrProcurementSourceMappingInvalid) || errors.Is(err, service.ErrProcurementSourceMappingConflict) ||
 		errors.Is(err, service.ErrProcurementSourceMappingNotFound) || errors.Is(err, service.ErrObserverScope) {
 		response.ErrorFrom(c, err)
 		return
 	}
 	response.ErrorFrom(c, service.ErrProcurementSourceMappingUnavailable)
+}
+
+func validRegistrationQuery(q url.Values) bool {
+	for key, values := range q {
+		if len(values) != 1 {
+			return false
+		}
+		switch key {
+		case "view", "account_id", "local_group_id", "platform", "timezone":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func procurementInventoryView(q url.Values) (int64, []service.ProcurementSiteView, bool) {
+	for _, key := range []string{"view", "site_id", "site_page", "local_group_id", "search", "platform", "page", "page_size"} {
+		if len(q[key]) > 1 {
+			return 0, nil, false
+		}
+	}
+	if q.Has("account_id") || q.Has("ids") {
+		return 0, nil, false
+	}
+	if !q.Has("view") {
+		if q.Has("site_id") || q.Has("site_page") {
+			return 0, nil, false
+		}
+		if !q.Has("local_group_id") {
+			return 0, nil, true
+		}
+		id, err := strconv.ParseInt(q.Get("local_group_id"), 10, 64)
+		return id, nil, err == nil && id > 0
+	}
+	if q.Has("local_group_id") || q.Get("view") != "sites" && q.Get("view") != "problems" {
+		return 0, nil, false
+	}
+	view := service.ProcurementSiteView{ProblemsOnly: q.Get("view") == "problems"}
+	if q.Has("site_id") || q.Has("site_page") {
+		id, idErr := strconv.ParseInt(q.Get("site_id"), 10, 64)
+		page, pageErr := strconv.Atoi(q.Get("site_page"))
+		if idErr != nil || pageErr != nil || id <= 0 || page <= 0 {
+			return 0, nil, false
+		}
+		view.SiteID, view.SitePage = id, page
+	}
+	return 0, []service.ProcurementSiteView{view}, true
 }
 
 func (h *ChannelHandler) ProcurementSourceMappings(c *gin.Context) {
@@ -52,21 +101,45 @@ func (h *ChannelHandler) ProcurementSourceMappings(c *gin.Context) {
 			response.Success(c, out)
 			return
 		}
-		var localGroupID int64
-		if values, present := c.GetQueryArray("local_group_id"); present {
-			if len(values) != 1 {
+		query, err := url.ParseQuery(c.Request.URL.RawQuery)
+		if query.Get("view") == "claims" {
+			singleView := len(query["view"]) == 1
+			delete(query, "view")
+			ids, ok := supplySelectionIDs(query)
+			if err != nil || !ok || !singleView {
 				procurementSourceMappingError(c, service.ErrProcurementSourceMappingInvalid)
 				return
 			}
-			var err error
-			localGroupID, err = strconv.ParseInt(values[0], 10, 64)
-			if err != nil || localGroupID <= 0 {
+			items, err := repo.ListProcurementClaims(ctx, ids)
+			if err != nil {
+				procurementSourceMappingError(c, err)
+				return
+			}
+			response.Success(c, gin.H{"version": 1, "items": items})
+			return
+		}
+		if query.Get("view") == "registration" {
+			accountID, accountErr := strconv.ParseInt(query.Get("account_id"), 10, 64)
+			groupID, groupErr := strconv.ParseInt(query.Get("local_group_id"), 10, 64)
+			if err != nil || accountErr != nil || groupErr != nil || !validRegistrationQuery(query) {
 				procurementSourceMappingError(c, service.ErrProcurementSourceMappingInvalid)
 				return
 			}
+			out, err := repo.ReviewProcurementRegistration(ctx, query.Get("platform"), accountID, groupID)
+			if err != nil {
+				procurementSourceMappingError(c, err)
+				return
+			}
+			response.Success(c, out)
+			return
+		}
+		localGroupID, views, valid := procurementInventoryView(query)
+		if err != nil || !valid {
+			procurementSourceMappingError(c, service.ErrProcurementSourceMappingInvalid)
+			return
 		}
 		page, size := response.ParsePagination(c)
-		out, err := repo.ListProcurementSourceMappings(ctx, c.Query("search"), c.Query("platform"), page, size, localGroupID)
+		out, err := repo.ListProcurementSourceMappings(ctx, query.Get("search"), query.Get("platform"), page, size, localGroupID, views...)
 		if err != nil {
 			procurementSourceMappingError(c, err)
 			return
@@ -93,7 +166,7 @@ func (h *ChannelHandler) ProcurementSourceMappings(c *gin.Context) {
 			procurementSourceMappingError(c, err)
 			return
 		}
-		middleware.SetAuditExtra(c, map[string]any{"source": "procurement_source_mapping", "mapping_id": out.ID, "source_group_id": out.SourceGroupID, "revision": out.Revision})
+		middleware.SetAuditExtra(c, map[string]any{"source": "procurement_source_mapping", "mapping_id": out.ID, "source_group_id": out.SourceGroupID, "revision": out.Revision, "account_id": out.AccountID, "local_group_id": out.LocalGroupID, "joined": command.JoinLocalGroup})
 		response.Success(c, out)
 	case http.MethodPut:
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)

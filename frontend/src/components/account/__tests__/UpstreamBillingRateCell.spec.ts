@@ -78,6 +78,24 @@ describe('UpstreamBillingRateCell', () => {
     expect(account.extra!.upstream_billing_probe!.fresh_until).toBe('2026-07-13T00:30:00Z')
     wrapper.unmount()
   })
+  it('reads the stored budget reason without inventing a retry date or exposing unknown fields', async () => {
+    const account = (reason: string, retry_at: string) => makeAccount({ extra: {
+      upstream_billing_probe_deferral: { reason, scope: 'global_day', retry_at }
+    } })
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account: account('token_limit', '0001-01-01T00:00:00Z'), now: Date.now() } })
+    const notice = () => wrapper.get('[data-testid="upstream-billing-deferral"]').text()
+    expect(notice()).toContain('admin.settings.upstreamBillingProbe.budget.token_limit')
+    expect(notice()).toContain('modelTrace.retryUnknown')
+    expect(notice()).not.toContain('budget_unavailable')
+    await wrapper.setProps({ account: account('PRIVATE_REASON', 'PRIVATE_TIME') })
+    expect(notice()).not.toContain('PRIVATE_')
+    expect(notice()).toContain('modelTrace.budgetReasonUnknown')
+    expect(notice()).not.toContain('Invalid Date')
+    await wrapper.setProps({ account: account('request_limit', '2026-11-18T00:00:00Z') })
+    expect(notice()).toContain('admin.settings.upstreamBillingProbe.budget.retryAt')
+    expect(notice()).not.toContain('retryUnknown')
+    wrapper.unmount()
+  })
   const scopeAccount = (conclusion: 'covered' | 'excluded' | 'unknown' | 'conflict' = 'covered'): Account => makeAccount({ extra: {
     upstream_billing_probe: {
       status: 'ok', received_at: '2026-07-13T00:00:00Z', fresh_until: '2026-07-13T01:00:00Z',
@@ -605,6 +623,46 @@ describe('UpstreamBillingRateCell', () => {
     expect(tooltip).toBeDefined()
     return tooltip as HTMLElement
   }
+
+  it.each([
+    ['group_selection_unconfirmed', 'groupUnconfirmed'],
+    ['applicability_declaration_replayed', 'quoteConflict']
+  ])('keeps the last rate historical for %s without hiding an independent balance', async (last_error, label) => {
+    const account = accountWithBalance(balanceSnapshot(), { status: 'failed', last_error })
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account, now: Date.now(), readOnly: true } })
+    const rate = () => wrapper.get('[data-testid="upstream-billing-rate"]').text()
+    expect(rate()).toBe(`admin.accounts.upstreamBilling.${label}`)
+    expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toContain('12.34')
+    expect(wrapper.find('[data-testid="upstream-billing-probe"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="upstream-quote-help"]').text()).toContain('lastDetectedRate:0.9')
+    expect(wrapper.text()).not.toContain(last_error)
+    await wrapper.setProps({ now: Date.parse('2026-07-15T00:00:00Z') })
+    expect(rate()).toBe(`admin.accounts.upstreamBilling.${label}`)
+    await wrapper.setProps({ account: accountWithBalance(balanceSnapshot()), now: Date.now() })
+    expect(rate()).toBe('0.60x')
+    expect(wrapper.find('[data-testid="upstream-quote-help"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('never offers an invalidated multi-group quote as a range or as one historical price after a retry', async () => {
+    const account = accountWithBalance(balanceSnapshot(), {
+      status: 'failed', last_error: 'http_error', quote_block: 'group_selection_unconfirmed',
+      data: { ...billingData, schema_version: 2, billing_mode: 'multi_group', groups: [{ ...billingData, group_id: 42, group_name: 'Old Group' }] }
+    })
+    const wrapper = mount(UpstreamBillingRateCell, { attachTo: document.body, props: { account, now: Date.now() } })
+    expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).toContain('groupUnconfirmed')
+    expect(wrapper.find('[data-testid="upstream-billing-groups"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="upstream-billing-applicability"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Old Group')
+    expect(wrapper.get('[data-testid="upstream-quote-help"]').text()).not.toContain('lastDetectedRate')
+    await wrapper.setProps({ now: Date.parse('2026-07-15T00:00:00Z') })
+    await wrapper.get('[data-testid="upstream-billing-details"]').trigger('mouseenter')
+    await flushPromises()
+    const tooltip = Array.from(document.querySelectorAll<HTMLElement>('[role="tooltip"]')).find(el => el.style.display !== 'none' && el.textContent?.includes('groupUnconfirmed'))
+    expect(tooltip).toBeDefined()
+    expect(tooltip!.querySelector('[data-testid="upstream-billing-last-rate"]')).toBeNull()
+    wrapper.unmount()
+  })
 
   it('shows the upstream balance on a second line below the rate', async () => {
     const wrapper = mount(UpstreamBillingRateCell, {

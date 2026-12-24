@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
-import { defineComponent } from 'vue'
+import { defineComponent, reactive } from 'vue'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import AccountsView from '../AccountsView.vue'
+import { smartToolVisibility } from '@/utils/smartOpsSidebar'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 
@@ -44,6 +46,12 @@ const {
   showWarning: vi.fn()
 }))
 
+const readImpact = vi.hoisted(() => vi.fn())
+vi.mock('@/api/admin/supplyOverview', async original => ({ ...await original<typeof import('@/api/admin/supplyOverview')>(), getSupplyAccountImpact: readImpact }))
+const impact = () => ({ account_ids: [42], observed_at: '2026-12-21T08:00:00Z', history_incomplete: false,
+  products: [{ id: 7, name: 'Economy', selected: 1, enabled: 1, if_closed: 0, if_opened: 1 }],
+  conflicts: [{ account_id: 42, plan_id: 51, group_id: 7, removed_at: null, joined_at: '2026-12-20T08:00:00Z' }], timers: [] })
+
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
@@ -74,9 +82,9 @@ vi.mock('@/stores/app', () => ({
   useAppStore: () => ({ showError, showWarning, showSuccess: vi.fn(), showInfo: vi.fn() })
 }))
 
-vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ token: 'test-token', isSimpleMode: false })
-}))
+const auth = reactive({ token: 'test-token', isSimpleMode: false, isAdmin: false })
+const hiddenTools = reactive(new Set<string>())
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
@@ -121,10 +129,12 @@ const AccountStatsModalStub = defineComponent({
   template: '<div data-test="stats-account">{{ show ? account?.name : "" }}</div>'
 })
 
-function mountView(stubActionMenu = true, realUsageCell = false) {
+function mountView(stubActionMenu = true, realUsageCell = false, router?: Router) {
   return mount(AccountsView, {
     attachTo: document.body,
     global: {
+      plugins: router ? [router] : [],
+      provide: { [smartToolVisibility]: (path: string) => !hiddenTools.has(path) },
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
         TablePageLayout: { template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>' },
@@ -157,6 +167,7 @@ function mountView(stubActionMenu = true, realUsageCell = false) {
         UpstreamBillingRateCell: true,
         HelpTooltip: true,
         Icon: true,
+        NewFeatureBadge: true,
         Teleport: stubActionMenu
       }
     }
@@ -188,9 +199,12 @@ const fullAccount = {
 describe('admin AccountsView lite account list', () => {
   beforeEach(() => {
     localStorage.clear()
+    hiddenTools.clear()
+    auth.isAdmin = false
     listAccounts.mockReset().mockResolvedValue({ items: [listRow], total: 1, page: 1, page_size: 20, pages: 1 })
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'compact-etag', data: null })
     getById.mockReset().mockResolvedValue(fullAccount)
+    readImpact.mockReset().mockResolvedValue(impact())
     getPerformance.mockReset().mockResolvedValue({})
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
     getManagementCapabilities.mockReset().mockResolvedValue({ concurrency_upgrade_enabled: false })
@@ -207,6 +221,199 @@ describe('admin AccountsView lite account list', () => {
     showWarning.mockReset()
   })
 
+  async function locate(query = '?account_id=42&group_id=7') {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/accounts', component: AccountsView }] })
+    await router.push('/admin/accounts' + query)
+    auth.isAdmin = true
+    const w = mountView(true, false, router)
+    await flushPromises()
+    return { w, router }
+  }
+
+  it('opens an off-page account without loading, probing or editing the list and revalidates before editing', async () => {
+    getById.mockResolvedValue({ ...fullAccount, id: 305, name: 'Exact', upstream_channel_binding: { channel_id: 17 } })
+    const { w, router } = await locate('?account_id=305&group_id=7')
+    expect(w.get('[data-testid="located-account"]').text()).toContain('Exact')
+    expect(w.find('[data-testid="account-back"]').exists()).toBe(false)
+    expect(w.find('a[href="/admin/upstream-channels?account_id=305&channel_id=17"]').exists()).toBe(true)
+    expect(w.find('a[href="/admin/account-quality?account_id=305"]').exists()).toBe(true)
+    expect(w.text()).not.toContain('redacted')
+    expect(getById).toHaveBeenCalledWith(305, expect.any(AbortSignal))
+    for (const fn of [listAccounts, getAllGroups, getAllProxies, probeUpstreamBilling, updateAccount, getManagementCapabilities, previewUpstreamGroup]) expect(fn).not.toHaveBeenCalled()
+    expect(w.findComponent(EditAccountModalStub).exists()).toBe(false)
+    await w.get('[data-testid="edit-located"]').trigger('click'); await flushPromises()
+    expect(getById).toHaveBeenCalledTimes(2)
+    expect(w.getComponent(EditAccountModalStub).props('account').id).toBe(305)
+    expect(w.getComponent(EditAccountModalStub).props('show')).toBe(true)
+    await router.push('/admin/accounts'); await flushPromises()
+    expect(w.getComponent(EditAccountModalStub).props('show')).toBe(false)
+    expect(listAccounts).toHaveBeenCalledTimes(1)
+    expect(updateAccount).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it('shows one reason per model, puts shared dependencies first and withdraws them on expiry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const base = impact()
+      const models = { last: [], reduced: ['one-site', 'one-key', 'fewer'], single_site: ['one-site'], shared_key: ['one-key'], partial: false, expires_at: '2026-12-21T08:00:05Z' }
+      const product = { ...base.products[0]!, enabled: 3, if_closed: 2, if_opened: 3 }
+      readImpact.mockResolvedValueOnce({ ...base, products: [
+        { ...product, models: { last: [], reduced: ['legacy'], partial: false, expires_at: models.expires_at } },
+        { ...product, id: 8, name: 'Shared', models }
+      ] })
+      const { w } = await locate()
+      const panel = w.get('[data-testid="supply-impact"]')
+      expect(panel.get('li').text()).toContain('Shared')
+      expect(panel.text()).toMatch(/modelSharedKey.*one-key.*modelSingleSite.*one-site.*modelReduced.*fewer/)
+      expect(panel.text().match(/one-site|one-key/g)).toHaveLength(2)
+      expect(panel.text()).toContain('legacy')
+      await vi.advanceTimersByTimeAsync(5001)
+      expect(panel.text()).not.toMatch(/one-site|one-key|fewer|legacy|modelSharedKey|modelSingleSite/)
+      expect(readImpact).toHaveBeenCalledOnce()
+      expect(updateAccount).not.toHaveBeenCalled()
+      w.unmount()
+    } finally { vi.useRealTimers() }
+  })
+  it.each([
+    { single_site: ['unrelated'] }, { shared_key: 'alpha' }, { single_site: null },
+    { shared_key: ['alpha', 'alpha'] }, { shared_key: ['alpha'], single_site: ['alpha'] }, { single_site: ['lost'] }
+  ])('drops contradictory source labels without losing verified model warnings %#', async patch => {
+    const base = impact()
+    const models = { last: ['lost'], reduced: ['alpha'], partial: false, expires_at: '2026-12-21T08:00:12Z', ...patch }
+    readImpact.mockResolvedValueOnce({ ...base, products: [{ ...base.products[0], enabled: 3, if_closed: 2, if_opened: 3, models }] })
+    const { w } = await locate()
+    const panel = w.get('[data-testid="supply-impact"]')
+    expect(panel.text()).toMatch(/modelLast.*lost.*modelReduced.*alpha.*modelPending/)
+    expect(panel.text()).not.toMatch(/unrelated|modelSingleSite|modelSharedKey/)
+    w.unmount()
+  })
+  it('surfaces lost model coverage ahead of account counts, then withdraws it without polling', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const base = impact()
+      const models = { last: ['lost-model'], reduced: ['reduced-model'], partial: true, expires_at: '2026-12-21T08:00:05Z' }
+      const product = { ...base.products[0]!, enabled: 3, if_closed: 2, if_opened: 3 }
+      readImpact.mockResolvedValueOnce({ ...base, products: [product, { ...product, id: 8, name: 'At risk', models }] })
+      const { w } = await locate()
+      const panel = w.get('[data-testid="supply-impact"]')
+      expect(panel.get('li').text()).toContain('At risk')
+      expect(panel.text()).toContain('accountLink.modelLast')
+      expect(panel.text()).toContain('lost-model')
+      expect(panel.text()).toContain('reduced-model')
+      expect(panel.text()).toContain('accountLink.modelPending')
+      expect(panel.text()).not.toContain('accountLink.lastEnabled')
+      await vi.advanceTimersByTimeAsync(5001)
+      expect(panel.text()).not.toMatch(/lost-model|reduced-model|modelLast/)
+      expect(panel.text()).toContain('Economy')
+      expect(readImpact).toHaveBeenCalledTimes(1)
+      w.unmount()
+    } finally { vi.useRealTimers() }
+  })
+  it.each([
+    undefined, null, { last: ['alpha'], reduced: ['alpha'] }, { last: ['alpha', 'alpha'] },
+    { last: ['alpha'], expires_at: '2026-12-21T08:00:00Z' }, { last: ['alpha'], partial: 'false' },
+    { last: [], reduced: ['alpha'] }, { last: [42] }
+  ])('keeps counts and withholds old or contradictory model evidence %#', async patch => {
+    const base = impact()
+    const models = patch && { reduced: [], partial: false, expires_at: '2026-12-21T08:00:12Z', ...patch }
+    readImpact.mockResolvedValueOnce({ ...base, products: [{ ...base.products[0], models }] })
+    const { w } = await locate()
+    const panel = w.get('[data-testid="supply-impact"]')
+    expect(panel.text()).toContain('accountLink.lastEnabled')
+    expect(panel.text()).toContain('accountLink.modelPending')
+    expect(panel.text()).not.toMatch(/alpha|modelLast|modelReduced/)
+    w.unmount()
+  })
+  it('separates directly linked products from raw groups, links to the exact plan and never restores on read', async () => {
+    const { w } = await locate()
+    expect(readImpact).toHaveBeenCalledWith([42], expect.any(AbortSignal))
+    const panel = w.get('[data-testid="supply-impact"]')
+    expect(panel.text()).toContain('accountLink.lastEnabled')
+    expect(panel.get('a[href="/admin/upstream-overview?view=products&product_id=7"]').text()).toBe('Economy')
+    expect(panel.get('a[href="/admin/account-quality?account_id=42&plan_id=51"]').exists()).toBe(true)
+    expect(panel.text()).toContain('accountLink.conflict')
+    expect(panel.text()).not.toContain('codex')
+    expect(updateAccount).not.toHaveBeenCalled(); expect(probeUpstreamBilling).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it('keeps the risk visible when the guard link is hidden and withdraws an old warning on refresh', async () => {
+    const row = { account_id: 42, active: true, schedulable: false }
+    const snapshot = (guard_restore?: string) => ({ ...impact(), products: [], switches: [{ ...row, guard_restore }] })
+    readImpact.mockResolvedValueOnce(snapshot('possible')).mockResolvedValueOnce(snapshot('private-unrecognized')).mockResolvedValueOnce(snapshot())
+    const { w } = await locate()
+    const panel = w.get('[data-testid="supply-impact"]')
+    const link = 'a[href="/admin/token-guard#restore-scheduling"]'
+    expect(panel.text()).toContain('accountLink.guardRestore')
+    expect(panel.get(link).attributes('rel')).toContain('noopener')
+    hiddenTools.add('/admin/token-guard'); await flushPromises()
+    expect(panel.find(link).exists()).toBe(false)
+    expect(panel.text()).toContain('accountLink.guardRestore')
+    await panel.get('button').trigger('click'); await flushPromises()
+    expect(panel.text()).toContain('accountLink.guardUnknown')
+    expect(panel.text()).not.toContain('private-unrecognized')
+    expect(panel.text()).not.toContain('accountLink.guardRestore')
+    hiddenTools.clear()
+    await panel.get('button').trigger('click'); await flushPromises()
+    expect(panel.text()).not.toContain('accountLink.guardUnknown')
+    expect(panel.find(link).exists()).toBe(false)
+    expect(updateAccount).not.toHaveBeenCalled(); expect(probeUpstreamBilling).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it('clears incomplete or inconsistent reads, supports retry and ignores a late response after switching accounts', async () => {
+    let resolve!: (data: unknown) => void
+    readImpact.mockResolvedValueOnce({ ...impact(), account_ids: [5] })
+      .mockResolvedValueOnce({ ...impact(), products: [{ ...impact().products[0], enabled: 0, if_opened: 2 }] })
+      .mockRejectedValueOnce({ status: 503, message: 'private' })
+      .mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const { w, router } = await locate()
+    for (let i = 0; i < 3; i++) {
+      const panel = w.get('[data-testid="supply-impact"]')
+      expect(panel.get('[role="alert"]').text()).toContain('accountLink.impactFailed')
+      expect(panel.text()).not.toContain('private'); expect(panel.text()).not.toContain('Economy')
+      await panel.get('button').trigger('click'); await flushPromises()
+    }
+    getById.mockResolvedValueOnce({ ...fullAccount, id: 43 })
+    readImpact.mockResolvedValueOnce({ ...impact(), account_ids: [43], conflicts: [], history_incomplete: true, products: [] })
+    await router.push('/admin/accounts?account_id=43'); await flushPromises()
+    expect(readImpact.mock.calls[3]![1].aborted).toBe(true)
+    resolve(impact()); await flushPromises()
+    expect(w.text()).not.toContain('Economy'); expect(w.text()).toContain('accountLink.historyUnknown')
+    expect(w.text()).toContain('accountLink.noProducts'); expect(updateAccount).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it.each(['?account_id=0','?account_id=7&account_id=42','?account_id=42&group_id=0','?account_id=1e2','?account_id=9007199254740992'])('does not fall back to a row on %s', async query => {
+    const { w } = await locate(query)
+    expect(w.get('[role="alert"]').text()).toContain('accountLink.invalid')
+    expect(getById).not.toHaveBeenCalled(); expect(listAccounts).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it.each([[403, 'forbidden'], [404, 'missing'], [503, 'failed']] as const)('withdraws the target after HTTP %i', async (status, key) => {
+    getById.mockRejectedValueOnce({ status, message: 'private-data' })
+    const { w } = await locate()
+    expect(w.get('[role="alert"]').text()).toContain(`accountLink.${key}`)
+    expect(w.text()).not.toContain('private-data'); expect(w.find('[data-testid="edit-located"]').exists()).toBe(false)
+    expect(listAccounts).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it('ignores a late previous account and clears after a changed binding, wrong ID or identity switch', async () => {
+    let finish!: (value: unknown) => void
+    getById.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const { w, router } = await locate('?account_id=999')
+    await router.push('/admin/accounts?account_id=42'); await flushPromises()
+    expect(getById.mock.calls[0]![1].aborted).toBe(true)
+    finish({ ...fullAccount, id: 999, name: 'Previous' }); await flushPromises()
+    expect(w.text()).not.toContain('Previous'); expect(w.text()).toContain('compact row')
+    await router.push('/admin/accounts?account_id=42&group_id=77'); await flushPromises()
+    expect(w.text()).toContain('accountLink.changed'); expect(w.text()).not.toContain('compact row')
+    await router.push('/admin/accounts?account_id=123'); await flushPromises()
+    expect(w.text()).toContain('accountLink.failed'); expect(w.text()).not.toContain('compact row')
+    await router.push('/admin/accounts?account_id=42'); await flushPromises()
+    expect(w.text()).toContain('compact row')
+    auth.isAdmin = false; await flushPromises()
+    expect(w.text()).toContain('accountLink.forbidden'); expect(w.text()).not.toContain('compact row')
+    expect(listAccounts).not.toHaveBeenCalled(); expect(updateAccount).not.toHaveBeenCalled()
+    w.unmount()
+  })
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()

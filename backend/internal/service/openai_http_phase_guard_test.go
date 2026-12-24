@@ -54,6 +54,49 @@ func TestOpenAIHTTPRecoverableHeaderTimeoutRetainsAttemptNotFinalFailure(t *test
 	}
 }
 
+func TestOpenAIFixedSourceReplayDependsOnCurrentTurnAndSendEvidence(t *testing.T) {
+	account := &Account{ID: 7, Platform: PlatformOpenAI}
+	svc := &OpenAIGatewayService{}
+	withPolicy := func(platform string, policy *ProcurementPolicy) context.Context {
+		gate := &openAIProfitControlGate{platform: platform, procurementPolicy: policy}
+		return context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, gate)
+	}
+	policy := &ProcurementPolicy{Version: 6, SourceGroupIDs: []int64{9}}
+	fixed := withPolicy(PlatformOpenAI, policy)
+	ordinary := withPolicy(PlatformOpenAI, &ProcurementPolicy{Version: 6, SourceGroupIDs: []int64{}})
+	for _, tc := range []struct {
+		name        string
+		ctx         context.Context
+		wrote, stop bool
+	}{
+		{"before_write", fixed, false, false},
+		{"after_write", fixed, true, true},
+		{"no_gate", t.Context(), true, false},
+		{"no_policy", withPolicy(PlatformOpenAI, nil), true, false},
+		{"other_platform", withPolicy(PlatformGrok, policy), true, false},
+		{"added_next_turn", WithOpenAIAdmittedTurnPricing(ordinary, fixed), true, true},
+		{"cleared_next_turn", WithOpenAIAdmittedTurnPricing(fixed, ordinary), true, false},
+		{"disabled_next_turn", WithOpenAIAdmittedTurnPricing(fixed, t.Context()), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(tc.ctx, http.MethodPost, "/v1/responses", nil)
+			req, finish := guardOpenAIResponseHeaderTimeout(c.Request, account)
+			if tc.wrote {
+				httptrace.ContextClientTrace(req.Context()).WroteHeaders()
+			}
+			cause := finish(nil, io.ErrUnexpectedEOF)
+			require.ErrorIs(t, cause, io.ErrUnexpectedEOF)
+			require.Equal(t, tc.stop, errors.Is(cause, errOpenAISubmissionUncertain))
+			var retry *UpstreamFailoverError
+			err := svc.handleOpenAIUpstreamTransportError(tc.ctx, c, account, cause, false)
+			require.Equal(t, !tc.stop, errors.As(err, &retry))
+			require.ErrorIs(t, finish(nil, context.Canceled), context.Canceled)
+			require.NoError(t, finish(&http.Response{StatusCode: http.StatusTooManyRequests}, nil))
+		})
+	}
+}
+
 func TestOpenAIUploadDeadlineSurvivesDetachAndDoesNotAuthorizeReplay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{OpenAIUploadTimeoutSeconds: 1}}}

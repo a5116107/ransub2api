@@ -1,4 +1,13 @@
-import type { ScheduledTestResult, ToolCallProbeResult } from '@/types'
+import type { PelicanTestConfig, ScheduledTestResult, ToolCallProbeResult } from '@/types'
+
+export const PELICAN_SCHEDULES = [
+  { key: 'every15m', cron: '*/15 * * * *' },
+  { key: 'every30m', cron: '*/30 * * * *' },
+  { key: 'hourly', cron: '0 * * * *' },
+  { key: 'every2h', cron: '0 */2 * * *' },
+  { key: 'every6h', cron: '0 */6 * * *' },
+  { key: 'daily', cron: '0 9 * * *' },
+] as const
 
 export type IntelligenceQuestion = 'candy' | 'pelican'
 export const CANDY_PROMPT = `在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形，不同的形状靠手感可以分辨）。现已知不同口味的糖和不同形状的数量统计如下表。参赛者需要在活动前决定摸出的糖果数目，那么，最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖？（同时手中有圆形苹果味匹配五角星桃子味糖果，或者有圆形桃子味匹配五角星苹果味糖果都满足要求）
@@ -16,6 +25,9 @@ export const STATE_PROBE_QUESTION = 'state_probe'
 export const TOOL_CALL_QUESTION = 'tool_call'
 export const UPSTREAM_CACHE_QUESTION = 'upstream_cache'
 export const MODELTRACE_QUESTION = 'modeltrace'
+export function modelTracePlanDefaults(): PelicanTestConfig {
+  return { question_kind: MODELTRACE_QUESTION, prompt: '', reasoning_effort: 'low', parallel_count: 1, test_channel: 'account', modeltrace: { version: 2, evidence_valid_for_seconds: 3600 } }
+}
 export const DEFAULT_STATE_PROBE_CRON = '*/2 * * * *'
 export type StateProbeVerdict = 'healthy' | 'degraded' | 'inconclusive'
 

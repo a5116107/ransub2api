@@ -15,7 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func sharedConcurrencyRedisClients(t *testing.T, count int) ([]*redis.Client, string) {
+// SharedConcurrencyRedisClients gives integration fixtures one private keyspace with independent clients.
+func SharedConcurrencyRedisClients(t *testing.T, count int) ([]*redis.Client, string) {
 	t.Helper()
 	// Share keys, not connection pools. The clients use the isolated Docker
 	// Redis supplied by TestMain, never an application configuration or URL.
@@ -64,7 +65,7 @@ func NewNamespacedRedisClient(opts *redis.Options, prefix string) *redis.Client 
 }
 
 func TestSharedAccountAndUserConcurrencyAcrossIndependentClients(t *testing.T) {
-	clients, _ := sharedConcurrencyRedisClients(t, 2)
+	clients, _ := SharedConcurrencyRedisClients(t, 2)
 	var caches [2]service.ConcurrencyCache
 	for i := range caches {
 		caches[i] = NewConcurrencyCache(clients[i], 15, 60)

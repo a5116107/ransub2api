@@ -2,7 +2,7 @@
   <div class="space-y-4">
     <CredentialEncryptionSetup @ready="encryptionReady = $event" />
     <p class="input-hint">{{ t('openaiRelogin.twoFA.hint') }}</p>
-    <a href="/admin/token-guard-v2#relogin-service" target="_blank" rel="noopener noreferrer" class="text-primary-600">
+    <a v-if="toolVisible('/admin/token-guard-v2')" href="/admin/token-guard-v2#relogin-service" target="_blank" rel="noopener noreferrer" class="text-primary-600">
       {{ t('openaiRelogin.twoFA.settings') }}
     </a>
     <template v-if="!rows.length">
@@ -40,6 +40,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import CredentialEncryptionSetup from './CredentialEncryptionSetup.vue'
 import { useI18n } from 'vue-i18n'
 import { deleteTwoFALogin, getTwoFALogin, parseTwoFALoginText, startTwoFALogin } from '@/api/admin/openaiRelogin'
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import type { OpenAIReloginCredentials } from '@/api/admin/openaiRelogin'
 
 const props = defineProps<{
@@ -47,6 +48,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
 const { t } = useI18n()
+const toolVisible = useSmartToolVisibility()
 type Row = {
   entry: OpenAIReloginCredentials
   status: 'pending' | 'login' | 'importing' | 'created' | 'skipped' | 'failed' | 'importFailed'

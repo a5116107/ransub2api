@@ -25,7 +25,7 @@ export default {
 
         smartOpsSidebar: {
           title: 'Smart operations sidebar',
-          description: 'Choose which smart operations entries appear in the sidebar. Saving applies to all administrators. Hiding a menu does not stop background jobs, change feature settings, or block direct page access.',
+          description: 'Controls sidebar, search and in-page tool links for all administrators. Hiding links does not change access, direct URLs or background jobs.',
           showAll: 'Show all',
           hideAll: 'Hide all',
           count: '{visible} / {total} entries selected',
@@ -758,10 +758,13 @@ export default {
           recovery_reserve_percent: 'Global recovery reserve (%)',
           reserveHint: 'Only retries of previously failed declaration probes may use the global reserve. Site and credential limits still apply. Fractional capacity leaves at least one ordinary probe. New accounts, previews, quality answers and all grading (including retries) use the ordinary budget.',
           deferralHint: 'Budget pressure defers detection without penalizing the upstream, publishing a partial declaration, or extending previous evidence. A released slot is available again; consumed request quota is not refunded.',
+          limitReached: 'At the limit when checked: {items}.',
           minuteUsage: 'Requests this minute', dayUsage: 'Requests today (UTC)', activeUsage: 'Active requests',
           observedAt: 'Database observation: {value}', saved: 'Probe budget saved.',
           invalid: 'Enter whole numbers within the displayed limits; the reserve must be 0–80%.',
           loadFailed: 'Budget read failed. Refresh before editing.', saveFailed: 'Budget save failed; your edits are retained.',
+          draftKept: 'Refreshed and kept your unsaved changes.',
+          draftConflict: 'Another administrator edited the same settings. We used the latest values: {values}. Review them before saving.',
           conflict: 'Another administrator changed the budget. Refresh before saving again.', summaryFailed: 'Settings saved; usage refresh failed. Refresh to read the current observation.',
           deferred: 'Detection deferred', retryAt: 'Eligible to retry after: {value}',
           request_limit: 'The request budget for this window is exhausted.', recovery_reserve: 'Remaining global capacity is reserved for recovery.',

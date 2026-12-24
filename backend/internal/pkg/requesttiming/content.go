@@ -318,6 +318,9 @@ func contentAttemptSucceeded(s Snapshot, a Attempt) bool {
 	}
 	switch a.Kind {
 	case "http":
+		if s.TTFTMode == WSHTTPBridgeMode {
+			return s.Status == 0 && a.Status >= 200 && a.Status < 300 && s.Terminal == "completed" && s.Outcome == "success"
+		}
 		return s.TTFTMode != "ws_turn" && a.Status >= 200 && a.Status < 300 && s.Status >= 200 && s.Status < 300
 	case "ws_turn":
 		return s.TTFTMode == "ws_turn" && a.Status == 0 && s.Status == 0 && s.Outcome == "success" && s.Terminal == "completed"

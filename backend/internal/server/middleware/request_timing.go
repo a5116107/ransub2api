@@ -117,7 +117,7 @@ func bindConnectionTiming(c *gin.Context, path string, recorder ConnectionTraceR
 		}
 	}
 	collector.WhenFinished(func(detail requesttiming.Snapshot) {
-		if detail.TTFTMode == "ws_turn" {
+		if detail.TTFTMode == "ws_turn" || detail.TTFTMode == requesttiming.WSHTTPBridgeMode {
 			record.Model, record.Stream = "", true // Per-turn public alias is not observed.
 		}
 		record.TraceID = detail.TraceID

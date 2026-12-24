@@ -276,6 +276,8 @@ type saleSnapshotBillingRepo struct {
 	commands []service.UsageBillingCommand
 }
 
+// The live gateway settles in one transaction. Observe its commands rather
+// than the separate recovery journal, which this repository no longer stages.
 func (r *saleSnapshotBillingRepo) ApplyUsage(ctx context.Context, command *service.UsageBillingCommand, usage *service.UsageLog) (*service.UsageBillingRecovery, error) {
 	r.commands = append(r.commands, *command)
 	return r.usageBillingRepository.ApplyUsage(ctx, command, usage)

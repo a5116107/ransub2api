@@ -562,3 +562,40 @@ func TestProcurementCacheProbeScopeIsHistoricalAndExact(t *testing.T) {
 		})
 	}
 }
+
+func TestProcurementPerformancePlainRoundBinding(t *testing.T) {
+	at := time.Now().UTC()
+	for _, tc := range []struct{ kind, prompt, message, want string }{
+		{"candy", CandyPrompt, "", "pass"}, {"candy", CandyPrompt, pelicanErrCandyMismatch, "mismatch"},
+		{"pelican", "animate", "", "pass"}, {"pelican", "animate", pelicanErrFormatMismatch, "mismatch"},
+		{"candy", CandyPrompt, "timeout", "error"},
+	} {
+		cfg := &PelicanTestConfig{ModelID: "a", QuestionKind: tc.kind, Prompt: tc.prompt,
+			AvailabilityResult: &AvailabilityProbeResult{Version: 1, Status: "pass", StartedAt: at, FinishedAt: at, Scope: &AvailabilityRequestScope{Model: "a", Capability: "text"},
+				identityRoute: &QualityRouteEvidence{AccountID: 1, Version: QualityRouteEvidenceVersion, Fingerprint: strings.Repeat("f", 64)}}}
+		cfg.ActualPrompt = intelligenceTestPrompt(cfg)
+		r := &ScheduledTestResult{PelicanConfig: cfg, StartedAt: at, FinishedAt: at, Status: "success", ErrorMessage: tc.message}
+		if tc.message != "" {
+			r.Status = "failed"
+		}
+		proof := r.PerformanceRoute()
+		require.NotNil(t, proof)
+		require.False(t, proof.MatchesResult(r), "does not grant quality authority")
+		raw, err := json.Marshal(r)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), proof.Fingerprint)
+		var loaded ScheduledTestResult
+		require.NoError(t, json.Unmarshal(raw, &loaded))
+		require.Nil(t, loaded.PerformanceRoute())
+		require.Equal(t, tc.want, loaded.ProcurementPerformanceState(proof, true))
+		if tc.message == "timeout" {
+			loaded.ErrorMessage = pelicanErrCandyMismatch
+			require.Equal(t, "unknown", loaded.ProcurementPerformanceState(proof, true), "a changed error must not become an answer verdict")
+			loaded.ErrorMessage = tc.message
+		}
+		loaded.PelicanConfig.AvailabilityResult.Scope.Model = "b"
+		require.Equal(t, "unknown", loaded.ProcurementPerformanceState(proof, true))
+		r.BudgetDeferral = &MonitoringProbeBudgetDenial{}
+		require.Equal(t, "unknown", r.ProcurementPerformanceState(proof, true))
+	}
+}

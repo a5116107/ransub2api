@@ -1684,8 +1684,15 @@ func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *
 }
 
 func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
+	usage, fields := extractOpenAIUsageWithFields(body)
+	return usage, fields.Exists()
+}
+
+// Keep the matched object for callers that must distinguish explicit zeros
+// from an empty placeholder. HTTP compatibility parsing still accepts either.
+func extractOpenAIUsageWithFields(body []byte) (OpenAIUsage, gjson.Result) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return OpenAIUsage{}, false
+		return OpenAIUsage{}, gjson.Result{}
 	}
 	// 部分 OpenAI 兼容上游（例如 Cline API）会将标准响应包在 data 字段中：
 	// {"data":{"choices": [...], "usage": {...}}, "success":true}。
@@ -1701,7 +1708,8 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 		{usagePath: "data.response.usage", imageUsagePath: "data.response.tool_usage.image_gen"},
 	}
 	for _, candidate := range candidates {
-		if usage, ok := openAIUsageFromGJSON(gjson.GetBytes(body, candidate.usagePath)); ok {
+		fields := gjson.GetBytes(body, candidate.usagePath)
+		if usage, ok := openAIUsageFromGJSON(fields); ok {
 			mergeHostedImageGenToolUsage(gjson.GetBytes(body, candidate.imageUsagePath), &usage)
 			if eventType := effectiveOpenAISSEEventType(body, ""); eventType != "" && eventType != "response.completed" && eventType != "response.done" {
 				usage.CacheReadKnown = false
@@ -1711,10 +1719,10 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 					usage.CacheReadKnown = false
 				}
 			}
-			return usage, true
+			return usage, fields
 		}
 	}
-	return OpenAIUsage{}, false
+	return OpenAIUsage{}, gjson.Result{}
 }
 
 // openAIResponsesCompletedEventIsEmpty reports whether a response.completed /
@@ -2132,6 +2140,25 @@ func openAICacheCreationTTLTokensFromUsage(value gjson.Result, aggregate int) (i
 	return 0, 0
 }
 
+func observeOpenAIBufferedResponse(ctx context.Context, resp *http.Response, c *gin.Context, body []byte) bool {
+	observer := upstreamResponseModelObserverFromContext(c)
+	if observer == nil {
+		observer = beginUpstreamResponseModelObservation(c)
+	}
+	timingCtx := requesttiming.ResponseContext(ctx, resp)
+	if bodyHasSSEFraming(body) {
+		if terminalType, terminal := observeOpenAISSEBody(observer, string(body)); terminal != nil {
+			requesttiming.BufferedResponses(timingCtx, terminal, terminalType)
+		}
+		return true
+	}
+	observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
+	if !isEventStreamResponse(resp.Header) {
+		requesttiming.BufferedResponses(timingCtx, body, "")
+	}
+	return false
+}
+
 func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, originalModel, mappedModel string) (*openaiNonStreamingResult, error) {
 	ctx = bindOpenAI429ResponseObservation(ctx, resp, c)
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
@@ -2141,15 +2168,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		}
 		return nil, err
 	}
-	observer := upstreamResponseModelObserverFromContext(c)
-	if observer == nil {
-		observer = beginUpstreamResponseModelObservation(c)
-	}
-	if bodyHasSSEFraming(body) {
-		observeOpenAISSEBody(observer, string(body))
-	} else {
-		observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
-	}
+	bodyLooksLikeSSE := observeOpenAIBufferedResponse(ctx, resp, c, body)
 
 	// Detect SSE responses for ALL account types via Content-Type header.
 	// Some OpenAI-compatible upstreams (including other sub2api instances)
@@ -2157,14 +2176,6 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	if isEventStreamResponse(resp.Header) {
 		return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 	}
-	// bodyLooksLikeSSE is a line-level heuristic: real SSE framing requires
-	// "data:"/"event:" field names at the very start of a physical line. A
-	// plain bytes.Contains scan would also match ordinary JSON responses
-	// whose string content merely echoes the literal text "data:" or
-	// "event:" (e.g. compact tool output), causing those JSON bodies to be
-	// misrouted into handleSSEToJSON and lose their usage accounting.
-	bodyLooksLikeSSE := bodyHasSSEFraming(body)
-
 	// For Codex credentials, also fall back to a body-content heuristic because
 	// the upstream may omit the Content-Type header while still sending SSE.
 	// Include OpenAI SetupToken and preserve legacy implicit-platform OAuth.

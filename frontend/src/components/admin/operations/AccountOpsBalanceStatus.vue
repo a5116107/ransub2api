@@ -26,6 +26,7 @@ import { getUpstreamBillingProbeSettings, probeUpstreamBilling, setUpstreamBilli
 import type { AccountOpsThresholdAccount } from '@/api/admin/accountOps'
 import { formatDateTime } from '@/utils/format'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { readBillingProbe } from '@/utils/upstreamBillingProbe'
 
 const props = defineProps<{ accounts: AccountOpsThresholdAccount[]; disabled?: boolean }>()
 const emit = defineEmits<{ (event: 'updated'): void }>()
@@ -48,11 +49,11 @@ async function refresh(account: AccountOpsThresholdAccount) {
       await setUpstreamBillingProbeEnabled(account.account_id, true)
       if (!alive) return
     }
-    const result = await probeUpstreamBilling(account.account_id)
+    const { deferred, balance } = readBillingProbe(account.account_id, await probeUpstreamBilling(account.account_id))
     if (!alive) return
-    // A 200 transport response can still contain a failed/unsupported balance.
-    const balance = result.snapshot?.balance
-    if (result.error || balance?.status !== 'ok') {
+    if (deferred) {
+      feedback.value = t('admin.settings.upstreamBillingProbe.budget.deferred')
+    } else if (balance?.status !== 'ok') {
       feedback.value = t(balance?.status === 'unsupported' ? 'accountOps.balanceUnsupportedHint' : 'accountOps.balanceRefreshFailed')
     }
   } catch (error) {

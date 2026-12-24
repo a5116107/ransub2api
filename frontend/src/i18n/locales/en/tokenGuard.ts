@@ -24,7 +24,7 @@ export default {
   }
 },
   "title": "Credential Guard",
-  "description": "Probes access tokens for accounts in the selected groups, re-logs in expired credentials, and restores scheduling for accounts stuck in the error state.",
+  "description": "Check accounts in selected groups. Repairing an account and opening scheduling are separate actions.",
   "enabled": "Enable credential guard",
   "enabledHint": "When disabled, no probing or repair runs.",
   "groupIds": "Guard group IDs",
@@ -100,7 +100,7 @@ export default {
   "statsBad": "Issues",
   "statsRepaired": "Repaired",
   "stateFixed": "State recovered",
-  "scopeNote": "The guard only reads the stored access token to call the probe endpoint; credentials are written back only when a token is invalid and auto re-login is enabled.",
+  "scopeNote": "When enabled, clearing an error or signing in again may reopen a manually closed switch. This setting applies to all accounts covered by the guard.",
   "managedBadge": "Credential Operations",
   "managedHint": "Accounts imported with 2FA join Credential Operations automatically, which probes and re-logs them in. They are listed here read-only; re-login or edit their login details in Credential Operations.",
   "managedPaused": "Paused in Credential Operations",

@@ -120,6 +120,15 @@ func profitControlVetoLatest(ctx context.Context, selected *Account, snapshot *S
 			latest = refreshed
 		}
 	}
+	if latest != selected {
+		candidate, _ := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+		if candidate.crossesMappedWSRoute(ctx, selected, latest) {
+			// Let the refreshed policy decide whether this selection must be
+			// rejected. A retry with a fresh quote keeps its original context.
+			candidate.wsMappedRouteChanged = true
+			ctx = context.WithValue(ctx, upstreamBillingCandidateKey{}, candidate)
+		}
+	}
 	vetoed, reason := openAIProfitControlLatestPolicyVetoReason(ctx, latest)
 	return latest, vetoed, reason
 }

@@ -30,6 +30,50 @@ describe('balance collection recovery', () => {
     expect(wrapper.emitted('updated')).toHaveLength(1)
     wrapper.unmount()
   })
+  it('reports a budget delay without claiming that the supplier balance failed', async () => {
+    vi.mocked(probeUpstreamBilling).mockResolvedValue({ account_id: 1, deferred: { reason: 'request_limit', scope: 'global_day', retry_at: '' } })
+    const wrapper = create()
+    await wrapper.get('button').trigger('click'); await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toBe('admin.settings.upstreamBillingProbe.budget.deferred')
+    expect(wrapper.emitted('updated')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('reports a balance delay rather than reusing the last successful balance as confirmation', async () => {
+    vi.mocked(probeUpstreamBilling).mockResolvedValueOnce({ account_id: 1,
+      deferred: { reason: 'request_limit', scope: 'global_day', retry_at: '' },
+      snapshot: { status: 'failed', last_error: 'group_selection_unconfirmed', last_attempt_at: '', next_probe_at: '',
+        balance: { status: 'ok', last_attempt_at: '' } } })
+    const wrapper = create()
+    await wrapper.get('button').trigger('click'); await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toBe('admin.settings.upstreamBillingProbe.budget.deferred')
+    expect(wrapper.emitted('updated')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('accepts an independent balance for the requested account even when its group was not confirmed', async () => {
+    const snapshot = { status: 'failed' as const, last_error: 'group_selection_unconfirmed', last_attempt_at: '', next_probe_at: '',
+      balance: { status: 'ok' as const, last_attempt_at: '' } }
+    vi.mocked(probeUpstreamBilling).mockResolvedValueOnce({ account_id: 1, snapshot }).mockResolvedValueOnce({ account_id: 2, snapshot })
+    const wrapper = create()
+    await wrapper.get('button').trigger('click'); await flushPromises()
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    await wrapper.get('button').trigger('click'); await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toBe('accountOps.balanceRefreshFailed')
+    wrapper.unmount()
+  })
+
+  it('accepts the independent balance even if the rate payload is incomplete', async () => {
+    vi.mocked(probeUpstreamBilling).mockResolvedValueOnce({ account_id: 1, snapshot: {
+      status: 'ok', last_attempt_at: '', next_probe_at: '', balance: { status: 'ok', last_attempt_at: '' }
+    } })
+    const wrapper = create()
+    await wrapper.get('button').trigger('click'); await flushPromises()
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(wrapper.emitted('updated')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('does not silently enable global collection', async () => {
     vi.mocked(getUpstreamBillingProbeSettings).mockResolvedValue({ enabled: false, interval_minutes: 30 })
     const wrapper = create()

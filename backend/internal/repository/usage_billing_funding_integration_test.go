@@ -95,7 +95,7 @@ func TestTeamWalletLegacyPersonalReceipts(t *testing.T) {
 	repo, base, usage, client := durableBillingFixture(t)
 	db, uid := repo.db, base.UserID
 	team, _ := fundingTeam(t, repo, uid)
-	redis, _ := sharedConcurrencyRedisClients(t, 1)
+	redis, _ := SharedConcurrencyRedisClients(t, 1)
 	wallet := NewTeamRepository(db, redis[0])
 	require.NoError(t, NewSettingRepository(client).Set(ctx, "teams_enabled", "true"))
 	actor, err := NewUserRepository(client, db).GetByID(ctx, uid)
@@ -210,7 +210,7 @@ func TestTeamWalletBoundedPersonalReceipts(t *testing.T) {
 	repo, cmd, usage, client := durableBillingFixture(t)
 	uid, db := cmd.UserID, repo.db
 	team, teamKey := fundingTeam(t, repo, uid)
-	redis, _ := sharedConcurrencyRedisClients(t, 1)
+	redis, _ := SharedConcurrencyRedisClients(t, 1)
 	wallet := NewTeamRepository(db, redis[0])
 	require.NoError(t, NewSettingRepository(client).Set(ctx, "teams_enabled", "true"))
 	actor, err := NewUserRepository(client, db).GetByID(ctx, uid)
@@ -1002,7 +1002,7 @@ func TestUsageFundingGatewayToLedger(t *testing.T) {
 			limits := NewUserPlatformQuotaServiceAdapter(NewUserPlatformQuotaRepository(client))
 			keys := service.NewAPIKeyService(keyRepo, users, groups, nil, rates, nil, cfg)
 			pricing := service.NewBillingService(cfg, nil)
-			redis, _ := sharedConcurrencyRedisClients(t, 1)
+			redis, _ := SharedConcurrencyRedisClients(t, 1)
 			redisCache := NewBillingCache(redis[0])
 			require.NoError(t, redisCache.SetUserBalance(ctx, user.ID, 100))
 			cache := service.NewBillingCacheService(redisCache, users, nil, keyRepo, nil, rates, cfg, limits)

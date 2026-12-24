@@ -1,5 +1,5 @@
 <template>
-  <div class="mb-4 flex items-center justify-between rounded-lg bg-primary-50 p-3 dark:bg-primary-900/20">
+  <div class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary-50 p-3 dark:bg-primary-900/20">
     <div class="flex flex-wrap items-center gap-2">
       <span v-if="allResultsSelected" class="text-sm font-medium text-primary-900 dark:text-primary-100">
         {{ t('admin.accounts.bulkActions.selectedAll', { count: selectedIds.length }) }}
@@ -44,12 +44,15 @@
     </div>
     <div class="flex flex-wrap justify-end gap-2">
       <template v-if="selectedIds.length > 0">
+        <button v-if="canRegister" type="button" data-testid="claim-selected" class="btn btn-secondary btn-sm" :disabled="selectingAll || switching" @click="$emit('register')">{{ t('upstreamOps.sources.claims.title') }}</button>
         <button @click="$emit('delete')" class="btn btn-danger btn-sm">{{ t('admin.accounts.bulkActions.delete') }}</button>
         <button @click="$emit('reset-status')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkActions.resetStatus') }}</button>
         <button @click="$emit('refresh-token')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkActions.refreshToken') }}</button>
-        <button @click="$emit('probe-upstream-billing')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkActions.probeUpstreamBilling') }}</button>
-        <button @click="$emit('toggle-schedulable', true)" class="btn btn-success btn-sm">{{ t('admin.accounts.bulkActions.enableScheduling') }}</button>
-        <button @click="$emit('toggle-schedulable', false)" class="btn btn-warning btn-sm">{{ t('admin.accounts.bulkActions.disableScheduling') }}</button>
+        <button :disabled="selectingAll || probing" @click="$emit('probe-upstream-billing')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkActions.probeUpstreamBilling') }}</button>
+        <span v-if="canPreviewImpact" class="basis-full text-right text-xs text-amber-800 dark:text-amber-300">{{ t('upstreamOps.accountLink.switchConsequence') }}</span>
+        <button v-if="canPreviewImpact" type="button" class="btn btn-secondary btn-sm" data-testid="bulk-supply-impact" :disabled="selectingAll || switching" @click="$emit('preview-impact')">{{ t('upstreamOps.accountLink.preview') }}</button>
+        <button :disabled="selectingAll || switching" @click="$emit('toggle-schedulable', true)" class="btn btn-success btn-sm">{{ t('admin.accounts.bulkActions.enableScheduling') }}</button>
+        <button :disabled="selectingAll || switching" @click="$emit('toggle-schedulable', false)" class="btn btn-warning btn-sm">{{ t('admin.accounts.bulkActions.disableScheduling') }}</button>
         <button @click="$emit('edit-selected')" class="btn btn-primary btn-sm">{{ t('admin.accounts.bulkActions.edit') }}</button>
         <button v-if="canExport2fa" @click="$emit('export-2fa')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkExport2fa.title') }}</button>
       </template>
@@ -68,6 +71,10 @@ defineProps<{
   totalResults: number
   selectingAll: boolean
   allResultsSelected: boolean
+  switching?: boolean
+  probing?: boolean
+  canRegister?: boolean
+  canPreviewImpact?: boolean
   canExport2fa?: boolean
 }>()
 
@@ -78,6 +85,8 @@ defineEmits([
   'clear',
   'select-page',
   'select-all-results',
+  'register',
+  'preview-impact',
   'toggle-schedulable',
   'reset-status',
   'refresh-token',

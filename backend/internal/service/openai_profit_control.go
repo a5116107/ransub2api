@@ -106,6 +106,20 @@ const (
 
 type openAIProfitControlGateCtxKey struct{}
 
+// Use the admitted request/turn, not account membership or a previous WS turn.
+// A fixed source group requires proof of rejection before replaying a send.
+func openAIFixedSourceGate(ctx context.Context) *openAIProfitControlGate {
+	if ctx == nil {
+		return nil
+	}
+	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+	if gate == nil || gate.configUnavailable || gate.platform != PlatformOpenAI ||
+		gate.procurementPolicy == nil || len(gate.procurementPolicy.SourceGroupIDs) == 0 {
+		return nil
+	}
+	return gate
+}
+
 // A confirmed disabled policy is also a request decision. Keep its scheduled
 // group separate from the billing group without installing an active gate.
 type openAIProfitControlDisabledGroupCtxKey struct{}
@@ -194,6 +208,18 @@ func profitControlOverThreshold(upstream, threshold float64) bool {
 	return upstream-threshold > profitControlRateEpsilon*math.Max(1, math.Abs(threshold))
 }
 
+// currentBillingQuote checks scope and freshness without changing the saved rate.
+func currentBillingQuote(account *Account, attemptAt time.Time) *UpstreamBillingProbeSnapshot {
+	snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
+	if snapshot == nil || snapshot.Status != UpstreamBillingProbeStatusOK || !upstreamBillingRequestGroupConfirmed(account, snapshot.Data) ||
+		snapshot.ReceivedAt == nil || snapshot.ReceivedAt.IsZero() || snapshot.ReceivedAt.After(attemptAt) ||
+		snapshot.LastAttemptAt.IsZero() || snapshot.LastAttemptAt.After(attemptAt) ||
+		snapshot.FreshUntil == nil || !attemptAt.Before(*snapshot.FreshUntil) {
+		return nil
+	}
+	return snapshot
+}
+
 // profitControlAccountRateAt checks fixed-sale compatibility and resolves U without network I/O or writes. The
 // original probe owns identity CAS and base-rate write-back; admission only
 // consumes its snapshot. Older valid snapshots need no synced_rate_multiplier.
@@ -212,11 +238,8 @@ func profitControlAccountRateAt(account *Account, attemptAt time.Time) (float64,
 	if account.Type != AccountTypeAPIKey || !upstreamBillingRateSyncEnabled(account) {
 		return saved, ""
 	}
-	snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
-	if snapshot == nil || snapshot.Status != UpstreamBillingProbeStatusOK || !upstreamBillingRequestGroupConfirmed(account, snapshot.Data) ||
-		snapshot.ReceivedAt == nil || snapshot.ReceivedAt.IsZero() || snapshot.ReceivedAt.After(attemptAt) ||
-		snapshot.LastAttemptAt.IsZero() || snapshot.LastAttemptAt.After(attemptAt) ||
-		snapshot.FreshUntil == nil || !attemptAt.Before(*snapshot.FreshUntil) {
+	snapshot := currentBillingQuote(account, attemptAt)
+	if snapshot == nil {
 		return 0, openAIProfitFilterReasonUpstreamRateUnavailable
 	}
 	// Reuse the automatic writer's range/precision checks, including declarations
@@ -581,10 +604,9 @@ func (s *OpenAIGatewayService) bindOpenAIStickySessionDuringSelection(ctx contex
 
 // BindStickySessionAfterProfitAdmission records the terminally admitted
 // account. Without a profit gate it preserves the pre-existing eager binding
-// behavior at the handler bind points, except provisional HTTP history or
-// cache-product requests. Those bind only at complete success. Other gated
-// requests never overwrite a
-// different binding that already exists, so a temporarily ineligible account
+// behavior at the handler bind points, except provisional history, fixed-source
+// or cache-product requests. Those bind only at complete success. Other gated
+// requests never overwrite a different binding, so a temporarily ineligible account
 // remains sticky and becomes eligible again automatically after its rate
 // recovers.
 func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {

@@ -299,6 +299,35 @@ func TestIssue715WSBridgeValidatesBuiltPayload(t *testing.T) {
 	require.Error(t, err, "bridge must validate actual built HTTP body before granting opaque task admission")
 }
 
+func TestOpenAIWSHTTPBridgeUnsentHistoryRefusal(t *testing.T) {
+	upstream := &httpUpstreamRecorder{err: errors.New("unexpected upstream write")}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	manager, c, account := issue715WSManager(t, svc, t.Context())
+	defer manager.abort()
+	account.Status, account.Schedulable, account.Concurrency = StatusActive, true, 1
+	account.GroupIDs = []int64{715}
+	// The socket opened without a pointer. On the next frame the stateless
+	// bridge strips it, but there is no verified projection of that history.
+	SetOpenAIResponseOwner(c, 716, 715, "")
+	payload := []byte(`{"type":"response.create","model":"gpt-6-astra","previous_response_id":"resp_previous","input":"continue"}`)
+	ctx := context.WithValue(manager.ctx, openAIWSAgentRecoveryKey{}, manager)
+	ctx = context.WithValue(ctx, openAIWSAgentSourceKey{}, payload)
+	writes := 0
+	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, account, "fixture", payload, len(payload),
+		"gpt-6-astra", "", "", "", "", 2, func([]byte) error { writes++; return nil })
+	require.Nil(t, result)
+	var refusal *OpenAIAgentRecoveryError
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, "wire_changed", refusal.Reason)
+	require.NotNil(t, refusal.diagnostic)
+	require.Equal(t, "ws_previous_removed", refusal.diagnostic.subreason)
+	require.Empty(t, upstream.requests)
+	require.Zero(t, writes)
+	_, _, _, retry := OpenAIWSUnsentTurnPayload(err)
+	require.False(t, retry, "a lost history pointer is not permission to replay")
+	require.True(t, OpenAIWSAgentRecoveryBeforeSend(err))
+}
+
 func TestIssue854BeforeSendRecoveryGuards(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

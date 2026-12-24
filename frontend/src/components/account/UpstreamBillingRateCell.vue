@@ -1,6 +1,6 @@
 <template>
   <div v-if="eligible" class="flex min-w-[7rem] flex-col">
-    <div class="flex h-6 items-center gap-1">
+    <div class="flex min-h-6 items-center gap-1">
       <HelpTooltip class="-ml-1" width-class="w-max max-w-[calc(100vw-2rem)]" data-testid="upstream-billing-details">
         <template #trigger>
           <button
@@ -51,7 +51,7 @@
             <p v-if="isNewAPIGroup">{{ t('admin.accounts.upstreamBilling.newAPI.groupRatioHint') }}</p>
             <p>{{ t('admin.accounts.upstreamBilling.updatedAt', { value: formatDate(snapshot?.received_at) }) }}</p>
           </template>
-          <template v-else-if="stale && lastDetectedRate != null">
+          <template v-else-if="!quoteBlock && stale && lastDetectedRate != null">
             <p data-testid="upstream-billing-last-rate">
               {{ t('admin.accounts.upstreamBilling.lastDetectedRate', { value: lastDetectedRate }) }}
             </p>
@@ -103,8 +103,10 @@
     </div>
     <details v-if="deferral" class="my-1 max-w-sm text-xs text-amber-800 dark:text-amber-300" data-testid="upstream-billing-deferral">
       <summary class="cursor-pointer">{{ t('admin.settings.upstreamBillingProbe.budget.deferred') }}</summary>
-      <p class="mt-1">{{ t(`admin.settings.upstreamBillingProbe.budget.${deferralReason}`) }}</p>
-      <p>{{ t('admin.settings.upstreamBillingProbe.budget.retryAt', { value: formatDate(deferral.retry_at) }) }}</p>
+      <p class="mt-1">{{ t(deferral.reasonKey || 'modelTrace.budgetReasonUnknown') }}</p>
+      <p v-if="deferral.pluginUnmetered">{{ t('modelTrace.pluginMeteringResume') }}</p>
+      <p v-else-if="deferral.retryAt">{{ t('admin.settings.upstreamBillingProbe.budget.retryAt', { value: new Date(deferral.retryAt).toLocaleString() }) }}</p>
+      <p v-else>{{ t('modelTrace.retryUnknown') }}</p>
       <p>{{ t('admin.settings.upstreamBillingProbe.budget.deferralHint') }}</p>
     </details>
     <details v-if="isMultiGroup" class="my-1 max-w-sm text-xs" data-testid="upstream-billing-groups">
@@ -120,7 +122,15 @@
         <p v-if="group.status !== 'active'" class="text-amber-600">{{ t('admin.accounts.upstreamBilling.groupInactive') }}</p>
       </div>
     </details>
-    <details v-if="snapshot && !isMultiGroup" class="my-1 max-w-sm text-xs" data-testid="upstream-billing-applicability">
+    <details v-if="quoteBlock" class="my-1 max-w-xs whitespace-normal text-left text-xs leading-5" data-testid="upstream-quote-help">
+      <summary class="cursor-pointer text-blue-600 dark:text-blue-400">{{ t('admin.accounts.upstreamBilling.howToCheck') }}</summary>
+      <p class="mt-1">{{ t(quoteBlock.hint) }}</p>
+      <template v-if="lastDetectedRate != null && Number.isFinite(receivedAt)">
+        <p>{{ t('admin.accounts.upstreamBilling.lastDetectedRate', { value: lastDetectedRate }) }}</p>
+        <p>{{ t('admin.accounts.upstreamBilling.lastDetectedAt', { value: formatDate(snapshot?.received_at) }) }}</p>
+      </template>
+    </details>
+    <details v-else-if="snapshot && !isMultiGroup" class="my-1 max-w-sm text-xs" data-testid="upstream-billing-applicability">
       <summary class="cursor-pointer text-blue-600 dark:text-blue-400">{{ t('admin.accounts.upstreamBilling.applicability.title') }}</summary>
       <p class="mt-1 text-gray-500">{{ t('admin.accounts.upstreamBilling.applicability.hint') }}</p>
       <p v-if="!applicability" class="mt-1 text-amber-600" data-testid="upstream-scope-missing">{{ scopeLabel(data?.rate_applicability === null ? 'invalid' : 'unknown') }}</p>
@@ -236,6 +246,9 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { getPlatformSpec } from '@/constants/platformCatalog'
 import { formatMultiplier } from '@/utils/formatters'
+import { readProbeDeferral } from '@/utils/monitoringProbeBudget'
+import { isObservationTime } from '@/utils/observationMetrics'
+import { billingWindow, blockedUpstreamQuote } from '@/utils/upstreamBillingProbe'
 import type { UpstreamBillingData, Account, UpstreamBalanceData, UpstreamBalanceSnapshot, UpstreamBillingProbeSnapshot } from '@/types'
 
 const props = withDefaults(defineProps<{
@@ -256,14 +269,16 @@ defineEmits<{
 }>()
 
 const { t } = useI18n()
-const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000
 // 探测资格已放宽到全部 API-key 平台（上游是 sub2api 即可应答）。
 const eligible = computed(() => props.account.type === 'apikey' || props.account.type === 'gateway')
 const newAPIGateway = computed(() => props.account.type === 'gateway' && props.account.credentials?.upstream_kind === 'new_api')
 const snapshot = computed<UpstreamBillingProbeSnapshot | undefined>(() => props.account.extra?.upstream_billing_probe)
-const deferral = computed(() => props.account.extra?.upstream_billing_probe_deferral)
-const deferralReason = computed(() => ['request_limit', 'recovery_reserve', 'concurrency_limit', 'budget_unavailable'].includes(deferral.value?.reason ?? '') ? deferral.value!.reason : 'budget_unavailable')
-const data = computed(() => snapshot.value?.data)
+const deferral = computed(() => {
+  const value = props.account.extra?.upstream_billing_probe_deferral
+  return value && readProbeDeferral(value)
+})
+const quoteBlock = computed(() => blockedUpstreamQuote(snapshot.value))
+const data = computed(() => quoteBlock.value ? undefined : snapshot.value?.data)
 const applicability = computed(() => data.value?.rate_applicability)
 const manualApplicability = computed(() => props.account.extra?.upstream_billing_manual_applicability)
 const manualStatus = computed(() => {
@@ -275,7 +290,7 @@ const manualStatus = computed(() => {
 })
 const scopeLabel = (status: string) => t(`admin.accounts.upstreamBilling.applicability.${status}`)
 const scopeStatus = (conclusion: string) => {
-  if (snapshot.value?.status !== 'ok' || !validTimestamps.value || props.now >= freshUntil.value) return 'unavailable'
+  if (snapshot.value?.status !== 'ok' || !windowState.value.valid || props.now >= windowState.value.until) return 'unavailable'
   const expiry = Date.parse(applicability.value?.expires_at ?? '')
   const observed = Date.parse(applicability.value?.observed_at ?? '')
   if (!Number.isFinite(expiry) || !Number.isFinite(observed)) return 'invalid'
@@ -286,29 +301,11 @@ const isMultiGroup = computed(() => data.value?.schema_version === 2 && data.val
 const declaredGroups = computed(() => isMultiGroup.value ? data.value?.groups ?? [] : [])
 const isNewAPIGroup = computed(() => data.value?.provider === 'new_api' && data.value.object === 'new_api.group_billing' && data.value.billing_scope === 'group')
 const probeEnabled = computed(() => props.account.extra?.upstream_billing_probe_enabled === true)
-const nextProbeAt = computed(() => {
-  const value = snapshot.value?.next_probe_at
-  return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : ''
-})
-const receivedAt = computed(() => typeof snapshot.value?.received_at === 'string' ? Date.parse(snapshot.value.received_at) : Number.NaN)
-const freshUntil = computed(() => {
-  if (typeof snapshot.value?.fresh_until === 'string') return Date.parse(snapshot.value.fresh_until)
-  if (snapshot.value?.status !== 'ok' || typeof snapshot.value.next_probe_at !== 'string') return Number.NaN
-  const nextProbeAt = Date.parse(snapshot.value.next_probe_at)
-  return Number.isFinite(nextProbeAt) && nextProbeAt > receivedAt.value
-    ? receivedAt.value + 2 * (nextProbeAt - receivedAt.value)
-    : Number.NaN
-})
-const validTimestamps = computed(() => {
-  if (!Number.isFinite(receivedAt.value) || receivedAt.value > props.now + CLOCK_SKEW_TOLERANCE_MS) return false
-  return Number.isFinite(freshUntil.value) && freshUntil.value > receivedAt.value
-})
-const stale = computed(() => {
-  if (!snapshot.value) return false
-  if (!Number.isFinite(receivedAt.value)) return snapshot.value.status === 'ok'
-  if (!validTimestamps.value) return true
-  return props.now > freshUntil.value
-})
+const nextProbeAt = computed(() => isObservationTime(snapshot.value?.next_probe_at) ? snapshot.value.next_probe_at : '')
+const windowState = computed(() => billingWindow(snapshot.value, props.now))
+const receivedAt = computed(() => windowState.value.received)
+const stale = computed(() => !windowState.value.fresh &&
+  (snapshot.value?.status === 'ok' || Number.isFinite(receivedAt.value)))
 const parseMinute = (value?: string) => {
   if (typeof value !== 'string') return null
   const match = /^(\d{2}):(\d{2})$/.exec(value)
@@ -367,7 +364,8 @@ const multiGroupRange = computed(() => {
   return min === max ? `${formatMultiplier(min)}x` : `${formatMultiplier(min)}–${formatMultiplier(max)}x`
 })
 const lastDetectedRate = computed(() => {
-  const value = data.value?.effective_rate_multiplier
+  if (snapshot.value?.data?.billing_mode === 'multi_group') return null
+  const value = snapshot.value?.data?.effective_rate_multiplier
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
     ? Number(value.toPrecision(12))
     : null
@@ -383,7 +381,7 @@ const formatElapsedSince = (timestamp: number) => {
 }
 const elapsedSinceLastSuccess = computed(() => formatElapsedSince(receivedAt.value))
 const effectiveRate = computed(() => {
-  if (!validTimestamps.value || stale.value || !['ok', 'failed'].includes(snapshot.value?.status ?? '')) return '-'
+  if (!windowState.value.fresh || !['ok', 'failed'].includes(snapshot.value?.status ?? '')) return '-'
   if (isMultiGroup.value) return multiGroupRange.value
   const converted = convertedRate.value
   if (converted != null) return `${converted >= 0.1 ? converted.toFixed(2) : formatMultiplier(converted)}x`
@@ -392,6 +390,7 @@ const effectiveRate = computed(() => {
 })
 const statusLabel = computed(() => {
   if (!snapshot.value) return t('admin.accounts.upstreamBilling.notProbed')
+  if (quoteBlock.value) return t(quoteBlock.value.label)
   if (snapshot.value.status === 'unsupported') return t('admin.accounts.upstreamBilling.unsupported')
   if (stale.value) return t('admin.accounts.upstreamBilling.stale')
   if (snapshot.value.status === 'failed') return t('admin.accounts.upstreamBilling.failed')
@@ -399,6 +398,7 @@ const statusLabel = computed(() => {
 })
 const statusClass = computed(() => {
   if (!snapshot.value) return 'text-gray-400 dark:text-gray-500'
+  if (quoteBlock.value) return 'text-amber-800 dark:text-amber-300'
   if (snapshot.value.status === 'unsupported') return 'text-gray-500 dark:text-gray-400'
   if (stale.value) return 'text-amber-600 dark:text-amber-400'
   if (snapshot.value.status === 'failed') return 'text-red-600 dark:text-red-400'
@@ -430,15 +430,8 @@ const BALANCE_KEY_STATUS_KEYS: Record<string, string> = {
 }
 const balance = computed<UpstreamBalanceSnapshot | undefined>(() => snapshot.value?.balance)
 const balanceData = computed(() => balance.value?.data)
-const balanceReceivedAt = computed(() => typeof balance.value?.received_at === 'string' ? Date.parse(balance.value.received_at) : Number.NaN)
-const balanceStale = computed(() => {
-  if (!balanceData.value) return false
-  const received = balanceReceivedAt.value
-  const freshUntilValue = typeof balance.value?.fresh_until === 'string' ? Date.parse(balance.value.fresh_until) : Number.NaN
-  if (!Number.isFinite(received) || received > props.now + CLOCK_SKEW_TOLERANCE_MS) return true
-  if (!Number.isFinite(freshUntilValue) || freshUntilValue <= received) return true
-  return props.now > freshUntilValue
-})
+const balanceWindow = computed(() => billingWindow(balance.value, props.now))
+const balanceStale = computed(() => !!balanceData.value && !balanceWindow.value.fresh)
 const balanceFresh = computed(() =>
   !!balanceData.value && !balanceStale.value && ['ok', 'failed'].includes(balance.value?.status ?? '')
 )
@@ -465,7 +458,7 @@ const describeBalance = (value?: UpstreamBalanceData) => {
 }
 const balanceAmount = computed(() => balanceFresh.value ? describeBalance(balanceData.value) : null)
 const lastBalance = computed(() => describeBalance(balanceData.value))
-const balanceElapsed = computed(() => formatElapsedSince(balanceReceivedAt.value))
+const balanceElapsed = computed(() => formatElapsedSince(balanceWindow.value.received))
 const balancePrimary = computed(() => {
   if (balanceAmount.value != null) return balanceAmount.value
   if (balanceFresh.value) return '-'

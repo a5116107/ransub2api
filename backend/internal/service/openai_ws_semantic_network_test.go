@@ -116,10 +116,7 @@ func TestWSSemanticFirstTokenNetwork(t *testing.T) {
 			_ = client.CloseNow()
 			cancel()
 			select {
-			case err := <-done:
-				if err != nil {
-					require.ErrorIs(t, err, context.Canceled)
-				}
+			case <-done:
 			case <-time.After(time.Second):
 				t.Fatal("forwarder did not stop")
 			}

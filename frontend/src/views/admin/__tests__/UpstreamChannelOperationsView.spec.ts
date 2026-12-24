@@ -103,6 +103,18 @@ describe('upstream line pagination', () => {
   expect(readOperations).toHaveBeenLastCalledWith(expect.objectContaining({page:1}),expect.anything())
   w.unmount()
  })
+ it.each(['query_failed', 'unsupported_scope'])('drops stale totals and successful readings from %s sections', async status => {
+  const stale = { status, data: { total: 51, rows: [{ account_id: 9 }] } }
+  const attempts = { status, data: { version: 1, source: 'retained_physical_transport_attempts', total: 51, summary: { confirmed_success_rate: 1 } } }
+  vi.mocked(readOperations).mockResolvedValue({ scope: {}, usage: { summary: {}, rows: [], accounts: [], members: [], total: 0, catalog: [] },
+   quality: stale, errors: { status: 'query_failed' }, attempts, source_usage: stale, raw_cache: stale } as unknown as OperationsSnapshot)
+  const w = mount(UpstreamChannelOperationsView); await flushPromises()
+  expect(w.get('[data-testid="workbench-kpi-traffic"] dd').text()).toBe('upstreamOps.unknown')
+  expect(w.get('[data-testid="upstream-source-usage"]').text()).not.toContain('upstreamOps.sourceUsage.total')
+  expect(w.find('[data-testid="source-usage-pagination"]').exists()).toBe(false)
+  expect(w.get('[data-testid="operations-next"]').attributes('disabled')).toBeDefined()
+  w.unmount()
+ })
  it('disables the next page when all account and diagnostic lists are exhausted', async () => {
   vi.mocked(readOperations).mockResolvedValue({ scope: {}, usage: { summary: {}, rows: [], accounts: [], members: [], member_total: 0, total: 0, catalog_total: 0, catalog: [] }, quality: {status:'unsupported_scope'}, errors:{status:'query_failed'} } as unknown as OperationsSnapshot)
   const w=mount(UpstreamChannelOperationsView);await flushPromises()
@@ -163,6 +175,17 @@ describe('upstream raw cache monitoring', () => {
   else expect(w.get('[data-testid="upstream-wait-first_text"]').text()).toContain('upstreamOps.unknown')
   w.unmount()
  })
+ it.each([{ coverage: 1 }, { unknown_samples: -1 }, { latest_sample_at: '0001-01-01T00:00:00Z' }])('keeps bad first-text evidence independent of cache and other waits: %j', async change => {
+  const measured = { mean_ms: 20, samples: 2, unknown_samples: 2, coverage: .5, latest_sample_at: null }
+  const waits = { version: 1, source: 'canonical_final_physical_http_attempt', first_byte: measured, first_text: { ...measured, ...change } }
+  const data = { summary, total: 1, rows: [{ ...summary, account_id: 42, public_model: 'model', transport: 'http', waits }] }
+  vi.mocked(readOperations).mockResolvedValue({ ...base, raw_cache: { status: 'ready', data } } as unknown as OperationsSnapshot)
+  const w = mount(UpstreamChannelOperationsView); await flushPromises()
+  expect(w.get('[data-testid="upstream-wait-first_text"]').text()).not.toContain('20.0 ms')
+  expect(w.get('[data-testid="upstream-wait-first_byte"]').text()).toContain('20.0 ms')
+  expect(w.get('[data-testid="upstream-cache-token-rate"]').text()).toBe('10.0%')
+  w.unmount()
+ })
  it('separates weighted raw token, request hit and coverage from historical billing', async () => {
   vi.mocked(readOperations).mockResolvedValue({...base,raw_cache:{status:'ready',data:{summary,total:1,retention_days:30,rows:[{...summary,account_id:42,credential_fingerprint:'a'.repeat(64),route_fingerprint:'b'.repeat(64),public_model:'requested',upstream_model:'wire-model',protocol:'responses',transport:'http',upstream_group_status:'not_observed',service_tier:'priority',reasoning_effort:'high'}]}}} as unknown as OperationsSnapshot)
   const w=mount(UpstreamChannelOperationsView);await flushPromises()
@@ -173,6 +196,47 @@ describe('upstream raw cache monitoring', () => {
   expect(w.get('[data-testid="upstream-cache-row"]').text()).toContain('aaaaaaaaaaaa')
   expect(w.get('[data-testid="upstream-cache-row"]').text()).toContain('wire-model')
   expect(w.get('[data-testid="upstream-cache-row"]').text()).toContain('upstreamOps.rawCache.groupUnknown')
+  w.unmount()
+ })
+ it.each([
+  { coverage: 1 }, { request_hit_rate: 1 }, { token_read_rate: 1 },
+  { hit_requests: 0, request_hit_rate: 0 }, { observed_requests: 0, unknown_requests: 4, coverage: 0 },
+  { read_tokens: 0, token_read_rate: 0 }, { unattributed_requests: 3 }, { unknown_requests: 3 },
+  { latest_sample_at: '2026-02-30T00:00:00Z' }, { input_tokens: Number.MAX_SAFE_INTEGER + 1 },
+ ])('does not promote inconsistent final cache reports to KPIs or rows: %j', async change => {
+  const invalid = { ...summary, ...change }
+  const data = { source: 'canonical_final_transport_cache_reports', summary: invalid, total: 1, rows: [{ ...invalid, account_id: 42, public_model: 'visible' }] }
+  vi.mocked(readOperations).mockResolvedValue({ ...base, raw_cache: { status: 'ready', data } } as unknown as OperationsSnapshot)
+  const w = mount(UpstreamChannelOperationsView); await flushPromises()
+  expect(w.get('[data-testid="workbench-kpi-cache"] dd').text()).toBe('upstreamOps.unknown')
+  expect(w.get('[data-testid="upstream-cache-token-rate"]').text()).toBe('upstreamOps.unknown')
+  expect(w.get('[data-testid="upstream-cache-request-rate"]').text()).toBe('upstreamOps.unknown')
+  expect(w.get('[data-testid="upstream-cache-status"]').text()).toContain('upstreamOps.rawCache.unknown')
+  const row = w.get('[data-testid="upstream-cache-row"]')
+  expect(row.text()).toContain('visible')
+  expect(row.text()).not.toContain('upstreamOps.rawCache.rowCounts')
+  expect(row.text()).not.toContain('100.0%')
+  w.unmount()
+ })
+ it('keeps a partial report partial and a tiny real read visible, separately from failed or missing sections', async () => {
+  const stats = { ...summary, requests: 10000, observed_requests: 9999, unknown_requests: 1, coverage: .9999,
+   request_hit_rate: 1 / 9999, input_tokens: 1000000, read_tokens: 1, token_read_rate: .000001 }
+  const data = { summary: stats, total: 0, rows: [] }
+  vi.mocked(readOperations).mockResolvedValue({ ...base, raw_cache: { status: 'ready', data } } as unknown as OperationsSnapshot)
+  const w = mount(UpstreamChannelOperationsView); await flushPromises()
+  expect(w.get('[data-testid="upstream-cache-coverage"]').text()).toBe('99.9%')
+  expect(w.get('[data-testid="upstream-cache-token-rate"]').text()).toBe('<0.1%')
+  expect(w.get('[data-testid="upstream-cache-request-rate"]').text()).toBe('<0.1%')
+  expect(w.get('[data-testid="workbench-kpi-cache"] dd').text()).toBe('<0.1%')
+  w.unmount()
+ })
+ it('rejects attempt reports passed as final cache even with consistent ratios', async () => {
+  const data = { source: 'canonical_physical_attempt_cache_reports', summary, total: 1, rows: [{ ...summary, account_id: 42 }] }
+  vi.mocked(readOperations).mockResolvedValue({ ...base, raw_cache: { status: 'ready', data } } as unknown as OperationsSnapshot)
+  const w = mount(UpstreamChannelOperationsView); await flushPromises()
+  expect(w.get('[data-testid="workbench-kpi-cache"] dd').text()).toBe('upstreamOps.unknown')
+  expect(w.get('[data-testid="upstream-raw-cache"]').text()).toContain('upstreamOps.queryFailed')
+  expect(w.find('[data-testid="upstream-cache-row"]').exists()).toBe(false)
   w.unmount()
  })
  it('keeps missing ratios unknown, including explicit zero observation coverage', async () => {
@@ -218,6 +282,27 @@ describe('all retained upstream attempts', () => {
   const cache=w.get('[data-testid="attempt-cache-summary"]')
   expect(cache.get('[data-testid="attempt-cache-token-rate"]').text()).toBe(state==='explicit-zero'?'0.0%':'upstreamOps.unknown')
   expect(cache.text()).toContain(state==='explicit-zero'?'upstreamOps.rawCache.partial':'upstreamOps.rawCache.unknown')
+  w.unmount()
+ })
+ it.each([
+  { hit_attempts: 0, attempt_hit_rate: 0 }, { hit_attempts: 2, attempt_hit_rate: 1, read_tokens: 1, token_read_rate: .001 },
+  { read_tokens: 1000, token_read_rate: 1 }, { coverage: 1 }, { attempt_hit_rate: .99 }, { token_read_rate: .99 },
+  { input_tokens: 0, read_tokens: 0, token_read_rate: null }, { read_tokens: .5, token_read_rate: .0005 },
+  { observed_attempts: 0, unknown_attempts: 4, hit_attempts: 0, coverage: 0, attempt_hit_rate: 1, input_tokens: 0, read_tokens: 0, token_read_rate: 1, latest_sample_at: null },
+  { latest_sample_at: '0001-01-01T00:00:00Z' }, { latest_sample_at: 'not a date' },
+ ])('requires coherent attempt evidence and leaves the independent valid row intact: %j', async change => {
+  const raw = { version: 1, source: 'canonical_physical_attempt_cache_reports', attempts: 4, observed_attempts: 2, unknown_attempts: 2,
+   hit_attempts: 1, input_tokens: 1000, read_tokens: 100, coverage: .5, attempt_hit_rate: .5, token_read_rate: .1, latest_sample_at: '2026-11-16T01:00:00.123456+00:00' }
+  const mixed = { ...data, raw_cache: { ...raw, ...change }, rows: [{ ...data.rows[0], raw_cache: raw }] }
+  vi.mocked(readOperations).mockResolvedValue({ ...base, attempts: { status: 'ready', data: mixed } } as unknown as OperationsSnapshot)
+  const w = mount(UpstreamChannelOperationsView); await flushPromises()
+  const [invalid, good] = w.findAll('[data-testid="upstream-attempt-cache"]')
+  expect(invalid!.get('[data-testid="attempt-cache-hit-rate"]').text()).toBe('upstreamOps.unknown')
+  expect(invalid!.get('[data-testid="attempt-cache-token-rate"]').text()).toBe('upstreamOps.unknown')
+  expect(invalid!.text()).toContain('upstreamOps.rawCache.unknown')
+  expect(invalid!.text()).not.toContain('upstreamOps.attempts.cacheCounts')
+  expect(good!.get('[data-testid="attempt-cache-token-rate"]').text()).toBe('10.0%')
+  expect(good!.text()).toContain('upstreamOps.attempts.cacheCounts')
   w.unmount()
  })
  it('shows earlier failures and retry amplification separately from the final cache observation',async()=>{
@@ -463,6 +548,14 @@ describe('per-attempt output diagnostics', () => {
   const w=await render(changed)
   expect(w.get('[data-testid="attempt-output-max_gap"]').text()).toContain('0.0 ms 0.0 ms 0.0 ms')
   expect(w.get('[data-testid="attempt-output-max_gap"]').text()).toContain('2 2 50.0%')
+  w.unmount()
+ })
+ it('uses saved balances only on the daily sites tab and keeps the original provider tools available',async()=>{
+  const w=await render()
+  await w.get('[data-testid="workbench-tab-inventory"]').trigger('click');await flushPromises()
+  expect(w.get('[data-testid="supplier-provider-panel"]').attributes('passive')).toBe('true')
+  expect((w.get('[data-testid="provider-settings"]').element as HTMLDetailsElement).open).toBe(false)
+  expect((w.get('[data-testid="source-inventory"]').element as HTMLDetailsElement).open).toBe(true)
   w.unmount()
  })
  it('provides workbench perspective tabs and plain-language executive KPI cards without losing full-pipeline default visibility',async()=>{

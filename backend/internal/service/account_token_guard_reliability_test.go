@@ -500,5 +500,3 @@ func (a *guardMemoryAccounts) GetByID(context.Context, int64) (*Account, error) 
 func (a *guardMemoryAccounts) ListAllWithFilters(context.Context, string, string, string, string, int64, string) ([]Account, error) {
 	return a.items, nil
 }
-func (a *guardMemoryAccounts) ClearError(context.Context, int64) error           { return nil }
-func (a *guardMemoryAccounts) SetSchedulable(context.Context, int64, bool) error { return nil }

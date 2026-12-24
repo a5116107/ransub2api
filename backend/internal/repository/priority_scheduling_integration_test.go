@@ -315,7 +315,7 @@ func NewPrioritySessionFixture(t *testing.T, upstreams []string) *PrioritySessio
 		_, err = integrationDB.Exec(`DELETE FROM groups WHERE id=$1`, f.Group.ID)
 		require.NoError(t, err)
 	})
-	f.Clients, f.Prefix = sharedConcurrencyRedisClients(t, 2)
+	f.Clients, f.Prefix = SharedConcurrencyRedisClients(t, 2)
 	for i, upstream := range upstreams {
 		a := mustCreateAccount(t, integrationEntClient, &service.Account{Name: fmt.Sprintf("affinity-%d", i), Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Concurrency: 1, Priority: i + 1,
 			Credentials: map[string]any{"api_key": "supplier-fixture", "base_url": upstream}})

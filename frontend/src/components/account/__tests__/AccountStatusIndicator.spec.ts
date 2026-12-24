@@ -51,6 +51,12 @@ function makeAccount(overrides: Partial<Account>): Account {
 }
 
 describe('AccountStatusIndicator', () => {
+  it('does not label an active account as healthy on the independent restrictions screen', () => {
+    const wrapper = mount(AccountStatusIndicator, { props: { account: makeAccount({}), readOnly: true } })
+    expect(wrapper.text()).not.toContain('admin.accounts.status.active')
+    expect(wrapper.find('.badge-success').exists()).toBe(false)
+    expect(wrapper.text()).toContain('upstreamOps.accountLink.accountEnabled')
+  })
   it('keeps quality cooldown visible after its deadline without a credits bypass', () => {
     const wrapper = mount(AccountStatusIndicator, {
       props: {

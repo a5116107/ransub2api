@@ -107,8 +107,8 @@ import { adminAPI } from '@/api/admin'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import GroupSelector from '@/components/common/GroupSelector.vue'
-import type { Group } from '@/types'
-import type { AdminDataImportResult, AdminDataPayload } from '@/types'
+import { exactAccountIDs } from '@/utils/accountSelection'
+import type { AdminDataImportResult, AdminDataPayload, Group } from '@/types'
 
 interface Props {
   show: boolean
@@ -116,7 +116,7 @@ interface Props {
 
 interface Emits {
   (e: 'close'): void
-  (e: 'imported'): void
+  (e: 'imported', ids: number[]): void
 }
 
 const props = defineProps<Props>()
@@ -139,6 +139,17 @@ const files = ref<File[]>([])
 const dragDepth = ref(0)
 const dragActive = computed(() => dragDepth.value > 0)
 const hasCreatedData = ref(false)
+let createdIDs: number[] = []
+let generation = 0
+watch([() => authStore.user?.id, () => authStore.isAdmin], () => {
+  generation++
+  createdIDs = []
+  hasCreatedData.value = false
+  result.value = null
+  files.value = []
+  groupIDs.value = []
+  if (props.show) emit('close')
+}, { flush: 'sync' })
 const result = ref<AdminDataImportResult | null>(null)
 
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -154,6 +165,8 @@ const errorItems = computed(() => result.value?.errors || [])
 watch(
   () => props.show,
   (open) => {
+    generation++
+    createdIDs = []
     if (open) {
       files.value = []
       dragDepth.value = 0
@@ -180,7 +193,7 @@ const handleClose = () => {
   if (importing.value) return
   if (hasCreatedData.value) {
     hasCreatedData.value = false
-    emit('imported')
+    emit('imported', createdIDs)
   }
   emit('close')
 }
@@ -283,6 +296,8 @@ const mergeDataPayloads = (payloads: AdminDataPayload[]): AdminDataPayload => {
 }
 
 const handleImport = async () => {
+  if (importing.value) return
+  const current = generation
   if (files.value.length === 0) {
     appStore.showError(t('admin.accounts.dataImportSelectFile'))
     return
@@ -311,6 +326,7 @@ const handleImport = async () => {
       }
       dataPayloads.push(parsed)
     }
+    if (current !== generation) return
     const dataPayload = mergeDataPayloads(dataPayloads)
 
     const res = await adminAPI.accounts.importData({
@@ -319,7 +335,14 @@ const handleImport = async () => {
       skip_default_group_bind: true
     })
 
+    if (current !== generation) return
     result.value = res
+    if (authStore.isAdmin && res.account_created > 0) {
+      const exact = Number.isSafeInteger(res.account_failed) && res.account_failed >= 0 &&
+        res.account_created + res.account_failed === dataPayload.accounts.length
+      createdIDs = exact && exactAccountIDs(res.account_ids, res.account_created)
+        ? [...new Set([...createdIDs, ...res.account_ids])] : []
+    }
 
     const msgParams: Record<string, unknown> = {
       account_created: res.account_created,
@@ -336,10 +359,11 @@ const handleImport = async () => {
       appStore.showError(t('admin.accounts.dataImportCompletedWithErrors', msgParams))
     } else {
       appStore.showSuccess(t('admin.accounts.dataImportSuccess', msgParams))
-      emit('imported')
+      hasCreatedData.value = false
+      emit('imported', createdIDs)
     }
   } catch (error: any) {
-    appStore.showError(error?.message || t('admin.accounts.dataImportFailed'))
+    if (generation === current) appStore.showError(error?.message || t('admin.accounts.dataImportFailed'))
   } finally {
     importing.value = false
   }

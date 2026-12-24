@@ -159,7 +159,7 @@ func (h *AccountHandler) ProbeUpstreamBilling(c *gin.Context) {
 	if err != nil {
 		var denial *service.MonitoringProbeBudgetDenial
 		if errors.As(err, &denial) {
-			response.Success(c, service.UpstreamBillingProbeResult{AccountID: accountID, Deferred: denial})
+			response.Success(c, service.UpstreamBillingProbeResult{AccountID: accountID, Snapshot: snapshot, Deferred: denial})
 			return
 		}
 		response.ErrorFrom(c, err)

@@ -357,6 +357,18 @@ func upstreamBillingScopeDeclarationAt(account *Account, at time.Time) (*upstrea
 
 func guardUpstreamBillingHTTPApplicability(account *Account, request *http.Request) error {
 	if !upstreamBillingHasApplicability(account) {
+		// The native Messages builder can add a query absent from the billing
+		// probe. Recognizing its URL does not extend a synced base rate to it.
+		if account != nil && account.IsAnthropic() && request != nil && request.URL != nil &&
+			request.URL.RawQuery == "beta=true" && upstreamBillingRateSyncEnabled(account) {
+			return denyOpenAITurn(openAIProfitFilterReasonUpstreamRateUnavailable)
+		}
+		// Native Gemini generation has its own API path and a stricter model/scope
+		// quote contract. A synchronized base multiplier alone does not price it.
+		if account != nil && account.IsGemini() && upstreamBillingRateSyncEnabled(account) &&
+			upstreamBillingRequestTargetConfirmed(account, request) {
+			return denyOpenAITurn(openAIProfitFilterReasonUpstreamRateUnavailable)
+		}
 		return nil
 	}
 	payload, confirmed := availabilityRequestPayload(request)

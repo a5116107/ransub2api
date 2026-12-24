@@ -26,6 +26,11 @@ type sqlExecutor interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
+// Borrow a caller-owned SQL transaction; its owner closes the snapshot.
+func entClientForSQLTx(tx *sql.Tx) *dbent.Client {
+	return dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+}
+
 type groupRepository struct {
 	client *dbent.Client
 	sql    sqlExecutor
@@ -78,23 +83,78 @@ func newGroupRepositoryWithSQL(client *dbent.Client, sqlq sqlExecutor) *groupRep
 	return &groupRepository{client: client, sql: sqlq}
 }
 
-func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) error {
-	if err := createGroupRecord(ctx, clientFromContext(ctx, r.client), groupIn); err != nil {
+// Use the caller's transaction when present. Otherwise only multi-statement
+// edits need a new one. Publish the change from the same transaction and do
+// not advance the caller's revision or ID on a failed save/commit.
+func (r *groupRepository) writeGroup(ctx context.Context, in *service.Group, atomic bool, save func(context.Context, *dbent.Client, *service.Group) error) error {
+	if in == nil {
+		return errors.New("group is nil")
+	}
+	client := clientFromContext(ctx, r.client)
+	callerTx := dbent.TxFromContext(ctx) != nil
+	var tx *dbent.Tx
+	if atomic && !callerTx {
+		var err error
+		tx, err = client.Tx(ctx)
+		if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+			return err
+		}
+		if tx != nil {
+			defer func() { _ = tx.Rollback() }()
+			client = tx.Client()
+		}
+	}
+	draft := *in
+	if err := save(ctx, client, &draft); err != nil {
 		return err
 	}
-	if err := enqueueSchedulerOutbox(ctx, txAwareSQLExecutor(ctx, r.sql, r.client), service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
-		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group create failed: group=%d err=%v", groupIn.ID, err)
+	exec := r.sql
+	transactional := atomic || callerTx
+	if transactional || exec == nil {
+		exec = client
 	}
+	if err := enqueueSchedulerOutbox(ctx, exec, service.SchedulerOutboxEventGroupChanged, nil, &draft.ID, nil); err != nil {
+		if transactional {
+			return err
+		}
+		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group change failed: group=%d err=%v", draft.ID, err)
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	*in = draft
 	return nil
 }
 
-func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *service.Group) error {
-	if groupIn == nil {
-		return errors.New("group is nil")
+// Policy JSON has no foreign keys. Mirror the key-share lock of an FK insert
+// so a supplier registration holding FOR UPDATE cannot silently add a member
+// to the reviewed product. Missing sources still fail closed at qualification.
+func lockProcurementPolicySources(ctx context.Context, client *dbent.Client, sources []int64) error {
+	if len(sources) == 0 {
+		return nil
 	}
+	_, err := client.ExecContext(ctx, `SELECT id FROM groups WHERE id=ANY($1) AND deleted_at IS NULL
+		ORDER BY id FOR KEY SHARE NOWAIT`, pq.Array(sources))
+	if isPostgresLockNotAvailable(err) {
+		return service.ErrProcurementPolicyConflict
+	}
+	return err
+}
+
+func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) error {
+	hasSources := groupIn != nil && groupIn.ProcurementPolicy != nil && len(groupIn.ProcurementPolicy.SourceGroupIDs) > 0
+	return r.writeGroup(ctx, groupIn, hasSources, createGroupRecord)
+}
+
+func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *service.Group) error {
 	if groupIn.ProcurementPolicy != nil {
 		if groupIn.ProcurementPolicy.Validate() != nil {
 			return service.ErrProcurementPolicyInvalid
+		}
+		if err := lockProcurementPolicySources(ctx, client, groupIn.ProcurementPolicy.SourceGroupIDs); err != nil {
+			return err
 		}
 		groupIn.ProcurementPolicy = groupIn.ProcurementPolicy.WithRevision(1)
 	}
@@ -220,29 +280,13 @@ func (r *groupRepository) FindByDuplicateOperationID(ctx context.Context, operat
 // account bindings with their exact priorities and per-group model limits,
 // and writes its scheduler event.
 func (r *groupRepository) CreateFromSource(ctx context.Context, groupIn *service.Group, sourceGroupID int64) error {
-	if groupIn == nil {
-		return errors.New("group is nil")
-	}
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return err
-	}
-
-	var txClient *dbent.Client
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
-	} else {
-		// Reuse a caller-owned transaction when this repository is already transactional.
-		txClient = r.client
-	}
-
-	if err := createGroupRecord(ctx, txClient, groupIn); err != nil {
-		return err
-	}
-	result, err := txClient.ExecContext(
-		ctx,
-		`INSERT INTO account_groups (account_id, group_id, priority, allowed_models, created_at)
+	return r.writeGroup(ctx, groupIn, true, func(ctx context.Context, txClient *dbent.Client, groupIn *service.Group) error {
+		if err := createGroupRecord(ctx, txClient, groupIn); err != nil {
+			return err
+		}
+		result, err := txClient.ExecContext(
+			ctx,
+			`INSERT INTO account_groups (account_id, group_id, priority, allowed_models, created_at)
 		 SELECT ag.account_id, $2, ag.priority, ag.allowed_models, NOW()
 		 FROM account_groups ag
 		 JOIN accounts a ON a.id = ag.account_id
@@ -250,27 +294,19 @@ func (r *groupRepository) CreateFromSource(ctx context.Context, groupIn *service
 		   AND a.deleted_at IS NULL
 		   AND (NOT $3 OR (a.type <> $4 AND a.type <> 'gateway' AND a.platform <> 'gateway'))
 		 ON CONFLICT (account_id, group_id) DO NOTHING`,
-		sourceGroupID,
-		groupIn.ID,
-		groupIn.RequireOAuthOnly,
-		service.AccountTypeAPIKey,
-	)
-	if err != nil {
-		return err
-	}
-	if count, countErr := result.RowsAffected(); countErr == nil {
-		groupIn.AccountCount = count
-	}
-	if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
-		return err
-	}
-
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+			sourceGroupID,
+			groupIn.ID,
+			groupIn.RequireOAuthOnly,
+			service.AccountTypeAPIKey,
+		)
+		if err != nil {
 			return err
 		}
-	}
-	return nil
+		if count, countErr := result.RowsAffected(); countErr == nil {
+			groupIn.AccountCount = count
+		}
+		return nil
+	})
 }
 
 func (r *groupRepository) GetByID(ctx context.Context, id int64) (*service.Group, error) {
@@ -311,7 +347,7 @@ func (r *groupRepository) GetByIDLite(ctx context.Context, id int64) (*service.G
 			return nil, err
 		}
 		defer func() { _ = tx.Rollback() }()
-		client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+		client := entClientForSQLTx(tx)
 		m, err = client.Group.Query().Where(group.IDEQ(id)).Only(ctx)
 		if err != nil {
 			return nil, translatePersistenceError(err, service.ErrGroupNotFound, nil)
@@ -331,49 +367,36 @@ func (r *groupRepository) GetByIDLite(ctx context.Context, id int64) (*service.G
 }
 
 func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) error {
+	if groupIn == nil {
+		return errors.New("group is nil")
+	}
+	hasSources := false
 	if groupIn.ProcurementPolicyExpectedRevision != nil {
 		if groupIn.ProcurementPolicy == nil || groupIn.ProcurementPolicy.Validate() != nil ||
 			groupIn.ProcurementPolicy.Revision != *groupIn.ProcurementPolicyExpectedRevision+1 {
 			return service.ErrProcurementPolicyInvalid
 		}
+		hasSources = len(groupIn.ProcurementPolicy.SourceGroupIDs) > 0
 	}
-	client := r.client
-	var gatewayTx *dbent.Tx
+	return r.writeGroup(ctx, groupIn, groupIn.RequireOAuthOnly || hasSources, updateGroupRecord)
+}
+
+func updateGroupRecord(ctx context.Context, client *dbent.Client, groupIn *service.Group) error {
 	if groupIn.RequireOAuthOnly {
-		var err error
-		gatewayTx, err = client.Tx(ctx)
-		if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-			return err
-		}
-		if gatewayTx != nil {
-			defer func() { _ = gatewayTx.Rollback() }()
-			client = gatewayTx.Client()
-		}
 		// Membership writers hold FOR SHARE on this group. Serialize an OAuth
 		// restriction edit with them so neither side can bypass the new policy.
-		rows, err := client.QueryContext(ctx, `SELECT id FROM groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, groupIn.ID)
-		if err != nil {
-			return err
-		}
-		found := rows.Next()
-		rowErr := rows.Err()
-		_ = rows.Close()
-		if rowErr != nil {
-			return rowErr
-		}
-		if !found {
+		var locked int64
+		err := scanSingleRow(ctx, client, `SELECT id FROM groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, []any{groupIn.ID}, &locked)
+		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrGroupNotFound
 		}
-		rows, err = client.QueryContext(ctx, `SELECT 1 FROM account_groups ag JOIN accounts a ON a.id=ag.account_id
-			WHERE ag.group_id=$1 AND a.deleted_at IS NULL AND (a.type='gateway' OR a.platform='gateway') LIMIT 1`, groupIn.ID)
 		if err != nil {
 			return err
 		}
-		hasGateway := rows.Next()
-		rowErr = rows.Err()
-		_ = rows.Close()
-		if rowErr != nil {
-			return rowErr
+		var hasGateway bool
+		if err := scanSingleRow(ctx, client, `SELECT EXISTS(SELECT FROM account_groups ag JOIN accounts a ON a.id=ag.account_id
+			WHERE ag.group_id=$1 AND a.deleted_at IS NULL AND (a.type='gateway' OR a.platform='gateway'))`, []any{locked}, &hasGateway); err != nil {
+			return err
 		}
 		if hasGateway {
 			return service.ErrGatewayAccountGroup
@@ -443,6 +466,9 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
 	if expected := groupIn.ProcurementPolicyExpectedRevision; expected != nil {
+		if err := lockProcurementPolicySources(ctx, client, groupIn.ProcurementPolicy.SourceGroupIDs); err != nil {
+			return err
+		}
 		builder = builder.SetProcurementPolicy(groupIn.ProcurementPolicy).Where(func(s *entsql.Selector) {
 			if *expected == 0 {
 				s.Where(entsql.IsNull(s.C(group.FieldProcurementPolicy)))
@@ -565,15 +591,6 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 	groupIn.ProcurementPolicy = updated.ProcurementPolicy.Clone()
 	groupIn.ProcurementPolicyExpectedRevision = nil
 	groupIn.UpdatedAt = updated.UpdatedAt
-	if gatewayTx != nil {
-		if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
-			return err
-		}
-		return gatewayTx.Commit()
-	}
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
-		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group update failed: group=%d err=%v", groupIn.ID, err)
-	}
 	return nil
 }
 

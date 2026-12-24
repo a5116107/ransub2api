@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // Shared by standalone group quarantine and composed model isolation. Callers
@@ -117,4 +120,99 @@ func qualityGroupsChanged(ctx context.Context, tx *sql.Tx, accountID int64, befo
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO scheduler_outbox(event_type,account_id,payload) VALUES('account_groups_changed',$1,$2)`, accountID, string(payload))
 	return err
+}
+
+// A restored row can preserve an earlier creation date. Compare membership by
+// ID, never by timestamp, and never use the old creation date as the removal.
+func (state *qualityState) savedRemovalIDs(accountID int64, observed time.Time) (ids []int64, removedAt *time.Time, incomplete bool) {
+	if state.Action == service.QualityActionIsolateModels && state.Groups != nil && len(state.Removed) == 0 {
+		state = state.Groups
+	} else if state.Action == "remove_groups" && state.Groups == nil {
+		if !state.AccountVersion.IsZero() && !state.AccountVersion.After(observed) {
+			removedAt = &state.AccountVersion
+		}
+	} else {
+		return nil, nil, len(state.Removed) > 0 || state.Groups != nil
+	}
+	if state.Action != "remove_groups" || len(state.Removed) == 0 || state.Groups != nil {
+		return nil, nil, true
+	}
+	seen := map[int64]bool{}
+	for _, g := range state.Removed {
+		if g.GroupID <= 0 || (g.AccountID != 0 && g.AccountID != accountID) || seen[g.GroupID] {
+			incomplete = true
+			continue
+		}
+		seen[g.GroupID] = true
+		ids = append(ids, g.GroupID)
+	}
+	return ids, removedAt, incomplete
+}
+
+func (r *scheduledTestPlanRepository) ReviewQualityGroups(ctx context.Context, id int64) (*service.QualityGroupReview, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	out := &service.QualityGroupReview{PlanID: id, Groups: []service.QualityReviewedGroup{}}
+	var raw []byte
+	var action string
+	err = tx.QueryRowContext(ctx, `SELECT p.account_id,now(),COALESCE(p.pelican_config->'quality'->>'action',''),s.state
+ FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL
+ LEFT JOIN account_quality_states s ON s.plan_id=p.id WHERE p.id=$1 AND jsonb_typeof(p.pelican_config->'quality')='object'`, id).Scan(&out.AccountID, &out.ObservedAt, &action, &raw)
+	if err == sql.ErrNoRows {
+		return nil, infraerrors.NotFound("QUALITY_PLAN_NOT_FOUND", "quality rule not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, state, invalid := decodeProcurementRule(nil, raw)
+	conflict := infraerrors.Conflict("QUALITY_GROUP_REVIEW_CHANGED", "standalone removal is unavailable or incomplete; check the current plan")
+	if invalid {
+		return nil, conflict
+	}
+	if state != nil && (state.Models != nil || state.Groups != nil || state.PersistentModels || hasQualityCooldownOwnership(state) ||
+		len(state.IsolationModels) > 0 || len(state.IsolationGroupIDs) > 0 || len(state.BPSApplied) > 0 || len(state.BPSPrevious) > 0) {
+		return nil, conflict
+	}
+	if state == nil || state.Action == "" && len(state.Removed) == 0 {
+		if action != "remove_groups" {
+			return nil, conflict
+		}
+		return out, tx.Commit()
+	}
+	if state.Action != "remove_groups" {
+		return nil, conflict
+	}
+	ids, removedAt, incomplete := state.savedRemovalIDs(out.AccountID, out.ObservedAt)
+	if incomplete || len(ids) == 0 {
+		return nil, conflict
+	}
+	out.RemovedAt = removedAt
+	rows, err := tx.QueryContext(ctx, `SELECT target.id,COALESCE(g.name,''),g.id IS NOT NULL,m.created_at
+ FROM unnest($1::bigint[]) target(id)
+ LEFT JOIN groups g ON g.id=target.id AND g.deleted_at IS NULL
+ LEFT JOIN account_groups m ON m.account_id=$2 AND m.group_id=target.id
+ ORDER BY CASE WHEN g.id IS NULL THEN 1 WHEN m.group_id IS NOT NULL THEN 0 ELSE 2 END,target.id`, pq.Array(ids), out.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var row service.QualityReviewedGroup
+		if err = rows.Scan(&row.GroupID, &row.GroupName, &row.GroupExists, &row.JoinedAt); err != nil {
+			return nil, err
+		}
+		out.Groups = append(out.Groups, row)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out.Groups) != len(ids) {
+		return nil, conflict
+	}
+	return out, tx.Commit()
 }

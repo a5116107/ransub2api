@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { journeyOwner } from '@/router/upstreamWorkbench'
+import { smartToolAllowed, smartToolVisibility } from '@/utils/smartOpsSidebar'
+import { computed, onMounted, onBeforeUnmount, provide, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
@@ -23,6 +25,8 @@ const announcementStore = useAnnouncementStore()
 const adminComplianceStore = useAdminComplianceStore()
 const supportTicketStore = useSupportTicketStore()
 const adminSettingsStore = useAdminSettingsStore()
+provide(journeyOwner, () => authStore.isAdmin ? authStore.user?.id : undefined)
+provide(smartToolVisibility, path => smartToolAllowed(path, authStore, adminSettingsStore))
 let claimingLotteryInvitation = false
 async function claimLotteryInvitation() {
   if (claimingLotteryInvitation || !authStore.isAuthenticated) return

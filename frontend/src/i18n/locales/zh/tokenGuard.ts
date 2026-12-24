@@ -24,7 +24,7 @@ export default {
   }
 },
   "title": "凭证守护",
-  "description": "巡检分组内账号的访问令牌，令牌失效时自动重登写回，账号处于错误态时自动恢复调度。",
+  "description": "检查选定分组的账号。修复异常和重新打开调度是两件事。",
   "enabled": "启用凭证守护",
   "enabledHint": "关闭后不再自动巡检与修复。",
   "groupIds": "守护分组 ID",
@@ -100,7 +100,7 @@ export default {
   "statsBad": "异常账号",
   "statsRepaired": "本轮修复",
   "stateFixed": "状态自愈",
-  "scopeNote": "巡检只读取账号已有的 access_token 并用它调用测活接口，不会修改账号凭据；只有令牌失效且开启自动重登时才会写回新凭据。",
+  "scopeNote": "启用后，清除异常或重登成功时可能重新打开手动关闭的调度。此设置适用于整个守护范围。",
   "managedBadge": "凭证运营托管",
   "managedHint": "2FA 导入的账号会自动加入凭证运营，由凭证运营巡检和自动重登，这里只显示状态；需要重登或修改登录资料请到凭证运营。",
   "managedPaused": "凭证运营中已暂停",

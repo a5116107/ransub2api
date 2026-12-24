@@ -181,6 +181,71 @@ func TestTokenGuardRecoveryIncludesErrorAccountsAndHonorsScope(t *testing.T) {
 	require.Equal(t, int64(2), got[0].ID, "unprobed error accounts must enter the bounded rotation")
 }
 
+type guardReceiptAdmin struct {
+	*guardRecoveryAdmin
+	result   string
+	switches int
+}
+
+func (a *guardReceiptAdmin) SetAccountSchedulable(ctx context.Context, id int64, value bool) (*Account, error) {
+	a.switches++
+	switch a.result {
+	case "changed":
+		return a.accounts.GetByID(ctx, id) // A later manual close won before readback.
+	case "wrong":
+		return &Account{ID: id + 1, Status: StatusActive, Schedulable: true}, nil
+	case "failed":
+		return nil, fmt.Errorf("switch write failed")
+	}
+	return a.guardRecoveryAdmin.SetAccountSchedulable(ctx, id, value)
+}
+
+func TestTokenGuardRecoveryReportsObservedSwitch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/probe" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"active"}`)
+	}))
+	t.Cleanup(server.Close)
+	for _, tc := range []struct {
+		name                  string
+		restore, open, failed bool
+	}{
+		{"off", false, false, false}, {"enabled", true, true, false}, {"changed", true, false, false}, {"wrong", true, false, true}, {"failed", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accounts := &guardRecoveryAccounts{items: []Account{guardRecoveryAccount(1, StatusError)}}
+			repo := &guardMemoryRepo{}
+			admin := &guardReceiptAdmin{guardRecoveryAdmin: &guardRecoveryAdmin{accounts: accounts}, result: tc.name}
+			svc := NewAccountTokenGuardService(nil, repo, accounts, admin, nil)
+			cfg := guardRecoveryConfig(server.URL, accounts.items[0].Name)
+			cfg.RestoreSchedulable, cfg.AutoRelogin = tc.restore, false
+			svc.config.Store(cfg)
+			stats, err := svc.RunCycle(t.Context(), false)
+			require.NoError(t, err)
+			require.Equal(t, tc.failed, stats.Failed == 1)
+			require.Equal(t, !tc.failed, stats.StateFixed == 1)
+			require.Equal(t, tc.restore, admin.switches == 1)
+			require.Zero(t, admin.writes)
+			states, err := repo.ListStates(t.Context())
+			require.NoError(t, err)
+			require.Len(t, states, 1)
+			require.Equal(t, StatusActive, states[0].AccountStatus)
+			require.Equal(t, tc.open, states[0].Schedulable)
+			require.Equal(t, tc.open, accounts.items[0].Schedulable)
+			if tc.failed {
+				require.Contains(t, states[0].LastFixResult, "失败")
+			} else if tc.open {
+				require.Contains(t, states[0].LastFixResult, "调度开关已开")
+			} else {
+				require.Contains(t, states[0].LastFixResult, "调度开关已关")
+			}
+		})
+	}
+}
+
 func TestTokenGuardRecoveryReloginsKnownRevocationDespiteProbe429(t *testing.T) {
 	var probes, logins atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

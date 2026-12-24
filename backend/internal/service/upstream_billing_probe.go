@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Wei-Shaw/sub2api/internal/config"
 	"io"
 	"log/slog"
 	"math"
@@ -23,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -104,6 +104,9 @@ const (
 	UpstreamBillingProbeStatusOK          = "ok"
 	UpstreamBillingProbeStatusUnsupported = "unsupported"
 	UpstreamBillingProbeStatusFailed      = "failed"
+
+	UpstreamBillingGroupUnconfirmed    = "group_selection_unconfirmed"
+	UpstreamBillingDeclarationReplayed = "applicability_declaration_replayed"
 )
 
 // UpstreamBillingProbeSettings controls the periodic probe runner.
@@ -124,6 +127,9 @@ type UpstreamBillingProbeSnapshot struct {
 	FailureCount  int            `json:"failure_count,omitempty"`
 	HTTPStatus    int            `json:"http_status,omitempty"`
 	LastError     string         `json:"last_error,omitempty"`
+	// A later transport failure has its own LastError but does not validate a
+	// previously rejected quote. Keep its reason until fresh evidence replaces it.
+	QuoteBlock string `json:"quote_block,omitempty"`
 	// SyncedRateMultiplier records the value this probe wrote into
 	// accounts.rate_multiplier. It is only set when the account opted into rate
 	// sync and the declared value passed the write-back range check, so the
@@ -133,11 +139,31 @@ type UpstreamBillingProbeSnapshot struct {
 	// Balance is the upstream balance queried by the same probe. The top-level
 	// status, failure count and schedule describe the rate request only.
 	Balance *UpstreamBalanceSnapshot `json:"balance,omitempty"`
+	// Write a rejected quote and the balance retry clock atomically. The clock
+	// lives alongside the snapshot in extra, never inside retained evidence.
+	BalanceDeferred *MonitoringProbeBudgetDenial `json:"-"`
 	// Only the current call-key quotation is stored on the account. Shared
 	// management-user catalogs live once on the encrypted authorization row.
 	GroupCatalog *UpstreamGroupCatalog `json:"group_catalog,omitempty"`
 	// Request-local input for the authorization repository's atomic write.
 	CatalogObservation *UpstreamGroupCatalog `json:"-"`
+}
+
+func rejectedUpstreamQuote(reason string) bool {
+	return reason == UpstreamBillingGroupUnconfirmed || reason == UpstreamBillingDeclarationReplayed
+}
+
+func (s *UpstreamBillingProbeSnapshot) quoteBlock() string {
+	if s == nil || (s.Status != UpstreamBillingProbeStatusFailed && s.Status != UpstreamBillingProbeStatusUnsupported) {
+		return ""
+	}
+	if s.Status == UpstreamBillingProbeStatusFailed && rejectedUpstreamQuote(s.LastError) {
+		return s.LastError
+	}
+	if rejectedUpstreamQuote(s.QuoteBlock) {
+		return s.QuoteBlock
+	}
+	return ""
 }
 
 // UpstreamBillingProbeResult is returned by manual probe endpoints.
@@ -703,12 +729,20 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 			return nil, context.Cause(ctx)
 		}
 		if denial := monitoringProbeDeferral(probeErr, s.currentTime().UTC()); denial != nil {
+			persistCtx, cancel := context.WithTimeout(ctx, upstreamBillingProbeRequestTimeout)
+			defer cancel()
+			if snapshot != nil {
+				// Only an explicit quote rejection survives a deferred balance.
+				snapshot.BalanceDeferred = denial
+				if err := s.updateSnapshot(persistCtx, account, snapshot, nil, BillingGroupInfo{}); err != nil {
+					return nil, err
+				}
+				return snapshot, denial
+			}
 			writer, ok := s.accountRepo.(upstreamBillingProbeDeferralWriter)
 			if !ok {
 				return nil, ErrMonitoringProbeBudgetUnavailable
 			}
-			persistCtx, cancel := context.WithTimeout(ctx, upstreamBillingProbeRequestTimeout)
-			defer cancel()
 			if err := writer.DeferUpstreamBillingProbe(persistCtx, account, denial); err != nil {
 				return nil, err
 			}
@@ -716,17 +750,14 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 		}
 		return snapshot, probeErr
 	})
-	if err != nil {
-		return nil, err
-	}
 	if value == nil {
-		return nil, nil
+		return nil, err
 	}
 	snapshot, ok := value.(*UpstreamBillingProbeSnapshot)
 	if !ok {
 		return nil, fmt.Errorf("invalid upstream billing probe result")
 	}
-	return snapshot, nil
+	return snapshot, err
 }
 
 // ProbeAccounts performs a bounded manual batch with the same concurrency limit as the runner.
@@ -756,6 +787,7 @@ func (s *UpstreamBillingProbeService) ProbeAccounts(ctx context.Context, account
 			snapshot, err := s.probeAccount(ctx, accountID, settings.IntervalMinutes)
 			if err != nil {
 				if errors.As(err, &results[i].Deferred) {
+					results[i].Snapshot = snapshot
 					return nil
 				}
 				results[i].Error = safeProbeError(err)
@@ -958,6 +990,11 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 		balanceResult := s.fetchUpstreamProbeBody(ctx, account, target,
 			upstreamBalanceProbeURL(normalizedBaseURL, now), upstreamBalanceProbeMaxBodyBytes, upstreamBalanceProbeTimeout)
 		if balanceResult.budgetErr != nil {
+			// A budget delay must not hide a wrong group or a replay that the
+			// supplier already returned. All other delays keep the prior evidence.
+			if rejectedUpstreamQuote(snapshot.LastError) {
+				return snapshot, balanceResult.budgetErr
+			}
 			return nil, balanceResult.budgetErr
 		}
 		snapshot.Balance = upstreamBalanceSnapshotFromResult(balanceResult, snapshot.Balance, intervalMinutes, now)
@@ -1115,9 +1152,9 @@ func upstreamBillingRateSnapshotFromResult(
 		if data, err = parseUpstreamBillingProbeResponse(result.body); err != nil {
 			reason = "invalid_response"
 		} else if !upstreamBillingRequestGroupConfirmed(account, data) {
-			reason = "group_selection_unconfirmed"
+			reason = UpstreamBillingGroupUnconfirmed
 		} else if previous := decodeUpstreamBillingProbeSnapshot(account.Extra); previous != nil && upstreamBillingApplicabilityReplay(previous.Data, data) {
-			reason = "applicability_declaration_replayed"
+			reason = UpstreamBillingDeclarationReplayed
 		}
 	}
 	if reason != "" {
@@ -1201,6 +1238,9 @@ func upstreamBillingProbeFailureSnapshot(
 		LastError:     reason,
 	}
 	if previous != nil {
+		if snapshot.quoteBlock() == "" {
+			snapshot.QuoteBlock = previous.quoteBlock()
+		}
 		snapshot.Data = previous.Data
 		snapshot.ReceivedAt = previous.ReceivedAt
 		snapshot.FreshUntil = previous.FreshUntil

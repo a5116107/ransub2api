@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -206,6 +207,101 @@ func TestOpenAIWSHTTPBridgeAdmissionFailureClearsStickyState(t *testing.T) {
 	require.False(t, ok)
 	_, ok = stateStore.GetSessionConn(groupID, sessionHash)
 	require.False(t, ok)
+}
+
+func TestOpenAIWSHTTPBridgeIndependentTiming(t *testing.T) {
+	const wire = `data: {"type":"response.completed","response":{"id":"resp_turn","status":"completed","usage":{"input_tokens":10,"output_tokens":1,"input_tokens_details":{"cached_tokens":7}}}}` + "\n\n"
+	for _, mode := range []string{"delivered", "retry", "prior_disconnect", "close_after_delivery", "write_error", "cancel", "rejected"} {
+		t.Run(mode, func(t *testing.T) {
+			parent := requesttiming.New(time.Now(), 0)
+			ctx, cancel := context.WithCancel(requesttiming.With(t.Context(), parent))
+			defer cancel()
+			disconnected := make(chan struct{})
+			ctx = context.WithValue(ctx, openAIWSDisconnectKey{}, (<-chan struct{})(disconnected))
+			var observations []requesttiming.Snapshot
+			ctx = requesttiming.WithIndependentTurnObserver(ctx, func(turn *requesttiming.Collector) {
+				turn.WhenFinished(func(s requesttiming.Snapshot) { observations = append(observations, s) })
+			})
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(ctx, "GET", "/v1/responses", nil)
+			account := &Account{ID: 10, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}
+			sends := 0
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+				sends++
+				req, tr := requesttiming.StartTransport(req)
+				resp := &http.Response{StatusCode: 200, Request: req, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire))}
+				if mode == "retry" && sends == 1 {
+					resp.StatusCode = 400
+					resp.Header.Set("Content-Type", "application/json")
+					resp.Body = io.NopCloser(strings.NewReader(`{"error":{"type":"invalid_request_error","code":"invalid_parameter","param":"truncation","message":"Unsupported parameter: truncation"}}`))
+				}
+				tr.Response(resp, nil)
+				if mode == "prior_disconnect" {
+					close(disconnected)
+				}
+				return resp, nil
+			}}}
+			if mode == "rejected" {
+				latest := *account
+				latest.Schedulable = false
+				svc.accountRepo = &turnAdmissionRepo{account: &latest}
+			}
+			payload := []byte(`{"type":"response.create","model":"gpt-5.1","input":"test","truncation":"auto"}`)
+			result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, account, "fixture", payload, len(payload), "gpt-5.1", "", "", "", "", 2, func([]byte) error {
+				switch mode {
+				case "write_error":
+					return errors.New("fixture write failed")
+				case "close_after_delivery":
+					close(disconnected)
+				case "cancel":
+					cancel()
+				}
+				return nil
+			})
+			parent.Finish(0, false)
+			parent.WhenFinished(func(s requesttiming.Snapshot) {
+				require.Empty(t, s.Attempts)
+				require.Empty(t, s.TTFTMode)
+			})
+			if mode == "rejected" {
+				require.True(t, IsOpenAITurnAdmissionError(err))
+				require.Zero(t, sends)
+				require.Empty(t, observations)
+				return
+			}
+			require.Len(t, observations, 1)
+			s := observations[0]
+			if mode == "retry" {
+				require.Equal(t, 2, sends)
+				require.Len(t, s.Attempts, 4) // two egress parents, two transports
+				require.Equal(t, 400, s.Attempts[1].Status)
+				require.Nil(t, s.Attempts[1].CacheUsage)
+				require.Equal(t, 200, s.Attempts[3].Status)
+				require.EqualValues(t, 7, s.Attempts[3].CacheUsage.ReadTokens)
+			} else {
+				require.Equal(t, 1, sends)
+			}
+			require.Zero(t, s.Status)
+			require.Equal(t, requesttiming.WSHTTPBridgeMode, s.TTFTMode)
+			require.Equal(t, mode == "prior_disconnect", s.ClientDisconnect)
+			require.Equal(t, mode == "cancel", s.Canceled)
+			if mode == "write_error" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, result.requestTiming)
+				result.requestTiming.WhenFinished(func(usage requesttiming.Snapshot) { require.Equal(t, s.TraceID, usage.TraceID) })
+			}
+			v := requesttiming.DeriveContentObservation(s)
+			if mode == "delivered" || mode == "retry" || mode == "close_after_delivery" {
+				require.Equal(t, "observed", v.Cache.Status)
+				require.EqualValues(t, 7, *v.Cache.ReadTokens)
+			} else {
+				require.Equal(t, "partial", v.Cache.Status)
+				require.Nil(t, v.Cache.Hit)
+			}
+		})
+	}
 }
 
 func TestProxyOpenAIWSHTTPBridgeTurn_KeepsOutboundAndObservedServiceTiersSeparate(t *testing.T) {

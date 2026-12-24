@@ -5,7 +5,7 @@
         <div class="flex items-center gap-2"><h2 class="text-xl font-semibold">{{ t('matureProviders.title') }}</h2><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.matureProviders" :user-id="auth.user?.id" /></div>
         <p class="mt-1 text-sm text-gray-500">{{ t('matureProviders.description') }}</p>
       </div>
-      <div class="flex items-center gap-2"><a href="/admin/account-ops" class="btn btn-secondary">{{ t('accountOps.accountRules') }}</a><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.accountOpsProviderBalance" :user-id="auth.user?.id" /></div>
+      <div v-if="toolVisible('/admin/channel-config')" class="flex items-center gap-2"><a href="/admin/account-ops" class="btn btn-secondary">{{ t('accountOps.accountRules') }}</a><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.accountOpsProviderBalance" :user-id="auth.user?.id" /></div>
       <button class="btn btn-primary" data-testid="provider-add" @click="edit()">{{ t('matureProviders.add') }}</button>
     </header>
     <form class="flex flex-wrap gap-2" @submit.prevent="search">
@@ -75,6 +75,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
@@ -83,6 +84,7 @@ import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { listProviders, saveProvider, refreshProvider, deleteProvider, type MatureProvider, type ProviderInput } from '@/api/admin/matureProviders'
 const props = defineProps<{ passive?: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
+const toolVisible = useSmartToolVisibility()
 const { t } = useI18n(), auth = useAuthStore()
 const providers = ref<MatureProvider[]>([]), total = ref(0), page = ref(1), pageSize = 20
 const query = ref(''), status = ref(''), loading = ref(false), error = ref(''), busy = ref<number | null>(null)
@@ -114,7 +116,14 @@ async function load() {
   controller?.abort(); controller = new AbortController(); const current = ++generation; loading.value = true
   try {
     const result = await listProviders({ search: query.value, status: status.value, page: page.value, page_size: pageSize }, controller.signal)
-    if (alive && current === generation) { providers.value = result.items; total.value = result.total; await refreshVisible(result.items, current) }
+    if (!alive || current !== generation) return
+    if (!Array.isArray(result?.items) || !Number.isSafeInteger(result.total) || result.total < result.items.length ||
+      result.page !== page.value || result.page_size !== pageSize || result.items.some(item => !item?.metrics)) {
+      providers.value = []; total.value = 0; error.value = t('matureProviders.failed')
+      return
+    }
+    providers.value = result.items; total.value = result.total; error.value = ''
+    await refreshVisible(result.items, current)
   }
   catch (e) { if (alive && current === generation) error.value = message(e) }
   finally { if (alive && current === generation) loading.value = false }

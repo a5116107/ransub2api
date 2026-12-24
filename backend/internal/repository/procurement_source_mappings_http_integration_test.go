@@ -559,3 +559,283 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	_, err = assertions.Type[service.ProcurementSourceMappingRepository](t, repo).ListProcurementSourceMappings(service.WithObserverScope(t.Context(), []int64{group}), "", "", 1, 20, 0)
 	require.ErrorIs(t, err, service.ErrObserverScope)
 }
+
+func TestProcurementSourceMappingHTTPSitePages(t *testing.T) {
+	db, _ := repository.UpstreamChannelsTestDatabase(t)
+	repo := repository.NewChannelRepository(db)
+	h := admin.NewChannelHandler(service.NewChannelService(repo, nil, nil, nil, nil), nil, nil)
+	router := gin.New()
+	router.GET("/maps", h.ProcurementSourceMappings)
+	read := func(query string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/maps?"+query, nil))
+		require.Equal(t, status, w.Code, query+": "+w.Body.String())
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		for _, private := range []string{"fixture-private", "example.invalid", "route_fingerprint", "credentials", "api_key"} {
+			require.NotContains(t, w.Body.String(), private)
+		}
+		return w
+	}
+	var local int64
+	require.NoError(t, db.QueryRow(`INSERT INTO groups(name,platform) VALUES('Site pages local','openai') RETURNING id`).Scan(&local))
+	var first, last, changed, paused int64
+	for i := range 42 {
+		var id int64
+		require.NoError(t, db.QueryRow(`INSERT INTO accounts(name,platform,type,credentials) VALUES($1,'openai','apikey','{"api_key":"fixture-private","base_url":"https://example.invalid/v1"}') RETURNING id`, fmt.Sprintf("Page account %02d", i)).Scan(&id))
+		_, err := db.Exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, id, local)
+		require.NoError(t, err)
+		item, err := assertions.Type[service.ProcurementSourceMappingRepository](t, repo).CreateProcurementSourceMapping(t.Context(), domain.ProcurementSourceMappingCommand{
+			Version: 1, SiteCode: fmt.Sprintf("site-pages-%02d", max(0, i-20)), SiteName: "Shared name", Platform: "openai", ExternalGroupID: fmt.Sprintf("g-%02d", min(20, i)), LocalGroupID: local, AccountID: id, Confirm: true,
+		})
+		require.NoError(t, err)
+		switch i {
+		case 0:
+			first = item.SourceSiteID
+			paused = item.ID
+		case 20:
+			changed = id
+		case 41:
+			last = item.SourceSiteID
+		}
+	}
+	_, err := db.Exec(`UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"fixture-rotated"') WHERE id=$1`, changed)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE procurement_supplier_group_accounts SET enabled=false WHERE id=$1`, paused)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO procurement_supplier_groups(site_id,platform,external_group_id,local_group_id) VALUES($1,'openai','empty',$2)`, last, local)
+	require.NoError(t, err)
+	base := "search=site-pages&platform=openai&page_size=20&view="
+	list := read(base+"sites", 200).Body.String()
+	require.Contains(t, list, `"site_count":22`)
+	require.Contains(t, list, `"rows":43`)
+	require.Contains(t, list, `"problem_sites":2`)
+	require.Contains(t, list, `"problems":2`)
+	require.Contains(t, list, `"paused":1`)
+	require.Contains(t, list, `"pending":19`)
+	require.Contains(t, list, `"groups":21`)
+	require.Contains(t, list, `"items":[]`)
+	require.NotContains(t, list, "Page account")
+	require.NotContains(t, list, "site-pages-21")
+	read(base+fmt.Sprintf("sites&site_id=%d&site_page=1", last), 409)
+	lastPage := read(base+"sites&page=2", 200).Body.String()
+	require.Contains(t, lastPage, "site-pages-21")
+	require.Contains(t, lastPage, `"problem_sites":2`)
+	inside := read(base+fmt.Sprintf("sites&site_id=%d&site_page=2", first), 200).Body.String()
+	require.Contains(t, inside, `"conclusion":"review_required"`)
+	require.Contains(t, inside, "Page account 20")
+	require.NotContains(t, inside, "Page account 19")
+	filtered := read(base+fmt.Sprintf("problems&site_id=%d&site_page=1", last), 200).Body.String()
+	require.Contains(t, filtered, `"total":2,`)
+	require.Contains(t, filtered, `"site_count":22`)
+	require.Contains(t, filtered, `"source_account_not_mapped"`)
+	require.NotContains(t, filtered, "Page account")
+	require.NotContains(t, filtered, "site-pages-01")
+	require.Contains(t, read("view=problems&search=account+12", 200).Body.String(), `"total":0,`)
+	for _, query := range []string{"view=any", "view=sites&view=sites", "site_id=1", "view=sites&site_id=1", "view=sites&site_page=1", "view=sites&site_id=0&site_page=1", "view=sites&site_id=1&site_page=0", "view=sites&site_id=1&site_id=2&site_page=1", "view=problems&local_group_id=1", "view=sites&platform=openai&platform=gemini", "view=sites&search=foo&search=bar"} {
+		read(query, 400)
+	}
+}
+
+func TestProcurementSourceMappingHTTPAtomicRegistration(t *testing.T) {
+	db, _ := repository.UpstreamChannelsTestDatabase(t)
+	repo := repository.NewChannelRepository(db)
+	h := admin.NewChannelHandler(service.NewChannelService(repo, nil, nil, nil, nil), nil, nil)
+	router := gin.New()
+	router.GET("/maps", h.ProcurementSourceMappings)
+	router.GET("/maps/:id", h.ProcurementSourceMappings)
+	router.POST("/maps", h.ProcurementSourceMappings)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return w
+	}
+	run := func(method, path, body string, status int) map[string]any {
+		t.Helper()
+		w := request(method, path, body)
+		require.Equal(t, status, w.Code, w.Body.String())
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		for _, private := range []string{"registration-private", "route_fingerprint", "credentials", "api_key"} {
+			require.NotContains(t, w.Body.String(), private)
+		}
+		if status != 200 {
+			return nil
+		}
+		var envelope struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &envelope))
+		return envelope.Data
+	}
+	insert := func(q string, args ...any) int64 {
+		t.Helper()
+		var id int64
+		require.NoError(t, db.QueryRow(q, args...).Scan(&id))
+		return id
+	}
+	exec := func(q string, args ...any) { t.Helper(); _, err := db.Exec(q, args...); require.NoError(t, err) }
+	target := insert(`INSERT INTO groups(name,platform) VALUES('Target','openai') RETURNING id`)
+	kept := insert(`INSERT INTO groups(name,platform) VALUES('Kept','openai') RETURNING id`)
+	account := insert(`INSERT INTO accounts(name,platform,type,credentials) VALUES('Candidate','openai','apikey','{"api_key":"registration-private"}') RETURNING id`)
+	exec(`INSERT INTO account_groups(account_id,group_id,priority,allowed_models) VALUES($1,$2,73,'["kept-model"]')`, account, kept)
+	var original string
+	require.NoError(t, db.QueryRow(`SELECT row_to_json(ag)::text FROM account_groups ag WHERE account_id=$1 AND group_id=$2`, account, kept).Scan(&original))
+	query := fmt.Sprintf("/maps?view=registration&platform=openai&account_id=%d&local_group_id=%d", account, target)
+	read := func(path, action string) map[string]any {
+		t.Helper()
+		data := run("GET", path, "", 200)
+		require.Equal(t, action, data["action"])
+		return data
+	}
+	command := func(site, platform string, accountID, groupID int64, review map[string]any, join, mixed bool) string {
+		payload := map[string]any{"version": 1, "site_code": site, "site_name": site, "platform": platform, "external_group_id": "00042", "local_group_id": groupID, "account_id": accountID, "confirm": true, "expected_registration": review["version_key"], "join_local_group": join, "confirm_mixed_channel_risk": mixed}
+		body, err := json.Marshal(payload)
+		require.NoError(t, err)
+		return string(body)
+	}
+	state := func(members, notes, sites, mappings int) {
+		t.Helper()
+		var a, b, c, d int
+		var current string
+		require.NoError(t, db.QueryRow(`SELECT (SELECT count(*) FROM account_groups WHERE account_id=$1 AND group_id=$2),(SELECT count(*) FROM scheduler_outbox WHERE account_id=$1),(SELECT count(*) FROM procurement_supplier_sites),(SELECT count(*) FROM procurement_supplier_group_accounts),(SELECT row_to_json(ag)::text FROM account_groups ag WHERE account_id=$1 AND group_id=$3)`, account, target, kept).Scan(&a, &b, &c, &d, &current))
+		require.Equal(t, []int{members, notes, sites, mappings}, []int{a, b, c, d})
+		require.Equal(t, original, current)
+	}
+	preview := read(query, "join")
+	// The original declaration format can still describe an existing member,
+	// but must never grant a new membership, even with partial new fields.
+	legacy := fmt.Sprintf(`{"version":1,"site_code":"older","site_name":"Older","platform":"openai","external_group_id":"7","local_group_id":%d,"account_id":%d,"confirm":true}`, target, account)
+	run("POST", "/maps", legacy, 400)
+	for _, extra := range []string{`"join_local_group":true`, `"join_local_group":false`, `"expected_registration":""`, `"confirm_mixed_channel_risk":true`} {
+		run("POST", "/maps", strings.TrimSuffix(legacy, "}")+","+extra+"}", 400)
+	}
+	// A rename without timestamp maintenance must still invalidate consent.
+	exec(`UPDATE groups SET name='Different name' WHERE id=$1`, target)
+	run("POST", "/maps", command("older", "openai", account, target, preview, true, false), 409)
+	exec(`UPDATE groups SET name='Target' WHERE id=$1`, target)
+	state(0, 0, 0, 0)
+	preview = read(query, "join")
+	require.Len(t, preview["version_key"], 64)
+	require.Equal(t, false, preview["mixed"])
+	for _, suffix := range []string{"&account_id=1", "&view=registration", "&local_group_id=1", "&page=2", "&platform=openai"} {
+		run("GET", query+suffix, "", 400)
+	}
+	run("GET", strings.Replace(query, "openai", "anthropic", 1), "", 400)
+	run("POST", "/maps", command("alpha", "openai", account, target, preview, false, false), 409)
+	run("POST", "/maps", command("alpha", "openai", account, target, preview, true, true), 409)
+	stale := command("alpha", "openai", account, target, preview, true, false)
+	exec(`UPDATE accounts SET credentials='{}' WHERE id=$1`, account)
+	run("POST", "/maps", stale, 409)
+	preview = read(query, "join")
+	exec(`UPDATE groups SET profit_control_enabled=true WHERE id=$1`, target)
+	read(query, "sales")
+	run("POST", "/maps", command("alpha", "openai", account, target, preview, true, false), 409)
+	exec(`UPDATE groups SET profit_control_enabled=false,require_oauth_only=true WHERE id=$1`, target)
+	read(query, "restricted")
+	exec(`UPDATE groups SET require_oauth_only=false WHERE id=$1`, target)
+	exec(`UPDATE groups SET procurement_policy=jsonb_build_object('source_group_ids',jsonb_build_array($1::bigint)) WHERE id=$2`, target, kept)
+	read(query, "sales")
+	exec(`UPDATE groups SET procurement_policy=NULL WHERE id=$1`, kept)
+	exec(`UPDATE groups SET fallback_group_id=$1 WHERE id=$2`, target, kept)
+	read(query, "sales")
+	exec(`UPDATE groups SET fallback_group_id=NULL WHERE id=$1`, kept)
+	user := insert(`INSERT INTO users(email,password_hash) VALUES('source-test@example.invalid','fixture') RETURNING id`)
+	key := insert(`INSERT INTO api_keys(user_id,group_id,key,name) VALUES($1,$2,'registration-local','fixture') RETURNING id`, user, target)
+	read(query, "sales")
+	exec(`UPDATE api_keys SET group_id=$1 WHERE id=$2`, kept, key)
+	exec(`INSERT INTO api_key_groups(api_key_id,group_id) VALUES($1,$2)`, key, target)
+	read(query, "sales")
+	exec(`UPDATE api_keys SET deleted_at=now() WHERE id=$1`, key)
+	plan := insert(`INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled,max_results,auto_recover) VALUES($1,'test','0 * * * *',false,10,false) RETURNING id`, account)
+	exec(`INSERT INTO account_quality_states(plan_id,state) VALUES($1,jsonb_build_object('action','remove_groups','removed',jsonb_build_array(jsonb_build_object('group_id',$2::bigint))))`, plan, target)
+	read(query, "quality")
+	run("POST", "/maps", command("alpha", "openai", account, target, preview, true, false), 409)
+	exec(`UPDATE account_quality_states SET state=jsonb_build_object('action','isolate_models','groups',state) WHERE plan_id=$1`, plan)
+	read(query, "quality")
+	exec(`UPDATE account_quality_states SET state='{"future_field":true}' WHERE plan_id=$1`, plan)
+	read(query, "quality")
+	exec(`UPDATE account_quality_states SET state='{}' WHERE plan_id=$1`, plan)
+	_, err := assertions.Type[service.ProcurementSourceMappingRepository](t, repo).ReviewProcurementRegistration(service.WithObserverScope(t.Context(), []int64{target}), "openai", account, target)
+	require.ErrorIs(t, err, service.ErrObserverScope)
+	state(0, 0, 0, 0)
+	preview = read(query, "join")
+	body := command("alpha", "openai", account, target, preview, true, false)
+	for _, table := range []string{"scheduler_outbox", "procurement_supplier_group_accounts"} {
+		exec(`CREATE OR REPLACE FUNCTION fail_registration() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture failed'; END $$; CREATE TRIGGER fail_registration BEFORE INSERT ON ` + table + ` FOR EACH ROW EXECUTE FUNCTION fail_registration()`)
+		run("POST", "/maps", body, 503)
+		state(0, 0, 0, 0)
+		exec(`DROP TRIGGER fail_registration ON ` + table)
+	}
+	// Two administrators saw the same account before either submitted. Only one site wins.
+	replies := make(chan *httptest.ResponseRecorder, 2)
+	for _, site := range []string{"alpha", "beta"} {
+		raw := command(site, "openai", account, target, preview, true, false)
+		go func() { replies <- request("POST", "/maps", raw) }()
+	}
+	codes := []int{(<-replies).Code, (<-replies).Code}
+	require.ElementsMatch(t, []int{200, 409}, codes)
+	state(1, 1, 1, 1)
+	run("POST", "/maps", body, 409)
+	existing := read(query, "registered")
+	id := existing["mapping_id"].(float64)
+	saved := run("GET", fmt.Sprintf("/maps/%.0f", id), "", 200)
+	require.Equal(t, true, saved["in_local_group"])
+	require.Equal(t, false, saved["dispatchable"])
+	require.Equal(t, "00042", saved["external_group_id"])
+	state(1, 1, 1, 1)
+	// A cross-page selection is an exact, ordered list, not another account search.
+	unclaimed := insert(`INSERT INTO accounts(name,platform,type) VALUES('Candidate','openai','apikey') RETURNING id`)
+	deleted := insert(`INSERT INTO accounts(name,platform,type,deleted_at) VALUES('Deleted','openai','oauth',now()) RETURNING id`)
+	claimPath := fmt.Sprintf("/maps?view=claims&ids=%d,%d,%d&timezone=UTC", unclaimed, deleted, account)
+	claims := run("GET", claimPath, "", 200)
+	require.EqualValues(t, 1, claims["version"])
+	rows := claims["items"].([]any)
+	require.Len(t, rows, 3)
+	require.Equal(t, map[string]any{"account_id": float64(unclaimed), "name": "Candidate", "platform": "openai", "catalog_supported": true}, rows[0])
+	require.Equal(t, map[string]any{"account_id": float64(deleted)}, rows[1])
+	claim := rows[2].(map[string]any)
+	require.EqualValues(t, account, claim["account_id"])
+	require.Equal(t, saved["site_name"], claim["site_name"])
+	require.Equal(t, saved["site_code"], claim["site_code"])
+	require.Equal(t, id, claim["mapping_id"])
+	require.Equal(t, "00042", claim["external_group_id"])
+	for _, suffix := range []string{"", "1,1", "1,,2", "1&platform=openai", "1&ids=2", "1&view=registration", "1&search=foo", "01", "0", "9007199254740992", strings.Repeat("1,", 100) + "2"} {
+		run("GET", "/maps?view=claims&ids="+suffix, "", 400)
+	}
+	run("GET", "/maps?ids=1", "", 400)
+	// One stale account in a batch must not alter confirmed members or gain a binding.
+	third := insert(`INSERT INTO accounts(name,platform,type) VALUES('Third','openai','apikey') RETURNING id`)
+	check := func(id int64) map[string]any {
+		return read(fmt.Sprintf("/maps?view=registration&platform=openai&account_id=%d&local_group_id=%d", id, target), "join")
+	}
+	one, two := check(unclaimed), check(third)
+	require.Equal(t, "Candidate", one["account_name"])
+	require.Equal(t, "Target", one["local_group_name"])
+	exec(`UPDATE accounts SET name='New name',updated_at=now() WHERE id=$1`, third)
+	site := saved["site_code"].(string)
+	created := run("POST", "/maps", command(site, "openai", unclaimed, target, one, true, false), 200)
+	run("GET", fmt.Sprintf("/maps/%.0f", created["id"]), "", 200)
+	run("POST", "/maps", command(site, "openai", third, target, two, true, false), 409)
+	require.Zero(t, insert(`SELECT count(*) FROM account_groups WHERE account_id=$1`, third))
+	require.Zero(t, insert(`SELECT count(*) FROM scheduler_outbox WHERE account_id=$1`, third))
+	state(1, 1, 1, 2)
+	// A pre-existing relation is not rewritten, even on a sales product.
+	second := insert(`INSERT INTO accounts(name,platform,type) VALUES('Manual','openai','apikey') RETURNING id`)
+	exec(`INSERT INTO account_groups(account_id,group_id,priority) VALUES($1,$2,52)`, second, kept)
+	exec(`UPDATE groups SET profit_control_enabled=true WHERE id=$1`, kept)
+	manual := read(fmt.Sprintf("/maps?view=registration&platform=openai&account_id=%d&local_group_id=%d", second, kept), "declare")
+	run("POST", "/maps", command("manual", "openai", second, kept, manual, false, false), 200)
+	require.EqualValues(t, 52, insert(`SELECT priority FROM account_groups WHERE account_id=$1 AND group_id=$2`, second, kept))
+	require.Zero(t, insert(`SELECT count(*) FROM scheduler_outbox WHERE account_id=$1`, second))
+	mixedGroup := insert(`INSERT INTO groups(name,platform) VALUES('Mix','anthropic') RETURNING id`)
+	candidate := insert(`INSERT INTO accounts(name,platform,type) VALUES('Anthropic','anthropic','apikey') RETURNING id`)
+	other := insert(`INSERT INTO accounts(name,platform,type) VALUES('Other','antigravity','oauth') RETURNING id`)
+	path := fmt.Sprintf("/maps?view=registration&platform=anthropic&account_id=%d&local_group_id=%d", candidate, mixedGroup)
+	before := read(path, "join")
+	exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, other, mixedGroup)
+	risk := read(path, "join")
+	require.Equal(t, true, risk["mixed"])
+	run("POST", "/maps", command("mix", "anthropic", candidate, mixedGroup, before, true, false), 409)
+	run("POST", "/maps", command("mix", "anthropic", candidate, mixedGroup, risk, true, false), 409)
+	run("POST", "/maps", command("mix", "anthropic", candidate, mixedGroup, risk, true, true), 200)
+}

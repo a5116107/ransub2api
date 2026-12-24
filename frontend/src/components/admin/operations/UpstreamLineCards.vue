@@ -2,7 +2,14 @@
   <section class="min-w-0 space-y-4" data-testid="upstream-line-cards" :aria-label="t('upstreamOps.lines.title')">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div><h2 class="font-semibold">{{ t('upstreamOps.lines.title') }}</h2><p class="mt-1 text-xs text-gray-500">{{ t('upstreamOps.lines.scope') }}</p></div>
-      <label class="text-sm">{{ t('upstreamOps.lines.participation') }}<select v-model="participation" class="input ml-2" data-testid="line-participation"><option value="all">{{ t('upstreamOps.lines.all') }}</option><option value="on">{{ t('upstreamOps.lines.on') }}</option><option value="off">{{ t('upstreamOps.lines.off') }}</option></select></label>
+      <label class="grid min-w-0 max-w-full gap-1 text-sm">
+        {{ t('upstreamOps.lines.participation') }}
+        <select v-model="participation" class="input min-w-0" data-testid="line-participation">
+          <option value="all">{{ t('upstreamOps.lines.all') }}</option>
+          <option value="on">{{ t('upstreamOps.lines.on') }}</option>
+          <option value="off">{{ t('upstreamOps.lines.off') }}</option>
+        </select>
+      </label>
     </div>
     <p v-if="!members.length" class="card p-4" role="status">{{ t('upstreamOps.lines.empty') }}</p>
     <article v-for="member in members" :key="member.id" class="card min-w-0 overflow-hidden" data-testid="upstream-line-card" :data-account-id="member.id">
@@ -19,7 +26,20 @@
       <dl class="grid min-w-0 gap-5 p-4 sm:grid-cols-2 xl:grid-cols-4">
         <div class="min-w-0"><dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.purchaseRate') }}</dt><dd><UpstreamBillingRateCell v-if="member.type === 'apikey'" :account="billingAccount(member)" :now="now" read-only :can-configure="false" /><span v-else>{{ t('upstreamOps.unknown') }}</span><p class="mt-2 text-xs text-gray-500">{{ t('upstreamOps.lines.localRates', { admission: number(member.rate_multiplier), estimate: number(member.cost_multiplier) }) }}</p></dd></div>
         <div class="min-w-0"><dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.answerAndIdentity') }}</dt><dd><template v-if="quality(member.id)"><code class="break-all text-xs">{{ quality(member.id)?.measured_model || t('upstreamOps.unknown') }}</code><QualityRoundAssessment :round="quality(member.id)!" :queried-at="snapshot.quality.queried_at" /></template><p v-else class="text-sm">{{ t('upstreamOps.lines.noQuality') }}</p><p class="mt-2 text-xs text-gray-500">{{ t('upstreamOps.lines.identityUnknown') }}</p></dd></div>
-        <div class="min-w-0"><dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.cacheAndWait') }}</dt><dd><p v-if="!caches(member.id).length" class="text-sm">{{ t('upstreamOps.lines.noComparable') }}</p><div v-for="(row, index) in caches(member.id).slice(0, 3)" :key="index" class="mb-2"><code class="break-all text-xs">{{ row.upstream_model || row.public_model || t('upstreamOps.unknown') }}</code><p class="text-lg font-semibold tabular-nums">{{ percent(row.token_read_rate) }}</p><p class="text-xs text-gray-500">{{ row.service_tier ?? t('upstreamOps.unknown') }} / {{ row.reasoning_effort ?? t('upstreamOps.unknown') }} · {{ t('upstreamOps.lines.firstText') }} {{ number(firstText(row)) }} ms</p></div><p class="text-xs text-gray-500">{{ t('upstreamOps.lines.cacheScope') }}</p></dd></div>
+        <div class="min-w-0">
+          <dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.cacheAndWait') }}</dt>
+          <dd>
+            <p v-if="!caches.get(member.id)?.length" class="text-sm">{{ t('upstreamOps.lines.noComparable') }}</p>
+            <div v-for="({ row, cache }, index) in caches.get(member.id)" :key="index" class="mb-2 break-words">
+              <code class="break-all text-xs">{{ row.upstream_model || row.public_model || t('upstreamOps.unknown') }}</code>
+              <p class="text-lg font-semibold tabular-nums" data-testid="line-cache-read">{{ observationPercent(cache?.read, t('upstreamOps.unknown'), 2) }}</p>
+              <p v-if="cache?.counts" class="text-xs text-gray-500" data-testid="line-cache-counts">{{ t('upstreamOps.rawCache.samples', { hits: row.hit_requests, observed: row.observed_requests, total: row.requests }) }}</p>
+              <p v-else-if="cache?.status === 'summaryOnly'" class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.summaryOnly') }}</p>
+              <p class="text-xs text-gray-500">{{ row.service_tier ?? t('upstreamOps.unknown') }} / {{ row.reasoning_effort ?? t('upstreamOps.unknown') }} · {{ t('upstreamOps.lines.firstText') }} {{ number(firstText(row)) }} ms</p>
+            </div>
+            <p class="text-xs text-gray-500">{{ t('upstreamOps.lines.cacheScope') }}</p>
+          </dd>
+        </div>
         <div class="min-w-0"><dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.activity') }}</dt><dd class="space-y-2 text-sm"><p>{{ t('upstreamOps.lines.usageRows', { count: member.metrics?.requests ?? t('upstreamOps.unknown') }) }}</p><p>P50 / P90 · {{ number(member.metrics?.p50_ms) }} / {{ number(member.metrics?.p90_ms) }} ms</p><p class="text-xs text-gray-500">{{ t('upstreamOps.lines.completionUnknown') }}</p><p class="text-xs text-gray-500">{{ t('upstreamOps.lines.capacity', { count: member.concurrency ?? t('upstreamOps.unknown') }) }}</p></dd></div>
       </dl>
       <section class="min-w-0 border-t border-gray-100 p-4 dark:border-dark-600" :aria-label="t('upstreamOps.lines.availability.title')" data-testid="line-availability">
@@ -36,13 +56,13 @@
             <p class="mt-1 text-xs text-gray-500">{{ t('upstreamOps.lines.availability.observed') }} {{ date(model.observation?.finished_at ?? '') }} · {{ t(`upstreamOps.lines.availability.${model.observation?.status === 'pass' ? 'pass' : model.observation?.status === 'fail' ? 'fail' : 'unknown'}`) }}</p>
             <p class="mt-1 text-xs text-gray-500">{{ t('upstreamOps.lines.availability.decision') }} {{ date(model.decision?.finished_at ?? '') }}</p>
             <p class="mt-1 text-xs text-gray-500">{{ t('upstreamOps.lines.availability.until') }} {{ date(model.valid_until ?? '') }}</p>
-            <a class="mt-2 inline-block text-xs text-primary-600 underline dark:text-primary-400" :href="`/admin/account-quality?plan_id=${report.plan_id}`">{{ t('upstreamOps.plan') }} #{{ report.plan_id }}</a>
+            <a v-if="toolVisible('/admin/account-quality')" class="mt-2 inline-block text-xs text-primary-600 underline dark:text-primary-400" :href="`/admin/account-quality?plan_id=${report.plan_id}`">{{ t('upstreamOps.plan') }} #{{ report.plan_id }}</a>
           </div>
         </div>
         <p v-if="availabilityReady && snapshot.availability?.data?.truncated" class="mt-2 text-xs text-amber-800 dark:text-amber-300" role="status">{{ t('upstreamOps.lines.availability.capped') }}</p>
       </section>
       <section class="min-w-0 border-t border-gray-100 p-4 dark:border-dark-600" :aria-label="t('upstreamOps.lines.tests')">
-        <div class="mb-3 flex flex-wrap items-center justify-between gap-2"><h4 class="text-sm font-medium">{{ t('upstreamOps.lines.tests') }}</h4><a class="text-xs text-primary-600 underline dark:text-primary-400" href="/admin/pelican-tests">{{ t('upstreamOps.lines.testPlans') }}</a></div>
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2"><h4 class="text-sm font-medium">{{ t('upstreamOps.lines.tests') }}</h4><a v-if="toolVisible('/admin/pelican-tests')" class="text-xs text-primary-600 underline dark:text-primary-400" href="/admin/pelican-tests">{{ t('upstreamOps.lines.testPlans') }}</a></div>
         <p v-if="!testsReady" class="text-sm" role="status">{{ t(snapshot.model_tests?.status === 'query_failed' ? 'upstreamOps.queryFailed' : 'upstreamOps.lines.testScopeUnknown') }}</p>
         <p v-else-if="!tests(member.id).length" class="text-sm text-gray-500">{{ t('upstreamOps.lines.noTests') }}</p>
         <div class="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -71,6 +91,8 @@
 </template>
 
 <script setup lang="ts">
+import { finalCache, isFinalCache, observationPercent, validWait, waitSourceMatches } from '@/utils/observationMetrics'
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account } from '@/types'
@@ -86,6 +108,7 @@ import PelicanArtworkPreview from '@/components/user/pelican/PelicanArtworkPrevi
 
 const props = defineProps<{ snapshot: OperationsSnapshot; readElapsedMs?: number }>()
 const emit = defineEmits<{ select: [id: number]; edit: [id: number]; configure: [id: number] }>()
+const toolVisible = useSmartToolVisibility()
 const { t } = useI18n()
 const participation = ref('all')
 const bodies = ref<Record<number, PelicanBody>>({})
@@ -130,15 +153,25 @@ function lineConclusionClass(state: string) {
   return state === 'ready_observed' ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300' : state === 'fault_isolated' ? 'bg-red-50 text-red-800 dark:bg-red-900/30 dark:text-red-300' : state === 'observation_pending' ? 'bg-amber-50 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300' : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
 }
 const number = (v: number | undefined | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : t('upstreamOps.unknown')
-const percent = (v: number | undefined | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? `${(v * 100).toFixed(2)}%` : t('upstreamOps.unknown')
 const date = (v: string) => Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString() : t('upstreamOps.unknown')
 const billingAccount = (a: AccountBasis) => ({ id: a.id, type: a.type, platform: a.platform, extra: { upstream_billing_probe: a.billing_probe ?? undefined, upstream_billing_probe_enabled: a.billing_probe_enabled === true, new_api_apply_usd_rate: a.new_api_apply_usd_rate ?? undefined } } as Account)
 const quality = (id: number) => props.snapshot.quality.status === 'ready' ? props.snapshot.quality.data?.rows.find(r => r.account_id === id) : undefined
-const caches = (id: number) => props.snapshot.raw_cache?.status === 'ready' ? props.snapshot.raw_cache.data?.rows.filter(r => r.account_id === id) ?? [] : []
+const caches = computed(() => {
+  const section = props.snapshot.raw_cache
+  const groups = new Map<number, Array<{ row: UpstreamRawCacheRow; cache: ReturnType<typeof finalCache> }>>()
+  if (section?.status !== 'ready' || !isFinalCache(section.data)) return groups
+  for (const row of section.data.rows) {
+    const rows = groups.get(row.account_id) ?? []
+    if (rows.length >= 3) continue
+    rows.push({ row, cache: finalCache(row, section.data.source === undefined) })
+    groups.set(row.account_id, rows)
+  }
+  return groups
+})
 function firstText(row: UpstreamRawCacheRow) {
-  const source = row.transport === 'ws_turn' ? 'canonical_physical_ws_turn_generation_start' : 'canonical_final_physical_http_attempt'
-  if (!['http', 'ws_turn'].includes(row.transport ?? '') || row.waits?.version !== 1 || row.waits.source !== source) return null
-  return row.waits.first_text?.samples > 0 ? row.waits.first_text.mean_ms : null
+  if (!waitSourceMatches(row.waits, row.transport, 'cache')) return null
+  const text = row.waits.first_text
+  return validWait(text) ? text.mean_ms : null
 }
 const tests = (id: number) => testsReady.value ? props.snapshot.model_tests!.data!.rows.filter(r => r.account_id === id) : []
 const validArtwork = (r: ModelTestRow) => r.artwork && r.artwork.account_id === r.account_id && r.artwork.group_id === r.group_id && r.artwork.model === r.model && r.artwork.reasoning_effort === r.reasoning_effort && r.artwork.id <= r.id && Number.isFinite(Date.parse(r.artwork.started_at))

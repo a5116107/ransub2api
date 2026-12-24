@@ -4,33 +4,39 @@
       <SmartOpsNav />
       <div class="workspace-heading">
         <div><p class="workspace-eyebrow">{{ t('qualityOps.workspaceLabel') }}</p><h2>{{ t('qualityOps.workspaceTitle') }}</h2><p class="workspace-subtitle">{{ t('qualityOps.workspaceHint') }}</p></div>
-        <div class="heading-actions"><span class="updated-label" aria-live="polite">{{ store.updatedAt ? t('qualityOps.updatedAt', { time: clock(store.updatedAt) }) : t('qualityOps.loading') }}</span><button class="btn btn-secondary" :disabled="refreshing" @click="load"><Icon name="refresh" size="sm" :class="{ 'animate-spin': refreshing }" />{{ t('qualityOps.refresh') }}</button><button class="btn btn-primary" data-testid="quality-create-rule" @click="newPlan"><Icon name="plus" size="sm" />{{ t('qualityOps.create') }}</button></div>
+        <div v-if="linkedAccountID !== null || linkedPlanID !== null" class="flex flex-wrap gap-3 text-sm" data-testid="quality-account-filter">
+          <a v-if="linkedAccountID && linkedAccountID > 0" :href="accountLocation(linkedAccountID)" class="underline" @click="journey.visit($event, linkedAccountID, null, {})">{{ t(journey.fromAccount(linkedAccountID) ? 'upstreamOps.accountLink.backToAccount' : 'nav.accounts') }} · {{ accountNames[linkedAccountID] || `#${linkedAccountID}` }}</a>
+          <span v-if="invalidLink" role="alert">{{ t(linkedAccountID === -1 ? 'upstreamOps.accountLink.invalid' : 'upstreamOps.accountLink.planMissing') }}</span>
+          <a href="/admin/account-quality" class="underline">{{ t('qualityOps.allAccounts') }}</a>
+        </div>
+        <div class="heading-actions"><span class="updated-label" aria-live="polite">{{ store.updatedAt ? t('qualityOps.updatedAt', { time: clock(store.updatedAt) }) : t('qualityOps.loading') }}</span><button class="btn btn-secondary" :disabled="refreshing" @click="load"><Icon name="refresh" size="sm" :class="{ 'animate-spin': refreshing }" />{{ t('qualityOps.refresh') }}</button><button v-if="!linkBlocked" class="btn btn-primary" data-testid="quality-create-rule" @click="newPlan"><Icon name="plus" size="sm" />{{ t('qualityOps.create') }}</button></div>
       </div>
       <div v-if="error || notice" class="workspace-message" :class="error ? 'message-error' : 'message-success'" :role="error ? 'alert' : 'status'">{{ error || notice }}<button :aria-label="t('qualityOps.dismiss')" @click="error = ''; notice = ''"><Icon name="x" size="sm" /></button></div>
-      <div class="workspace-summary">
-        <div class="summary-cell"><span class="summary-icon"><Icon name="users" size="md" /></span><div><span>{{ t('qualityOps.rulesTotal') }}</span><strong>{{ store.rulesLoaded ? plans.length : '—' }}</strong></div></div>
-        <div class="summary-cell"><span class="summary-icon is-teal"><Icon name="play" size="md" /></span><div><span>{{ t('qualityOps.rulesActive') }}</span><strong>{{ store.rulesLoaded ? enabledCount : '—' }}<small v-if="store.rulesLoaded"> / {{ plans.length }}</small></strong></div></div>
+      <div v-if="!linkBlocked" class="workspace-summary">
+        <div class="summary-cell"><span class="summary-icon"><Icon name="users" size="md" /></span><div><span>{{ t('qualityOps.rulesTotal') }}</span><strong>{{ store.rulesLoaded ? scopedPlans.length : '—' }}</strong></div></div>
+        <div class="summary-cell"><span class="summary-icon is-teal"><Icon name="play" size="md" /></span><div><span>{{ t('qualityOps.rulesActive') }}</span><strong>{{ store.rulesLoaded ? enabledCount : '—' }}<small v-if="store.rulesLoaded"> / {{ scopedPlans.length }}</small></strong></div></div>
         <div class="summary-cell"><span class="summary-icon is-amber"><Icon name="exclamationCircle" size="md" /></span><div><span>{{ t('qualityOps.latestAttention') }}</span><strong>{{ store.operationsLoaded ? attentionCount : '—' }}</strong></div><button v-if="attentionCount" class="summary-link" @click="store.selectedPlanId = null; store.operationFilter = 'attention'">{{ t('qualityOps.view') }}<Icon name="arrowRight" size="xs" /></button></div>
-        <div class="summary-cell"><span class="summary-icon"><Icon name="document" size="md" /></span><div><span>{{ t('qualityOps.loadedRounds') }}</span><strong>{{ store.operationsLoaded ? operations.length : '—' }}</strong></div></div>
+        <div class="summary-cell"><span class="summary-icon"><Icon name="document" size="md" /></span><div><span>{{ t('qualityOps.loadedRounds') }}</span><strong>{{ store.operationsLoaded ? scopedOperations.length : '—' }}</strong></div></div>
       </div>
-      <div class="workspace-columns">
+      <div v-if="linkBlocked && !invalidLink" role="status">{{ t(store.rulesError ? 'qualityOps.error' : 'qualityOps.loading') }}</div>
+      <div v-else-if="!linkBlocked" class="workspace-columns">
         <section class="workspace-panel rules-panel" aria-labelledby="quality-rules-heading">
-          <header class="panel-heading"><div><h3 id="quality-rules-heading">{{ t('qualityOps.ruleLibrary') }}<span class="count-label">{{ plans.length }}</span></h3><p>{{ t('qualityOps.ruleLibraryHint') }}</p></div></header>
+          <header class="panel-heading"><div><h3 id="quality-rules-heading">{{ t('qualityOps.ruleLibrary') }}<span class="count-label">{{ scopedPlans.length }}</span></h3><p v-if="!linkedAccountID">{{ t('qualityOps.ruleLibraryHint') }}</p></div></header>
           <div class="rule-search"><Icon name="search" size="sm" /><input v-model="store.search" :aria-label="t('qualityOps.search')" :placeholder="t('qualityOps.searchRule')" /><button v-if="store.search" :aria-label="t('qualityOps.clearSearch')" @click="store.search = ''"><Icon name="x" size="sm" /></button></div>
-          <div class="rule-selection-toolbar">
+          <div v-if="!linkedAccountID" class="rule-selection-toolbar">
             <label class="rule-check-all"><input type="checkbox" data-testid="quality-select-rules" :checked="allFilteredSelected" :indeterminate="someFilteredSelected && !allFilteredSelected" :disabled="!filteredPlans.length || busy" @change="toggleFilteredSelection" />{{ t('qualityOps.selectFilteredRules') }}</label>
             <span aria-live="polite">{{ t('qualityOps.rulesSelected', { count: selectedRuleIds.length }) }}</span>
             <button v-if="selectedRuleIds.length" :disabled="busy" data-testid="quality-clear-rules" @click="selectedRuleIds = []">{{ t('qualityOps.clearAccountSelection') }}</button>
             <div class="rule-bulk-actions">
-              <button class="btn btn-primary bulk-edit-button" data-testid="quality-bulk-edit" :disabled="!plans.length || busy || selectedRulesPending" @click="editSelectedRules"><Icon name="edit" size="sm" />{{ t('qualityOps.bulkEdit') }}</button>
+              <button class="btn btn-primary bulk-edit-button" data-testid="quality-bulk-edit" :disabled="!scopedPlans.length || busy || selectedRulesPending" @click="editSelectedRules"><Icon name="edit" size="sm" />{{ t('qualityOps.bulkEdit') }}</button>
               <button class="btn bulk-delete-button" data-testid="quality-bulk-delete" :disabled="!selectedRuleIds.length || busy || selectedRulesPending" @click="requestDelete(selectedRuleIds)">{{ t('qualityOps.bulkDelete') }}</button>
             </div>
           </div>
-          <button class="all-accounts" :class="{ selected: store.selectedPlanId === null }" :aria-pressed="store.selectedPlanId === null" @click="store.selectedPlanId = null"><Icon name="users" size="sm" />{{ t('qualityOps.allAccounts') }}<span>{{ plans.length }}</span></button>
+          <button class="all-accounts" :class="{ selected: store.selectedPlanId === null }" :aria-pressed="store.selectedPlanId === null" @click="store.selectedPlanId = null"><Icon name="users" size="sm" />{{ linkedAccountID ? t('qualityOps.rulesTotal') : t('qualityOps.allAccounts') }}<span>{{ scopedPlans.length }}</span></button>
           <div class="rules-scroll" data-testid="rules-scroll" :aria-busy="store.rulesLoading">
             <div v-if="store.rulesError" class="panel-error" role="alert">{{ store.rulesError }}<button @click="store.refreshRules(true)">{{ t('qualityOps.retry') }}</button></div>
             <div v-if="!store.rulesLoaded && store.rulesLoading" class="skeleton-stack" role="status" :aria-label="t('qualityOps.loading')"><div v-for="n in 4" :key="n" class="rule-skeleton"><span /><span /><span /></div></div>
-            <section v-if="templates.length" class="template-section" data-testid="quality-templates" :aria-label="t('qualityOps.templateSection')">
+            <section v-if="!linkedAccountID && templates.length" class="template-section" data-testid="quality-templates" :aria-label="t('qualityOps.templateSection')">
               <p class="template-section-title">{{ t('qualityOps.templateSection') }}<span>{{ t('qualityOps.templateSectionHint') }}</span></p>
               <article v-for="tpl in templates" :key="tpl.id" class="template-card" :data-template-id="tpl.id">
                 <div class="rule-card-top"><span class="account-avatar template-avatar"><Icon name="users" size="sm" /></span><span class="min-w-0 flex-1"><strong :title="templateFilterSummary(tpl)" data-testid="quality-template-filter">{{ templateFilterSummary(tpl) }}</strong><span class="rule-meta">{{ t('qualityOps.templateTag', { id: tpl.id }) }}<span>·</span>{{ t('qualityOps.templateCovered', { count: tpl.plan_ids.length }) }}</span></span><button class="state-toggle" :class="tpl.enabled ? 'state-enabled' : 'state-paused'" :disabled="busy || !!templatePending[tpl.id]" :title="t('qualityOps.templatePauseHint')" data-testid="quality-template-toggle" @click="toggleTemplate(tpl)"><span />{{ t(tpl.enabled ? 'qualityOps.activeShort' : 'qualityOps.paused') }}</button></div>
@@ -40,35 +46,37 @@
               </article>
             </section>
             <article v-for="plan in filteredPlans" :key="plan.id" class="rule-card" :class="{ selected: store.selectedPlanId === plan.id, checked: selectedRuleIds.includes(plan.id) }" :data-plan-id="plan.id">
-              <div class="rule-card-top"><label class="rule-checkbox"><input v-model="selectedRuleIds" type="checkbox" :value="plan.id" :disabled="busy || !!pending[plan.id] || plan.pelican_config?.quality?.action === 'openai_two_fa_admission'" :aria-label="t('qualityOps.selectRule', { account: name(plan), id: plan.id })" /></label><button class="rule-select" :aria-pressed="store.selectedPlanId === plan.id" @click="store.selectedPlanId = plan.id"><span class="account-avatar">{{ name(plan).slice(0, 1) }}</span><span class="min-w-0"><strong :title="name(plan)">{{ name(plan) }}</strong><span class="rule-meta">#{{ plan.account_id }}<span>·</span>{{ t('qualityOps.rule') }} {{ plan.id }}</span></span></button><button class="state-toggle" :class="plan.enabled ? 'state-enabled' : 'state-paused'" :disabled="busy || !!pending[plan.id] || plan.pelican_config?.quality?.action === 'openai_two_fa_admission'" :title="t(plan.enabled ? 'qualityOps.pause' : 'qualityOps.enable')" @click="toggle(plan)"><span />{{ t(plan.enabled ? 'qualityOps.activeShort' : 'qualityOps.paused') }}</button></div>
+              <div class="rule-card-top"><label v-if="!linkedAccountID" class="rule-checkbox"><input v-model="selectedRuleIds" type="checkbox" :value="plan.id" :disabled="busy || !!pending[plan.id] || plan.pelican_config?.quality?.action === 'openai_two_fa_admission'" :aria-label="t('qualityOps.selectRule', { account: name(plan), id: plan.id })" /></label><button :id="`quality-plan-${plan.id}`" class="rule-select" :aria-pressed="store.selectedPlanId === plan.id" @click="store.selectedPlanId = plan.id"><span class="account-avatar">{{ name(plan).slice(0, 1) }}</span><span class="min-w-0"><strong :title="name(plan)">{{ name(plan) }}</strong><span class="rule-meta">#{{ plan.account_id }}<span>·</span>{{ t('qualityOps.rule') }} {{ plan.id }}</span></span></button><button class="state-toggle" :class="plan.enabled ? 'state-enabled' : 'state-paused'" :disabled="busy || !!pending[plan.id] || plan.pelican_config?.quality?.action === 'openai_two_fa_admission'" :title="t(plan.enabled ? 'qualityOps.pause' : 'qualityOps.enable')" @click="toggle(plan)"><span />{{ t(plan.enabled ? 'qualityOps.activeShort' : 'qualityOps.paused') }}</button></div>
               <p v-if="plan.pelican_config?.rule_name" class="rule-target" :title="plan.pelican_config.rule_name" data-testid="quality-rule-name">{{ plan.pelican_config.rule_name }}</p>
               <div class="rule-model"><code v-for="model in ruleModels(plan)" :key="model">{{ model }}</code><span v-if="isProbePlan(plan)" class="probe-tag" data-testid="quality-probe-tag">{{ t('qualityOps.probeTag') }}</span><span v-if="planTemplate[plan.id]" class="template-tag" data-testid="quality-template-tag">{{ t('qualityOps.templateTag', { id: planTemplate[plan.id] }) }}</span><span v-if="running(plan)" class="running-label">{{ t('qualityOps.running') }}</span></div>
               <div class="rule-target" :title="planGroups(plan)"><Icon name="users" size="xs" /><span>{{ planGroups(plan) }}</span></div>
               <div class="rule-schedule"><span>{{ t('qualityOps.nextRun') }}</span><time :datetime="plan.next_run_at || undefined">{{ plan.enabled ? date(plan.next_run_at) : '—' }}</time></div>
               <div v-if="!isProbePlan(plan) && plan.pelican_config?.question_kind !== 'ciallo' && !plan.pelican_config?.quality?.judge" class="rule-warning">{{ t('qualityOps.configureJudge') }}</div>
+              <QualityGroupReview v-if="groupReviewPlan === plan.id"
+                :key="`${identity()}:${plan.updated_at}`" :plan-id="plan.id" :account-id="plan.account_id" />
               <footer class="rule-actions"><button @click="history(plan)"><Icon name="document" size="xs" />{{ t('qualityOps.historyShort') }}</button><button data-testid="quality-rule-edit" :disabled="!!pending[plan.id] || plan.pelican_config?.quality?.action === 'openai_two_fa_admission'" @click="edit(plan)">{{ t('qualityOps.editShort') }}</button><button :disabled="!!pending[plan.id] || !plan.enabled || running(plan)" @click="run(plan)"><Icon name="play" size="xs" />{{ pending[plan.id] === 'run' ? t('qualityOps.submitting') : t('qualityOps.runShort') }}</button><button data-testid="quality-rule-copy" :disabled="busy || !!pending[plan.id] || !canCopyRules || !plan.pelican_config?.quality || plan.pelican_config.quality.action === 'openai_two_fa_admission'" :title="t(!canCopyRules ? 'qualityOps.copyPermission' : plan.pelican_config?.quality?.action === 'openai_two_fa_admission' ? 'qualityOps.copyUnsupported' : 'qualityOps.copy')" @click="copyRule(plan)"><Icon name="copy" size="xs" />{{ t('qualityOps.copy') }}</button><button data-testid="quality-rule-save-preset" :disabled="busy || !!pending[plan.id] || !canCopyRules || !plan.pelican_config?.quality || plan.pelican_config.quality.action === 'openai_two_fa_admission'" :title="t(!canCopyRules ? 'qualityOps.reusePermission' : 'qualityOps.savePreset')" @click="saveRuleAsPreset(plan)">{{ t('qualityOps.savePreset') }}</button></footer>
             </article>
-            <div v-if="store.rulesLoaded && !filteredPlans.length && (plans.length || !templates.length)" class="panel-empty"><Icon name="inbox" size="lg" /><p>{{ plans.length ? t('qualityOps.noMatchingRules') : t('qualityOps.empty') }}</p><button v-if="!plans.length" class="btn btn-secondary" @click="newPlan">{{ t('qualityOps.create') }}</button></div>
+            <div v-if="store.rulesLoaded && !filteredPlans.length && (linkedAccountID || scopedPlans.length || !templates.length)" class="panel-empty"><Icon name="inbox" size="lg" /><p>{{ scopedPlans.length ? t('qualityOps.noMatchingRules') : t('qualityOps.empty') }}</p><button v-if="!scopedPlans.length" class="btn btn-secondary" @click="newPlan">{{ t('qualityOps.create') }}</button></div>
           </div>
         </section>
         <section class="workspace-panel operations-panel" aria-labelledby="quality-operations-heading">
           <header class="panel-heading"><div><h3 id="quality-operations-heading">{{ t('qualityOps.operations') }}</h3><p>{{ t('qualityOps.operationsSubtitle') }}</p></div><button class="icon-button" :disabled="store.operationsLoading" :aria-label="t('qualityOps.refreshOperations')" @click="refreshOperations"><Icon name="refresh" size="sm" :class="{ 'animate-spin': store.operationsLoading }" /></button></header>
-          <div class="operations-toolbar"><div class="scope-label"><span class="scope-dot" />{{ selectedPlan ? name(selectedPlan) : t('qualityOps.allAccounts') }}<button v-if="selectedPlan" :aria-label="t('qualityOps.clearScope')" @click="store.selectedPlanId = null"><Icon name="x" size="xs" /></button></div><select v-model="store.operationFilter" :aria-label="t('qualityOps.filterRecords')"><option value="all">{{ t('qualityOps.allOutcomes') }}</option><option value="attention">{{ t('qualityOps.needsAttention') }}</option><option value="passed">{{ t('qualityOps.passedRounds') }}</option><option value="failed">{{ t('qualityOps.otherRounds') }}</option></select></div>
+          <div class="operations-toolbar"><div class="scope-label"><span class="scope-dot" />{{ selectedPlan ? name(selectedPlan) : linkedAccountID ? '#' + linkedAccountID : t('qualityOps.allAccounts') }}<button v-if="selectedPlan" :aria-label="t('qualityOps.clearScope')" @click="store.selectedPlanId = null"><Icon name="x" size="xs" /></button></div><select v-model="store.operationFilter" :aria-label="t('qualityOps.filterRecords')"><option value="all">{{ t('qualityOps.allOutcomes') }}</option><option value="attention">{{ t('qualityOps.needsAttention') }}</option><option value="passed">{{ t('qualityOps.passedRounds') }}</option><option value="failed">{{ t('qualityOps.otherRounds') }}</option></select></div>
           <div v-if="store.operationsError" role="alert" class="panel-error">{{ store.operationsError }}<button @click="refreshOperations">{{ t('qualityOps.retry') }}</button></div>
           <div class="operations-scroll" data-testid="operations-scroll" :aria-busy="store.operationsLoading">
             <table class="operations-table"><thead><tr><th>{{ t('qualityOps.time') }}</th><th>{{ t('qualityOps.accounts') }}</th><th>{{ t('qualityOps.testResult') }}</th><th>{{ t('qualityOps.accountAction') }}</th><th><span class="sr-only">{{ t('qualityOps.details') }}</span></th></tr></thead><tbody>
               <template v-if="!store.operationsLoaded && store.operationsLoading"><tr v-for="n in 6" :key="`loading-${n}`" class="loading-row"><td v-for="c in 5" :key="c"><span class="cell-skeleton" /></td></tr></template>
-              <tr v-for="operation in filteredOperations" :key="operation.id" :class="{ 'selected-row': detailOperation?.id === operation.id && !!historyPlan }" :data-operation-id="operation.id">
+              <tr v-for="{ operation, outcome } in operationRows" :key="operation.id" :class="{ 'selected-row': detailOperation?.id === operation.id && !!historyPlan }" :data-operation-id="operation.id">
                 <td class="time-cell" :data-label="t('qualityOps.time')"><strong>{{ clock(operation.started_at) }}</strong><span>{{ day(operation.started_at) }}</span></td>
                 <td class="account-cell"><button :title="operation.account_name" @click="store.selectedPlanId = operation.plan_id"><strong>{{ operation.account_name || `#${operation.account_id}` }}</strong></button><span>{{ t('qualityOps.rule') }} {{ operation.plan_id }}<span class="mx-1">·</span>#{{ operation.account_id }}</span></td>
-                <td :data-label="t('qualityOps.testResult')"><span class="test-count" :class="roundResult(operation).className"><Icon :name="roundResult(operation).icon" size="xs" />{{ operation.passed_count }} / {{ operation.total_count }}</span><span class="cell-secondary">{{ roundResult(operation).label }}<template v-if="operation.skipped_count"> · {{ t('qualityOps.skippedCount', { n: operation.skipped_count }) }}</template></span><span v-if="operation.quality_429_streak" class="block text-xs text-amber-700 dark:text-amber-300">{{ rateLimitLabel(operation.quality_429_streak) }}</span></td>
+                <td :data-label="t('qualityOps.testResult')"><span class="test-count" :class="outcome.className"><Icon :name="outcome.icon" size="xs" />{{ operation.passed_count }} / {{ operation.total_count }}</span><span class="cell-secondary">{{ outcome.label }}<template v-if="operation.skipped_count"> · {{ t('qualityOps.skippedCount', { n: operation.skipped_count }) }}</template></span><span v-if="operation.quality_429_streak" class="block text-xs text-amber-700 dark:text-amber-300">{{ rateLimitLabel(operation.quality_429_streak) }}</span></td>
                 <td class="action-cell" :data-label="t('qualityOps.accountAction')"><button class="outcome-badge" :class="tone(operation.quality_action)" @click="operationDetails(operation)"><span />{{ operationLabel(operation) }}</button><span class="cell-secondary" :title="operationGroups(operation)">{{ operationGroups(operation) }}</span></td>
                 <td class="detail-cell"><button class="detail-button" :aria-label="t('qualityOps.openRound', { account: operation.account_name, time: date(operation.started_at) })" @click="operationDetails(operation)"><span>{{ t('qualityOps.details') }}</span><Icon name="arrowRight" size="sm" /></button></td>
               </tr>
             </tbody></table>
             <div v-if="store.operationsLoaded && !filteredOperations.length" class="panel-empty"><Icon name="document" size="lg" /><h4>{{ t('qualityOps.noResults') }}</h4><p>{{ t('qualityOps.filteredEmptyHint') }}</p></div>
           </div>
-          <footer class="operations-footer"><span>{{ t('qualityOps.showingLoaded', { shown: filteredOperations.length, loaded: operations.length }) }}</span><button v-if="store.cursor" :disabled="store.moreLoading || store.operationsLoading" @click="moreOperations">{{ store.moreLoading ? t('qualityOps.loading') : t('qualityOps.loadMore') }}<Icon name="arrowDown" size="xs" /></button><span v-else>{{ t('qualityOps.loadedEnd') }}</span></footer>
+          <footer class="operations-footer"><span>{{ t('qualityOps.showingLoaded', { shown: filteredOperations.length, loaded: scopedOperations.length }) }}</span><button v-if="store.cursor" :disabled="store.moreLoading || store.operationsLoading" @click="moreOperations">{{ store.moreLoading ? t('qualityOps.loading') : t('qualityOps.loadMore') }}<Icon name="arrowDown" size="xs" /></button><span v-else>{{ t('qualityOps.loadedEnd') }}</span></footer>
         </section>
       </div>
     </div>
@@ -127,7 +135,8 @@
         <label v-if="!bulkEditing && !savingPreset" class="block space-y-1"><span>{{ t('qualityOps.ruleName') }}</span><input v-model.trim="form.pelican_config.rule_name" maxlength="100" class="input" data-testid="quality-rule-name-input" /></label>
         <p v-if="editingTemplate" class="template-hint" data-testid="quality-template-edit-hint">{{ t('qualityOps.templateEditHint', { count: editingTemplateRecord?.plan_ids.length ?? 0 }) }}</p>
         <p v-else-if="editing && planTemplate[editing]" class="template-hint" data-testid="quality-plan-template-hint">{{ t('qualityOps.planFromTemplate', { id: planTemplate[editing] }) }}</p>
-        <QualityAccountSelector v-if="!editing && !savingPreset" v-model="pickerAccountIds" v-model:search="search" v-model:group="accountGroup" v-model:type="accountType" data-testid="quality-account-picker"
+        <p v-if="linkedAccountID && !editing && !savingPreset" class="text-sm font-medium" data-testid="quality-fixed-account">{{ t('nav.accounts') }} · {{ accountNames[linkedAccountID] || `#${linkedAccountID}` }}</p>
+        <QualityAccountSelector v-else-if="!editing && !savingPreset" v-model="pickerAccountIds" v-model:search="search" v-model:group="accountGroup" v-model:type="accountType" data-testid="quality-account-picker"
           v-model:statuses="accountStatuses" v-model:scope="accountScope"
           :accounts="accounts" :groups="groups" :accounts-loading="accountsLoading" :selecting-accounts="selectingAccounts" :accounts-error="accountsError"
           :account-page="accountPage" :account-pages="accountPages" :accounts-total="accountsTotal" :bulk="bulkEditing" :scope-locked="!!editingTemplate" :hide-scope="copying" :selection-hint="copying ? t('qualityOps.copyAccountHint') : undefined" :disabled-reason="accountDisabledReason"
@@ -246,9 +255,25 @@
     </BaseDialog>
     <BaseDialog :show="!!historyPlan" :title="detailOperation ? t('qualityOps.roundDetail') : t('qualityOps.history')" placement="right" width="extra-wide" close-on-click-outside @close="closeDetails">
       <template v-if="historyPlan">
-        <div class="detail-heading"><span class="account-avatar">{{ detailAccountName.slice(0, 1) }}</span><div><h3>{{ detailAccountName }}</h3><p>{{ t('qualityOps.rule') }} {{ historyPlan.id }}<span class="mx-2">·</span>{{ detailOperation ? date(detailOperation.started_at) : t('qualityOps.historyHelp') }}</p></div><a class="account-management-link" href="/admin/accounts">{{ t('qualityOps.manageAccount') }}<Icon name="externalLink" size="xs" /></a></div>
+        <div class="detail-heading"><span class="account-avatar">{{ detailAccountName.slice(0, 1) }}</span><div><h3>{{ detailAccountName }}</h3><p>{{ t('qualityOps.rule') }} {{ historyPlan.id }}<span class="mx-2">·</span>{{ detailOperation ? date(detailOperation.started_at) : t('qualityOps.historyHelp') }}</p></div><a class="account-management-link" :href="accountLocation(historyPlan.account_id)" @click="journey.visit($event, historyPlan.account_id, null, { plan: historyPlan.id })">{{ t('qualityOps.manageAccount') }}<Icon name="externalLink" size="xs" /></a></div>
         <div v-if="detailOperation" class="round-overview"><div data-testid="quality-round-overview"><span>{{ t('qualityOps.testResult') }}</span><strong :class="roundResult(detailOperation).className">{{ detailOperation.passed_count }} / {{ detailOperation.total_count }} {{ t('qualityOps.passed') }}</strong><span>{{ roundResult(detailOperation).label }}</span><span v-if="detailOperation.skipped_count">{{ t('qualityOps.skippedCount', { n: detailOperation.skipped_count }) }}</span></div><div><span>{{ t('qualityOps.accountAction') }}</span><strong>{{ operationLabel(detailOperation) }}</strong></div></div>
-        <aside v-if="detailAction === 'restore_conflict'" class="conflict-explanation" role="note"><Icon name="exclamationTriangle" size="md" /><div v-if="detailRestoreDiagnostic" data-testid="quality-restore-diagnostic"><h4>{{ t('qualityOps.restoreDiagnosticTitle') }}</h4><p>{{ restoreDiagnosticReason }}</p><p v-if="detailRestoreDiagnostic.disposition === 'external_membership_present'">{{ t('qualityOps.externalMembershipHelp') }}</p><p v-if="detailRestoreDiagnostic.scope === 'isolate_models'">{{ t('qualityOps.isolationRestoreRolledBack') }}</p><details class="conflict-causes"><summary>{{ t('qualityOps.restoreDiagnosticEvidence') }}</summary><pre class="whitespace-pre-wrap break-words text-xs">{{ JSON.stringify(detailRestoreDiagnostic, null, 2) }}</pre></details><strong>{{ t('qualityOps.restoreDiagnosticNextStep') }}</strong><QualityOwnershipReview v-if="historyPlan" :plan-id="historyPlan.id" :disabled="!canCopyRules" @reconciled="store.refreshRules(true)" /></div><div v-else-if="detailBPS"><h4>{{ t('qualityOps.conflictTitle') }}</h4><p>{{ t('qualityOps.bpsConflictExplanation') }}</p><details class="conflict-causes"><summary>{{ t('qualityOps.conflictChecks') }}</summary><ul><li>{{ t('qualityOps.bpsConflictOptions') }}</li><li>{{ t('qualityOps.bpsConflict403') }}</li><li>{{ t('qualityOps.bpsConflictAvailability') }}</li></ul></details><p class="conflict-limit">{{ t('qualityOps.conflictUnknown') }}</p><strong>{{ t('qualityOps.bpsConflictNextStep') }}</strong></div>
+        <aside v-if="detailAction === 'restore_conflict'" class="conflict-explanation" role="note">
+          <Icon name="exclamationTriangle" size="md" />
+          <div v-if="detailRestoreDiagnostic" class="min-w-0" data-testid="quality-restore-diagnostic">
+            <h4>{{ t('qualityOps.restoreDiagnosticTitle') }}</h4>
+            <p>{{ restoreDiagnosticReason }}</p>
+            <p v-if="detailRestoreDiagnostic.scope !== 'remove_groups' && detailRestoreDiagnostic.disposition === 'external_membership_present'">{{ t('qualityOps.externalMembershipHelp') }}</p>
+            <p v-if="detailRestoreDiagnostic.scope === 'isolate_models'">{{ t('qualityOps.isolationRestoreRolledBack') }}</p>
+            <details class="conflict-causes">
+              <summary>{{ t('qualityOps.restoreDiagnosticEvidence') }}</summary>
+              <pre class="whitespace-pre-wrap break-words text-xs">{{ JSON.stringify(detailRestoreDiagnostic, null, 2) }}</pre>
+            </details>
+            <QualityGroupReview v-if="detailRestoreDiagnostic.scope === 'remove_groups' && canCopyRules && (!detailOperation || detailOperation.account_id === historyPlan.account_id)"
+              :key="detailOperation?.id ?? selectedResultId ?? historyPlan.id" :plan-id="historyPlan.id" :account-id="historyPlan.account_id" />
+            <strong v-else-if="detailRestoreDiagnostic.reason !== 'scheduling_changed' && detailRestoreDiagnostic.scope !== 'remove_groups'">{{ t('qualityOps.restoreDiagnosticNextStep') }}</strong>
+            <QualityOwnershipReview v-if="detailRestoreDiagnostic.scope === 'isolate_models'" :plan-id="historyPlan.id" :disabled="!canCopyRules" @reconciled="store.refreshRules(true)" />
+          </div>
+          <div v-else-if="detailBPS"><h4>{{ t('qualityOps.conflictTitle') }}</h4><p>{{ t('qualityOps.bpsConflictExplanation') }}</p><details class="conflict-causes"><summary>{{ t('qualityOps.conflictChecks') }}</summary><ul><li>{{ t('qualityOps.bpsConflictOptions') }}</li><li>{{ t('qualityOps.bpsConflict403') }}</li><li>{{ t('qualityOps.bpsConflictAvailability') }}</li></ul></details><p class="conflict-limit">{{ t('qualityOps.conflictUnknown') }}</p><strong>{{ t('qualityOps.bpsConflictNextStep') }}</strong></div>
           <div v-else><h4>{{ t('qualityOps.conflictTitle') }}</h4><p>{{ t('qualityOps.conflictExplanation') }}</p><details class="conflict-causes"><summary>{{ t('qualityOps.conflictChecks') }}</summary><ul><li>{{ t('qualityOps.conflictAccount') }}</li><li>{{ t('qualityOps.conflictMembership') }}</li><li>{{ t('qualityOps.conflictAvailability') }}</li></ul></details><p class="conflict-limit">{{ t('qualityOps.conflictUnknown') }}</p><strong>{{ t('qualityOps.conflictNextStep') }}</strong></div></aside>
         <div v-else-if="detailAction" class="action-explanation"><Icon name="infoCircle" size="sm" /><p>{{ actionExplanation(detailAction) }}</p></div>
         <section v-if="detailModelResults" class="model-summary">
@@ -344,8 +369,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, inject, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -363,11 +388,13 @@ import { useAccountQualityStore } from '@/stores/accountQuality'
 import { useAuthStore } from '@/stores/auth'
 import { updateQualityPreset, createQualityPreset, createQualityTemplate, deleteQualityTemplate, runQualityPlan, updateQualityTemplate, type QualityOperation, type QualityRuleAccountFilter, type QualityRuleTemplate } from '@/api/admin/accountQuality'
 import scheduledTests from '@/api/admin/scheduledTests'
+import { accountLocation, focusAccountLink, positiveRouteID, useAccountJourney } from '@/router/upstreamWorkbench'
 import * as accountsAPI from '@/api/admin/accounts'
 import * as groupsAPI from '@/api/admin/groups'
-import { CANDY_PROMPT, STATE_PROBE_QUESTION, stateProbeVerdict, type StateProbeVerdict } from '@/utils/intelligenceTest'
+import { CANDY_PROMPT, DEFAULT_STATE_PROBE_CRON, STATE_PROBE_QUESTION, stateProbeVerdict, type StateProbeVerdict } from '@/utils/intelligenceTest'
 import { buildQualityRulePatch, copyQualityRuleConfig, qualityRuleFieldValue, qualityActionPayload, qualityUsesGroups, qualityUsesModelResults, qualityUsesRetestRest, defaultQualityBPS, qualityBPSError, qualityBPSForm, qualityJudgeConfigured, qualityRuleFields, type QualityRuleField } from '@/utils/qualityRulePatch'
-import { DEFAULT_STATE_PROBE_CRON } from '@/utils/intelligenceTest'
+import { readProbeDeferral } from '@/utils/monitoringProbeBudget'
+import QualityGroupReview from '@/components/admin/operations/QualityGroupReview.vue'
 import QualityOwnershipReview from '@/components/admin/operations/QualityOwnershipReview.vue'
 import QualityProbeSchedule from '@/components/admin/operations/QualityProbeSchedule.vue'
 import QualityModelShortcuts from '@/components/admin/operations/QualityModelShortcuts.vue'
@@ -379,6 +406,15 @@ import type { MonitoringProbePlanDraft } from '@/types/monitoringProbeBudget'
 const { t, te } = useI18n()
 const store = useAccountQualityStore(), auth = useAuthStore()
 const { plans, groups, operations, templates, presets } = storeToRefs(store)
+const journey = useAccountJourney()
+const operationsRoute = inject(routeLocationKey, undefined)
+const linkedAccountID = computed(() => operationsRoute?.query.account_id === undefined ? null : positiveRouteID(operationsRoute.query.account_id) ?? -1)
+const scopedPlans = computed(() => linkedAccountID.value === null ? plans.value : plans.value.filter(plan => plan.account_id === linkedAccountID.value))
+const linkedPlanID = computed(() => operationsRoute?.query.plan_id === undefined ? null : positiveRouteID(operationsRoute.query.plan_id) ?? -1)
+const invalidLink = computed(() => linkedAccountID.value === -1 || linkedPlanID.value === -1 ||
+  (linkedPlanID.value !== null && store.rulesLoaded && !scopedPlans.value.some(p => p.id === linkedPlanID.value)))
+const linkBlocked = computed(() => invalidLink.value || (linkedPlanID.value !== null && (!store.rulesLoaded || !!store.rulesError)))
+const scopedOperations = computed(() => linkedAccountID.value === null ? operations.value : operations.value.filter(row => row.account_id === linkedAccountID.value))
 const groupNames = computed(() => Object.fromEntries(groups.value.map(g => [g.id, g.name])))
 const accountNames = computed(() => {
   const names: Record<number, string> = {}
@@ -473,8 +509,9 @@ let alive = true, poll: ReturnType<typeof setInterval> | undefined
 const historyPlan = ref<ScheduledTestPlan | null>(null), detailOperation = ref<QualityOperation | null>(null)
 const results = ref<ScheduledTestResult[]>([]), selectedResultId = ref<number | null>(null)
 const selectedResult = ref<ScheduledTestResult | null>(null)
-const judgeDependency = computed(() => {
-  const judgment = selectedResult.value?.quality_judgment, d = judgment?.dependency
+const judgeDependency = computed(() => readJudgeDependency(selectedResult.value?.quality_judgment))
+function readJudgeDependency(judgment: ScheduledTestResult['quality_judgment']) {
+  const d = judgment?.dependency
   const unknown = { status: 'unknown', reason: judgment?.kind === 'jev' ? 'external_grader' : 'not_recorded', observation: null, counts: [] } as const
   if (!d || judgment?.kind !== 'llm') return unknown
   const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -491,9 +528,11 @@ const judgeDependency = computed(() => {
   if (!known || d.status === 'blocked' && judgment.verdict !== 'unknown' ||
     beforeInventory.includes(d.reason) && d.candidate_accounts !== null ||
     d.reason === 'no_candidates' && d.candidate_accounts !== 0 ||
+    d.reason === 'judge_request_failed' && (!d.failed_calls || d.failed_calls + d.budget_deferred_calls !== d.request_calls) ||
+    d.reason === 'judge_budget_deferred' && (!d.budget_deferred_calls || d.failed_calls + d.budget_deferred_calls !== d.request_calls) ||
     d.reason === 'all_slots_busy' && (!d.candidate_accounts || d.busy_accounts !== d.candidate_accounts)) return { ...unknown, reason: 'unsupported' }
   return { status: d.status, reason: d.reason, observation: d, counts: keys.map(key => [key, d[key]] as const) }
-})
+}
 const measurement = computed(() => {
   const value = selectedResult.value?.pelican_config?.quality_measurement
   if (!value) return null
@@ -611,18 +650,27 @@ const detailsLoading = ref(false), answerLoading = ref(false), detailsError = re
 const loadedAnswers = new Map<number, ScheduledTestResult>()
 const identity = () => auth.user ? `${auth.user.id}:${auth.user.role}` : ''
 const refreshing = computed(() => store.rulesLoading || store.operationsLoading)
-const enabledCount = computed(() => plans.value.filter(p => p.enabled).length)
+const enabledCount = computed(() => scopedPlans.value.filter(p => p.enabled).length)
 // 开 BPS 被 403 记录挡住或账号不支持 BPS 时，规则无法自动处理，也列为待处理。
 const attentionActions = new Set(['restore_conflict', 'action_conflict', 'action_error', 'bps_blocked_403', 'bps_unsupported', 'admission_conflict', 'admission_isolation_pending'])
 const attentionCount = computed(() => {
   const latest = new Map<number, QualityOperation>()
-  for (const operation of operations.value) if (!latest.has(operation.plan_id)) latest.set(operation.plan_id, operation)
+  for (const operation of scopedOperations.value) if (!latest.has(operation.plan_id)) latest.set(operation.plan_id, operation)
   return [...latest.values()].filter(op => attentionActions.has(op.quality_action || '')).length
 })
-const selectedPlan = computed(() => plans.value.find(p => p.id === store.selectedPlanId))
+const selectedPlan = computed(() => scopedPlans.value.find(p => p.id === store.selectedPlanId))
+const groupReviewPlan = computed(() => {
+  const plan = selectedPlan.value
+  if (!canCopyRules.value || historyPlan.value || store.rulesError || !plan) return null
+  const action = plan.pelican_config?.quality?.action
+  // A plan may still hold a saved removal after its configured action changed.
+  const linkedConflict = linkedAccountID.value === plan.account_id && linkedPlanID.value === plan.id
+  if (action === 'isolate_models' || action === 'openai_two_fa_admission') return null
+  return action === 'remove_groups' || linkedConflict ? plan.id : null
+})
 const filteredPlans = computed(() => {
   const query = store.search.trim().toLowerCase()
-  return plans.value.filter(p => !query || `${name(p)} ${p.account_id} ${p.id} ${p.model_id} ${p.pelican_config?.rule_name || ''}`.toLowerCase().includes(query))
+  return scopedPlans.value.filter(p => !query || `${name(p)} ${p.account_id} ${p.id} ${p.model_id} ${p.pelican_config?.rule_name || ''}`.toLowerCase().includes(query))
 })
 const allFilteredSelected = computed(() => filteredPlans.value.length > 0 && filteredPlans.value.every(plan => selectedRuleIds.value.includes(plan.id)))
 const someFilteredSelected = computed(() => filteredPlans.value.some(plan => selectedRuleIds.value.includes(plan.id)))
@@ -707,13 +755,14 @@ const bulkSaveHint = computed(() => {
   }
   return ''
 })
-const filteredOperations = computed(() => operations.value.filter(op => {
+const filteredOperations = computed(() => scopedOperations.value.filter(op => {
   if (store.selectedPlanId !== null && op.plan_id !== store.selectedPlanId) return false
   if (store.operationFilter === 'attention') return attentionActions.has(op.quality_action || '')
   if (store.operationFilter === 'passed') return allPassed(op)
   if (store.operationFilter === 'failed') return !allPassed(op)
   return true
 }))
+const operationRows = computed(() => filteredOperations.value.map(operation => ({ operation, outcome: roundResult(operation) })))
 const operationIndex = computed(() => filteredOperations.value.findIndex(op => op.id === detailOperation.value?.id))
 const detailAccountName = computed(() => detailOperation.value?.account_name || (historyPlan.value ? name(historyPlan.value) : ''))
 const detailAction = computed(() => detailOperation.value?.quality_action || selectedResult.value?.quality_action)
@@ -731,11 +780,20 @@ const detailTestModels = computed(() => {
   return cfg?.model_ids?.length ? cfg.model_ids : cfg?.model_id ? [cfg.model_id] : []
 })
 function modelVerdictLabel(model: string) {
-  const verdict = detailOperation.value?.pelican_config?.quality_model_outcomes?.[model]
-  if (verdict) return t({ passed: 'qualityOps.passed', failed: 'qualityOps.roundNotPassed', inconclusive: 'qualityOps.judgeUnknown', skipped: 'qualityOps.skipped' }[verdict])
-  const samples = results.value.filter(result => result.status && result.pelican_config?.model_id === model)
-  if (!samples.length || samples.some(result => !loadedAnswers.has(result.id))) return t('qualityOps.notLoaded')
-  return samples.every(result => result.status === 'success') ? t('qualityOps.passed') : resultLabel(samples.find(result => result.status !== 'success')!)
+  const op = detailOperation.value
+  const verdict = op?.pelican_config?.quality_model_outcomes?.[model]
+  const labels = { passed: 'qualityOps.passed', failed: 'qualityOps.roundNotPassed', inconclusive: 'qualityOps.roundInconclusive', skipped: 'qualityOps.skipped' }
+  if (verdict && Object.prototype.hasOwnProperty.call(labels, verdict)) return t(labels[verdict])
+  // Until all bodies are loaded we don't know which model the remaining samples belong to.
+  if (!op || op.round_complete !== true || comparisonPending(op) || results.value.length !== (op.expected_count ?? op.total_count + (op.skipped_count ?? 0))) return t('qualityOps.roundInconclusive')
+  if (results.value.some(result => !result.status)) return t('qualityOps.notLoaded')
+  const samples = results.value.filter(result => result.pelican_config?.model_id === model)
+  if (!samples.length) return t('qualityOps.roundInconclusive')
+  if (samples.length === 1 && samples[0].status !== 'success') return resultLabel(samples[0])
+  if (samples.some(result => result.status === 'failed' && result.error_message === 'answer_mismatch' && result.quality_judgment?.verdict === 'incorrect')) return t(labels.failed)
+  if (samples.every(result => result.status === 'skipped')) return t(labels.skipped)
+  if (samples.every(result => result.status === 'success' && result.quality_judgment?.verdict === 'correct')) return t(labels.passed)
+  return t(labels.inconclusive)
 }
 function modelCooldownLabel(model: string) {
   if (detailAction.value === 'action_error') return t('qualityOps.cooldownUnconfirmed')
@@ -765,7 +823,12 @@ function allPassed(op: QualityOperation) {
 function roundResult(op: QualityOperation) {
   const key = op.status === 'skipped' ? 'skipped' : op.round_complete === false ? 'roundIncomplete' :
     comparisonPending(op) ? 'outcomes.comparison_pending' : allPassed(op) ? 'roundPassed' : op.quality_action === 'inconclusive' ? 'roundInconclusive' : 'roundNotPassed'
-  return { label: t(`qualityOps.${key}`),
+  // History projects the latest sample, not a common cause across the round.
+  const single = key === 'roundInconclusive' && op.round_complete === true && op.total_count === 1 && op.passed_count === 0 &&
+    !op.skipped_count && !op.quality_429_streak && (op.expected_count == null || op.expected_count === 1) &&
+    op.result_ids?.length === 1 && op.result_ids[0] === op.id
+  const issue = single ? sampleIssue(op) : null
+  return { label: t(`qualityOps.${issue ?? key}`),
     className: key === 'roundPassed' ? 'test-passed' : key === 'roundNotPassed' ? 'test-other' : 'test-neutral',
     icon: key === 'roundPassed' ? 'checkCircle' as const : key === 'roundNotPassed' ? 'exclamationCircle' as const : 'infoCircle' as const }
 }
@@ -779,7 +842,7 @@ function bpsTrigger(policy?: QualityBPSPolicy) {
 function policyTarget(quality?: QualityPolicy) {
   if (quality?.action === 'openai_two_fa_admission') return t('autoConfig.admission.title')
   if (quality?.action === 'observe_only') return t('qualityOps.observeOnly')
-  if (quality && qualityUsesGroups(quality.action)) return quality.remove_group_ids.map(id => groupNames.value[id] || `#${id}`).join(' / ')
+  if (quality && qualityUsesGroups(quality.action)) return quality.remove_group_ids?.map(id => groupNames.value[id] || `#${id}`).join(' / ') || '—'
   if (quality?.action === 'remove_models') return `${t('qualityOps.cooldownTargets')}: ${(quality.remove_models || []).join(' / ')}`
   if (quality?.action !== 'enable_bps') return t('qualityOps.disableSchedulingShort')
   const trigger = bpsTrigger(quality.bps)
@@ -829,17 +892,47 @@ function actionExplanation(action: string) {
 const probeLabels: Record<StateProbeVerdict, string> = { healthy: 'qualityOps.probeHealthy', degraded: 'qualityOps.probeDegraded', inconclusive: 'qualityOps.probeInconclusive' }
 function isProbePlan(plan: ScheduledTestPlan) { return plan.pelican_config?.question_kind === STATE_PROBE_QUESTION }
 function isProbeResult(result: ScheduledTestResult) { return result.pelican_config?.question_kind === STATE_PROBE_QUESTION }
+function sampleIssue(result: ScheduledTestResult) {
+  const cfg = result.pelican_config, judgment = result.quality_judgment
+  if (result.status !== 'failed' || !cfg?.quality || (cfg.question_kind !== 'candy' && cfg.question_kind !== 'random_reasoning') ||
+    cfg.quality_429_streak || result.budget_deferral) return null
+  if (judgment?.budget_deferral) {
+    const denial = readProbeDeferral(judgment.budget_deferral)
+    if (!denial.reasonKey || denial.pluginUnmetered || cfg.quality_http_status || judgment.verdict !== 'unknown') return null
+    if (judgment.reason === 'answer_budget_deferred') {
+      return result.error_message === judgment.reason && !result.response_text && !judgment.kind && !judgment.dependency ? 'answerDeferred' : null
+    }
+    if (judgment.reason !== 'judge_budget_deferred' || result.error_message !== 'judge_inconclusive') return null
+    if (judgment.kind === 'jev') return judgment.dependency ? null : 'gradingDeferred'
+    const dependency = readJudgeDependency(judgment)
+    return dependency.status === 'blocked' && dependency.reason === judgment.reason ? 'gradingDeferred' : null
+  }
+  if (!judgment) {
+    if (result.response_text || result.error_message === 'answer_mismatch' || result.error_message === 'answer_budget_deferred' || isJudgeInconclusive(result)) return null
+    if (cfg.quality_http_status === 402) return 'answerPaymentRequired'
+    if (cfg.quality_http_status === 503) return 'answerUnavailable'
+    return null
+  }
+  if (cfg.quality_http_status || result.error_message !== 'judge_inconclusive') return null
+  const dependency = readJudgeDependency(judgment)
+  if (dependency.status !== 'blocked') return null
+  if (dependency.reason === 'no_candidates' && judgment.reason === 'judge_no_available_account') return 'noGrader'
+  if (dependency.reason === 'judge_request_failed' && judgment.reason === 'judge_request_failed') return 'gradingFailed'
+  return null
+}
 function resultLabel(result: ScheduledTestResult) {
-  if (isJudgeBudgetDeferred(result)) return t('qualityOps.judgeBudgetDeferred')
+  if (!result.status) return t('qualityOps.notLoaded')
+  if (isJudgeBudgetDeferred(result)) return t(`qualityOps.${sampleIssue(result) ?? 'judgeBudgetDeferred'}`)
   if (result.pelican_config?.quality_429_streak) return rateLimitLabel(result.pelican_config.quality_429_streak)
   if (result.status === 'skipped') return t(result.error_message === 'model_catalog_unavailable' ? 'qualityOps.catalogUnavailable' : result.error_message === 'model_unavailable' ? 'qualityOps.modelUnavailableSkipped' : 'qualityOps.modelUnsupportedSkipped')
-  if (!result.status) return t('qualityOps.notLoaded')
   if (result.pelican_config?.question_kind === 'ciallo') {
     if (result.quality_judgment?.kind === 'ciallo') return judgmentReason(result)
     return t('qualityOps.ciallo.unassessable')
   }
   const verdict = stateProbeVerdict(result)
   if (verdict) return t(probeLabels[verdict])
+  const issue = sampleIssue(result)
+  if (issue) return t(`qualityOps.${issue}`)
   if (isJudgeInconclusive(result)) return t('qualityOps.judgeUnknown')
   return t(result.status === 'success' ? 'qualityOps.passed' : result.error_message === 'answer_mismatch' ? 'qualityOps.wrongAnswer' : 'qualityOps.requestError')
 }
@@ -853,7 +946,6 @@ function rateLimitLabel(n: number) {
 }
 // 探针「无法判断」不是账号问题，用中性色，避免和降智混在一起。
 function resultTextClass(result: ScheduledTestResult) {
-  if (isJudgeBudgetDeferred(result)) return 'text-gray-500 dark:text-gray-400'
   if (!result.status) return 'text-gray-400'
   if (result.status === 'skipped') return 'text-gray-500 dark:text-gray-400'
   if (stateProbeVerdict(result) === 'inconclusive') return 'text-gray-500'
@@ -862,7 +954,6 @@ function resultTextClass(result: ScheduledTestResult) {
 }
 function resultTone(result: ScheduledTestResult) {
   if (!result.status || isJudgeInconclusive(result)) return 'tone-neutral'
-  if (isJudgeBudgetDeferred(result)) return 'tone-neutral'
   if (result.status === 'skipped') return 'tone-neutral'
   if (stateProbeVerdict(result) === 'inconclusive') return 'tone-neutral'
   return result.status === 'success' ? 'tone-success' : 'tone-danger'
@@ -976,15 +1067,17 @@ async function selectMatchingAccounts() {
   finally { if (request === accountSelectionRequest) selectingAccounts.value = false }
 }
 function newPlan() {
-  if (busy.value) return
+  if (busy.value || linkBlocked.value) return
   resetReuse()
   copying.value = false; copySourceAccountId.value = null; savingPreset.value = false; editingPreset.value = null; presetName.value = ''
   sourceAccountId.value = sourceRuleId.value = selectedPresetId.value = ''
   bulkEditing.value = false; bulkRuleIds.value = []; bulkFields.value = []; bulkProgress.value = ''
   closeDetails(); invalidateAccountRequests(); error.value = ''; editing.value = null; editingTemplate.value = null; form.value = defaults()
   selectedAccounts.value = []; search.value = ''; accountGroup.value = ''; accountType.value = ''
-  accountStatuses.value = ['active']; accountScope.value = 'all'
-  showForm.value = true; initialForm.value = formSnapshot(); void searchAccounts()
+  accountStatuses.value = ['active']; accountScope.value = linkedAccountID.value ? 'manual' : 'all'
+  if (linkedAccountID.value) selectedAccounts.value = [linkedAccountID.value]
+  showForm.value = true; initialForm.value = formSnapshot()
+  if (!linkedAccountID.value) void searchAccounts()
   if (!groups.value.length) void store.refreshGroups()
 }
 function reusedForm(rule: Pick<ScheduledTestPlan, 'model_id' | 'cron_expression' | 'enabled' | 'max_results' | 'pelican_config'>): ReturnType<typeof defaults> {
@@ -1008,7 +1101,9 @@ function copyRule(plan: ScheduledTestPlan) {
     sourceAccountId.value = String(plan.account_id); sourceRuleId.value = String(plan.id)
     form.value = next
     selectedAccounts.value = [plan.account_id]; accountStatuses.value = []; accountScope.value = 'manual'
-    initialForm.value = formSnapshot(); void searchAccounts(); void loadJudgeModels()
+    initialForm.value = formSnapshot()
+    if (!linkedAccountID.value) void searchAccounts()
+    void loadJudgeModels()
   } catch (cause) { error.value = t(cause instanceof Error ? cause.message : 'qualityOps.copyUnsupported') }
 }
 function saveRuleAsPreset(plan: ScheduledTestPlan) {
@@ -1091,7 +1186,7 @@ function editTemplate(tpl: QualityRuleTemplate) {
 }
 function editSelectedRules() {
   if (busy.value || selectedRulesPending.value) return
-  const selected = plans.value.filter(plan => selectedRuleIds.value.includes(plan.id) && plan.pelican_config?.quality?.action !== 'openai_two_fa_admission')
+  const selected = scopedPlans.value.filter(plan => selectedRuleIds.value.includes(plan.id) && plan.pelican_config?.quality?.action !== 'openai_two_fa_admission')
   // Start from the first selected rule for convenience, but no field is applied
   // until explicitly checked. The request builder preserves each other value.
   if (selected.length) edit(selected[0])
@@ -1114,7 +1209,7 @@ watch(() => form.value.pelican_config.quality.action, (next, prev) => {
   if (applyingReuse.value || copying.value || savingPreset.value || editing.value || editingTemplate.value || bulkEditing.value) return
   if (next === 'enable_bps' || prev === 'enable_bps') form.value.pelican_config.quality.auto_restore = next === 'enable_bps'
   if (next === 'observe_only') form.value.pelican_config.quality.auto_restore = false
-  selectedAccounts.value = selectedAccounts.value.filter(id => !existingAccountIds.value.has(id))
+  if (!linkedAccountID.value) selectedAccounts.value = selectedAccounts.value.filter(id => !existingAccountIds.value.has(id))
 }, { flush: 'sync' })
 function useCandy() { form.value.pelican_config.prompt = CANDY_PROMPT; form.value.pelican_config.quality.expected_answer = '21' }
 function selectQuestionKind() {
@@ -1125,7 +1220,7 @@ function selectQuestionKind() {
     config.parallel_count = 1
     config.model_ids = []
     if (!copying.value && !editing.value && !editingTemplate.value && !bulkEditing.value && form.value.cron_expression === defaults().cron_expression) form.value.cron_expression = DEFAULT_STATE_PROBE_CRON
-    if (!editing.value && !editingTemplate.value && !bulkEditing.value) selectedAccounts.value = selectedAccounts.value.filter(id => { const account = knownAccounts.get(id); return account && supportsStateProbeAccount(account) })
+    if (!linkedAccountID.value && !editing.value && !editingTemplate.value && !bulkEditing.value) selectedAccounts.value = selectedAccounts.value.filter(id => { const account = knownAccounts.get(id); return account && supportsStateProbeAccount(account) })
     return
   }
   // Switching auto-BPS rules to candy means observing BPS, not controlling it.
@@ -1192,7 +1287,11 @@ function editPreset() {
   } catch (cause) { error.value = t(cause instanceof Error ? cause.message : 'qualityOps.copyUnsupported') }
 }
 async function save() {
-  if (busy.value || ownershipWorking.value || selectingAccounts.value) return
+  if (busy.value || ownershipWorking.value || selectingAccounts.value || linkBlocked.value) return
+  if (linkedAccountID.value && !editing.value && !savingPreset.value && (accountScope.value !== 'manual' ||
+    selectedAccounts.value.length !== 1 || selectedAccounts.value[0] !== linkedAccountID.value || existingAccountIds.value.has(linkedAccountID.value))) {
+    error.value = t('qualityOps.copyAccountConflict'); return
+  }
   if ((copying.value || savingPreset.value) && !canCopyRules.value) { error.value = t(savingPreset.value ? 'qualityOps.reusePermission' : 'qualityOps.copyPermission'); return }
   if (editing.value && ownershipBlocked.value) { error.value = t('qualityOps.scopeConflictHelp'); return }
   if (bulkEditing.value) { await saveBulkRules(); return }
@@ -1252,7 +1351,7 @@ async function save() {
         const account = knownAccounts.get(id)
         // The copied account can be outside the current picker page. Let the
         // create API validate it without fetching credential-bearing details.
-        return account ? !supportsStateProbeAccount(account) : !copying.value || id !== copySourceAccountId.value
+        return account ? !supportsStateProbeAccount(account) : id !== linkedAccountID.value && (!copying.value || id !== copySourceAccountId.value)
       })) throw new Error(t('qualityOps.probeAccountUnsupported'))
     }
     const body = payload()
@@ -1449,12 +1548,11 @@ function isJudgeBudgetDeferred(result: ScheduledTestResult) {
   return judgment?.verdict === 'unknown' && (judgment.reason === 'judge_budget_deferred' || judgment.reason === 'answer_budget_deferred')
 }
 function judgeBudgetExplanation(result: ScheduledTestResult) {
-  const denial = result.quality_judgment?.budget_deferral
-  const reasons = ['request_limit', 'recovery_reserve', 'concurrency_limit', 'budget_unavailable']
-  const reason = denial && reasons.includes(denial.reason) ? denial.reason : 'budget_unavailable'
-  const prefix = 'admin.settings.upstreamBillingProbe.budget'
-  const retryAt = typeof denial?.retry_at === 'string' ? Date.parse(denial.retry_at) : NaN
-  return `${t(`${prefix}.${reason}`)} ${Number.isFinite(retryAt) ? t(`${prefix}.retryAt`, { value: new Date(retryAt).toISOString() }) : t('qualityOps.judgeBudgetRetryUnknown')}`
+  const { reasonKey, retryAt, pluginUnmetered } = readProbeDeferral(result.quality_judgment?.budget_deferral)
+  const reason = t(reasonKey || 'admin.settings.upstreamBillingProbe.budget.budget_unavailable')
+  if (pluginUnmetered) return `${reason} ${t('modelTrace.pluginMeteringResume')}`
+  const retry = retryAt ? t('admin.settings.upstreamBillingProbe.budget.retryAt', { value: new Date(retryAt).toLocaleString() }) : t('qualityOps.judgeBudgetRetryUnknown')
+  return `${reason} ${retry}`
 }
 function selectJudgeKind(event: Event) {
   const judge = form.value.pelican_config.quality.judge
@@ -1485,7 +1583,10 @@ async function history(plan: ScheduledTestPlan) {
 async function operationDetails(operation: QualityOperation) {
   closeDetails(); detailOperation.value = operation
   historyPlan.value = plans.value.find(p => p.id === operation.plan_id) || { id: operation.plan_id, account_id: operation.account_id, account_name: operation.account_name } as ScheduledTestPlan
-  results.value = operation.result_ids.map(id => ({ ...operation, id, status: '', error_message: '', response_text: '' }))
+  results.value = operation.result_ids.map(id => ({
+    id, plan_id: operation.plan_id, status: '', error_message: '', response_text: '', latency_ms: 0,
+    started_at: '', finished_at: '', created_at: ''
+  }))
   if (results.value[0]) await selectResult(results.value[0])
 }
 async function selectResult(result: ScheduledTestResult) {
@@ -1510,11 +1611,25 @@ function retryDetails() {
 }
 function navigateOperation(offset: number) { const next = filteredOperations.value[operationIndex.value + offset]; if (next) void operationDetails(next) }
 watch(() => identity(), () => { resetReuse(); error.value = notice.value = ''; closeDetails(); showForm.value = false; copying.value = false; copySourceAccountId.value = null; savingPreset.value = false; editingPreset.value = null; presetName.value = ''; sourceAccountId.value = sourceRuleId.value = selectedPresetId.value = ''; discardPrompt.value = false; deleteTargets.value = []; deleteError.value = deleteProgress.value = ''; editingTemplate.value = null; templateDeleteTarget.value = null; templatePending.value = {}; accounts.value = []; knownAccounts.clear(); selectedRuleIds.value = []; bulkRuleIds.value = []; bulkEditing.value = false; accountRequest++; judgeModelsRequest++ })
-const operationsRoute = useRoute()
+function scopeRules() {
+  const plan = linkedPlanID.value
+  if (plan || linkedAccountID.value !== null) {
+    store.search = ''; store.operationFilter = 'all'
+    store.selectedPlanId = plan && plan > 0 ? plan : null
+  }
+}
+watch([linkedAccountID, linkedPlanID, linkBlocked], () => {
+  closeDetails(); showForm.value = false; selectedRuleIds.value = []; deleteTargets.value = []
+  templateDeleteTarget.value = null; discardPrompt.value = false; store.selectedPlanId = null; scopeRules()
+})
 onMounted(() => {
-  const planId = Number(operationsRoute?.query.plan_id)
-  if (Number.isSafeInteger(planId) && planId > 0) store.selectedPlanId = planId
-  void load()
+  scopeRules()
+  const pos = journey.position()
+  void load().then(() => {
+    if (alive && pos?.plan && scopedPlans.value.some(plan => plan.id === pos.plan && plan.account_id === pos.account)) {
+      void focusAccountLink(`quality-plan-${pos.plan}`)
+    }
+  })
   poll = setInterval(() => { if (document.visibilityState === 'visible' && !refreshing.value && !deleting.value) { void store.refreshRules(); void store.refreshOperations() } }, 30_000)
 })
 onBeforeUnmount(() => { alive = false; accountSelectionRequest++; detailRequest++; answerRequest++; accountRequest++; judgeModelsRequest++; if (poll) clearInterval(poll); loadedAnswers.clear() })

@@ -132,6 +132,60 @@ func TestOpenAISSEScannerTimingBoundsPendingData(t *testing.T) {
 	}
 }
 
+func TestOpenAIBufferedResponseCacheBeforeConversion(t *testing.T) {
+	const body = `{"id":"resp_cache","object":"response","status":"completed","model":"fixture","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":10,"output_tokens":2,"input_tokens_details":{"cached_tokens":7}}}`
+	const terminal = `data: {"type":"response.completed","response":` + body + `}` + "\n\n"
+	const delta = `data: {"type":"response.output_text.delta","delta":"OK"}` + "\n\n"
+	for _, tc := range []struct{ name, wire, status string }{
+		{"plain", body, "observed"},
+		{"buffered", delta + terminal + "data: [DONE]\n\n", "observed"},
+		{"event_name", "event: response.done\ndata: {\"response\":" + body + "}\n\n", "observed"},
+		{"two_terminals", terminal + terminal, "not_collected"},
+		{"late_output", terminal + delta, "not_collected"},
+		{"earlier_failure", "data: {\"type\":\"response.failed\"}\n\n" + terminal, "not_collected"},
+		{"ambiguous_usage", strings.Replace(terminal, `"response":`, `"usage":{},"response":`, 1), "not_collected"},
+	} {
+		for _, pass := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/passthrough=%t", tc.name, pass), func(t *testing.T) {
+				collector := requesttiming.New(time.Now(), 0)
+				ctx := requesttiming.With(t.Context(), collector)
+				req, _ := requesttiming.StartAttempt(httptest.NewRequestWithContext(ctx, "POST", "/v1/responses", nil), 1, 0)
+				stale, _ := requesttiming.StartTransport(req)
+				actual, tr := requesttiming.StartTransport(req)
+				resp := &http.Response{StatusCode: 200, Request: actual, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.wire))}
+				if tc.name != "plain" {
+					resp.Header.Set("Content-Type", "text/event-stream")
+				}
+				tr.Response(resp, nil)
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = req
+				svc := &OpenAIGatewayService{cfg: &config.Config{}}
+				account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+				var err error
+				if pass {
+					_, err = svc.handleNonStreamingResponsePassthrough(stale.Context(), resp, c, account, "fixture", "fixture")
+				} else {
+					_, err = svc.handleNonStreamingResponse(stale.Context(), resp, c, account, "fixture", "fixture")
+				}
+				require.NoError(t, err)
+				require.NoError(t, resp.Body.Close())
+				require.Contains(t, w.Body.String(), "resp_cache")
+				collector.Finish(w.Code, false)
+				collector.WhenFinished(func(s requesttiming.Snapshot) {
+					require.Nil(t, s.Attempts[1].CacheUsage)
+					v := requesttiming.DeriveContentObservation(s)
+					require.Equal(t, tc.status, v.Cache.Status)
+					require.Nil(t, v.OutputRate.TokensPerSecond)
+					if tc.status == "observed" {
+						require.EqualValues(t, 7, *v.Cache.ReadTokens)
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestOpenAISSEScannerTextTimingOversizedCapture(t *testing.T) {
 	collector := requesttiming.New(time.Now(), 0)
 	req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(requesttiming.With(t.Context(), collector))

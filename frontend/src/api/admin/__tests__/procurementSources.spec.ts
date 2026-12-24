@@ -6,7 +6,7 @@ import { previewProcurementManagement, saveProcurementManagement } from '../proc
 import { sourceTrafficFixture } from './sourceTraffic.fixture'
 import { upstreamCacheResult, upstreamMessagesCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
-import { listProcurementSources, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
+import { listProcurementClaims, listProcurementSources, reviewProcurementRegistration, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
 
 vi.mock('../../client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
 export const sourceFixture = (): ProcurementSourceMapping => ({
@@ -401,6 +401,17 @@ describe('exact saved source monitoring identity', () => {
     if (['valid', 'zero-cache', 'unknown-cache', 'interrupted', 'no_samples', 'scope_not_covered', 'query_failed'].includes(mode)) expect((await read).result.qualification).toBe('not_evaluated')
     else await expect(read).rejects.toThrow('Invalid source traffic observation')
   })
+  it.each([
+    { hit_attempts: 0, attempt_hit_rate: 0 }, { read_tokens: 0, token_read_rate: 0 },
+    { hit_attempts: 0, read_tokens: 0, token_read_rate: 1e-12, attempt_hit_rate: 0 },
+    { observed_attempts: 2, unknown_attempts: 0, coverage: 1, attempt_hit_rate: .5, read_tokens: 1000, token_read_rate: 1 },
+  ])('does not promote contradictory hit counts in source monitoring: %j', async change => {
+    const data = monitoringFixture(), traffic = sourceTrafficFixture(data.observed_at)
+    Object.assign(traffic.stats!.raw_cache, change)
+    data.results[0]!.traffic_observation = traffic
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    await expect(readProcurementSourceMonitoring(sourceFixture(), evidenceFixture().models.entries[0]!, true)).rejects.toThrow('Invalid source traffic observation')
+  })
   it('accepts only a historical sample of the fixed tool scope, preserving mapped model and no admission', async () => {
     const { data, r, entry } = toolMonitoringFixture()
     vi.mocked(apiClient.post).mockResolvedValue({ data })
@@ -663,6 +674,36 @@ describe('administrator-only source declaration contract', () => {
     expect((await listProcurementSources(params, signal)).items[0]?.external_group_id).toBe('9007199254740993')
     expect(apiClient.get).toHaveBeenCalledWith('/admin/upstream-procurement/source-mappings', { params, signal })
   })
+  it('requires a consistent station page, filter, site and detail receipt even for empty problems', async () => {
+    const query = { search: 'Supplier', platform: 'openai', page: 1, page_size: 20, view: 'problems' as const, site_id: 2, site_page: 1 }
+    const site = { id: 2, code: 'supplier-a', name: 'Supplier A', platforms: ['openai'], groups: 2, rows: 21, pending: 19, paused: 1, problems: 1 }
+    const inventory = { problems_only: true, platform: 'openai', site_id: 2, site_page: 1, site_count: 22, rows: 42, problem_sites: 1, problems: 1, sites: [site] }
+    const good = { ...page(), inventory, items: [{ ...sourceFixture(), conclusion: 'review_required' }] }
+    const get = vi.mocked(apiClient.get)
+    get.mockResolvedValueOnce({ data: good })
+    expect((await listProcurementSources(query)).inventory?.rows).toBe(42)
+    for (const bad of [page(), { ...good, total: 22 }, { ...good, items: [] }, { ...good, items: [sourceFixture()] },
+      ...[{ site_id: 3 }, { site_page: 2 }, { platform: 'gemini' }, { problems_only: false }, { site_count: 43 }, { rows: 41 }, { problems: 0 }, { sites: [] },
+        { sites: [site, site] }, { sites: [{ ...site, id: 3 }] }, { sites: [{ ...site, platforms: ['gemini'] }] }, { sites: [{ ...site, paused: 0 }] }]
+        .map(patch => ({ ...good, inventory: { ...inventory, ...patch } })),
+      ...[{ site_id: 3 }, { site_name: 'Other' }, { platform: 'gemini' }].map(patch => ({ ...good, items: [{ ...good.items[0], ...patch }] }))]) {
+      get.mockResolvedValueOnce({ data: bad })
+      await expect(listProcurementSources(query)).rejects.toThrow()
+    }
+    const empty = { ...page(), total: 0, items: [] }
+    const problems = { ...query, site_id: undefined, site_page: undefined }
+    get.mockResolvedValueOnce({ data: empty })
+    await expect(listProcurementSources(problems)).rejects.toThrow()
+    get.mockResolvedValueOnce({ data: { ...empty, inventory: { ...inventory, site_id: 0, site_page: 0, problems: 0, problem_sites: 0, sites: [] } } })
+    expect((await listProcurementSources(problems)).inventory?.site_count).toBe(22)
+    get.mockResolvedValueOnce({ data: page() })
+    expect((await listProcurementSources({ ...problems, view: 'sites' })).inventory).toBeUndefined()
+    get.mockClear()
+    for (const patch of [{ site_id: 0 }, { site_page: undefined }, { local_group_id: 4 }, { view: undefined }]) {
+      await expect(listProcurementSources({ ...query, ...patch })).rejects.toThrow()
+    }
+    expect(get).not.toHaveBeenCalled()
+  })
   it('requires the requested local group receipt even for an empty source page', async () => {
     const params = { search: '', platform: 'openai', page: 1, page_size: 20, local_group_id: 7 }
     const empty = { ...page(), items: [], total: 0 }
@@ -692,6 +733,17 @@ describe('administrator-only source declaration contract', () => {
     expect(validProcurementSourcePage(next)).toBe(false)
     await expect(listProcurementSources({ search: '', platform: '', page: 1, page_size: 20 })).rejects.toThrow()
   })
+  it('requires an exact reviewed scope, version and action before offering to join a local group', async () => {
+    const target = { account_id: 1, local_group_id: 9, platform: 'openai' }
+    const data = { ...target, action: 'join', mixed: false, version_key: 'a'.repeat(64) }
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data })
+    expect(await reviewProcurementRegistration(target)).toEqual(data)
+    expect(apiClient.get).toHaveBeenCalledWith('/admin/upstream-procurement/source-mappings', { params: { view: 'registration', ...target }, signal: undefined })
+    for (const patch of [{ account_id: 7 }, { local_group_id: 8 }, { platform: 'anthropic' }, { action: 'approve' }, { action: 'registered' }, { mixed: null }, { mixed: true, action: 'declare' }, { mapping_id: 7 }, { version_key: '' }, { action: 'sales' }]) {
+      vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { ...data, ...patch } })
+      await expect(reviewProcurementRegistration(target)).rejects.toThrow()
+    }
+  })
   it('checks single-row identity and revision after writes', async () => {
     const item = sourceFixture()
     const command = { version: 1 as const, site_code: item.site_code, site_name: item.site_name, platform: item.platform, external_group_id: item.external_group_id, external_group_name: item.external_group_name, local_group_id: item.local_group_id, account_id: item.account_id, confirm: true as const }
@@ -712,5 +764,52 @@ describe('administrator-only source declaration contract', () => {
   it('accepts an explicitly unmapped group only as blocked, not a source account', () => {
     expect(validProcurementSourceMapping({ ...sourceFixture(), id: 0, account_id: 0, revision: 0, conclusion: 'blocked' })).toBe(true)
     expect(validProcurementSourceMapping({ ...sourceFixture(), id: 0, account_id: 9, revision: 0 })).toBe(false)
+  })
+})
+
+describe('exact claim roster', () => {
+  const waiting = { account_id: 2, name: 'A', platform: 'openai', catalog_supported: true }
+  const claimed = { ...waiting, account_id: 1, mapping_id: 3, site_code: 'a', site_name: 'Supplier', external_group_id: '00042' }
+  const missing = { account_id: 99 }
+  it('preserves order, missing accounts and original fixed group IDs', async () => {
+    const items = [waiting, claimed, missing]
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { version: 1, items } })
+    expect(await listProcurementClaims([2, 1, 99])).toEqual(items)
+    expect(apiClient.get).toHaveBeenCalledWith('/admin/upstream-procurement/source-mappings', { params: { view: 'claims', ids: '2,1,99' }, signal: undefined })
+  })
+  it('rejects old, reordered, extra or partial rows', async () => {
+    for (const items of [[claimed, waiting], [waiting], [waiting, missing], [waiting, claimed, missing], [waiting, { ...claimed, site_code: '' }], [waiting, { ...claimed, mapping_id: undefined }], [waiting, { ...claimed, external_group_id: 42 }]]) {
+      vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { version: 1, items } })
+      await expect(listProcurementClaims([2, 1])).rejects.toThrow()
+    }
+    for (const ids of [[], [1,1], [0], [Number.MAX_SAFE_INTEGER + 1], Array.from({ length: 101 }, (_, i) => i + 1)]) {
+      await expect(listProcurementClaims(ids)).rejects.toThrow()
+    }
+  })
+})
+
+
+describe('model performance history contract', () => {
+  it.each(['valid', 'old-server', 'query_failed', 'scope_not_covered', 'out-of-order', 'extra', 'future', 'more-than-100', 'bad-state', 'bad-kind', 'failed-with-sample', 'long-window', 'registration'])('validates %s', async mode => {
+    const data = monitoringFixture(), row = data.results[0]!, item = sourceFixture(), end = data.observed_at
+    const start = new Date(Date.parse(end) - 3600000).toISOString()
+    const point = { kind: 'candy', state: 'pass', started_at: end } as const
+    row.performance_observation = { version: 1, status: 'ready', window_from: start, window_until: end, unscoped: 0, points: [point] }
+    const value = row.performance_observation
+    if (mode === 'old-server') delete row.performance_observation
+    if (mode === 'scope_not_covered' || mode === 'query_failed') { value.status = mode; value.points = [] }
+    if (mode === 'out-of-order') value.points.push({ ...point, started_at: start })
+    if (mode === 'extra') Object.assign(point, { prompt: 'private' })
+    if (mode === 'future') Object.assign(point, { started_at: new Date(Date.parse(end) + 5000).toISOString() })
+    if (mode === 'more-than-100') value.points = Array(101).fill(point)
+    if (mode === 'bad-state') Object.assign(point, { state: ['pass'] })
+    if (mode === 'bad-kind') Object.assign(point, { kind: 'tool_call' })
+    if (mode === 'failed-with-sample') value.status = 'query_failed'
+    if (mode === 'long-window') value.window_from = new Date(Date.parse(end) - 86401000).toISOString()
+    if (mode === 'registration') item.updated_at = end
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = readProcurementSourceMonitoring(item, evidenceFixture().models.entries[0]!, true)
+    if (['valid', 'old-server', 'query_failed', 'scope_not_covered'].includes(mode)) await expect(read).resolves.toBeTruthy()
+    else await expect(read).rejects.toThrow('Invalid source model performance observation')
   })
 })

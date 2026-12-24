@@ -21,6 +21,82 @@ function panel(locale = 'zh') {
 beforeEach(() => { vi.mocked(getMonitoringProbeBudget).mockResolvedValue({ settings } as any); vi.mocked(previewMonitoringProbeCoverage).mockResolvedValue(coverage() as any) })
 afterEach(() => vi.resetAllMocks())
 describe('native account plan budget preview', () => {
+
+  it.each(['zh', 'en'])('shows a 25-minute gap in an affordable half-hour cache schedule in %s', async locale => {
+    const data = coverage()
+    const input = { ...draft, cron_expression: '*/30 * * * *', pelican_config: { question_kind: 'upstream_cache', parallel_count: 1,
+      cache_probe_evidence_valid_for_seconds: 300, cache_probe: { model: 'model-a', intervals_ms: [0], prefix_blocks: 16, timeout_seconds: 10 } } }
+    Object.assign(data.plan_change, { matching_schedules: 2, evidence_cadence: { version: 1, basis: 'scheduled_starts', cron_expression: input.cron_expression,
+      status: 'gap', window_start: data.observed_at, window_end: '2026-11-21T12:00:00Z', valid_for_seconds: 300, max_gap_seconds: 1800, next_run_at: '2026-11-20T12:30:00Z' } })
+    vi.mocked(previewMonitoringProbeCoverage).mockResolvedValue(data as any)
+    const w = panel(locale)
+    await w.setProps({ draft: input as any }); await w.get('button').trigger('click'); await flushPromises()
+    const result = w.get('[data-testid="plan-budget-result"]')
+    expect(result.get('[data-testid="plan-budget-gap"]').text()).toMatch(locale === 'zh' ? /25\s*分钟/ : /25\s*min/)
+    expect(result.get('[data-testid="plan-budget-similar"]').text()).toContain('2')
+    expect(result.get('[data-testid="plan-budget-proposed"]').text()).toBe('72')
+    expect(result.get('details').attributes('open')).toBeUndefined()
+    expect(previewMonitoringProbeCoverage).toHaveBeenCalledTimes(1)
+    await w.setProps({ draft: { ...input, enabled: false } as any })
+    expect(w.find('[data-testid="plan-budget-gap"]').exists()).toBe(false)
+    expect(w.find('[data-testid="plan-budget-similar"]').exists()).toBe(false)
+    w.unmount()
+  })
+  it.each([
+    ['no_other_account', '没有其他账号'], ['judge_group_unavailable', '判题组不存在或已停用'],
+    ['judge_model_not_allowed', '不支持所选判题模型'], ['incomplete', '成员未查全'], ['untrusted', '判题条件未核对']
+  ])('explains %s without changing the estimated budget or judging the answer', async (warning, expected) => {
+    const data = coverage()
+    Object.assign(data.plan_change, { judge_warning: warning })
+    vi.mocked(previewMonitoringProbeCoverage).mockResolvedValueOnce(data as any)
+    const w = panel()
+    const input = { ...draft, pelican_config: { question_kind: 'candy', quality: { judge: { group_id: 3, model_id: 'judge-a' } } } }
+    await w.setProps({ draft: input as any }); await w.get('button').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="plan-budget-judge"]').text()).toContain(expected)
+    expect(w.text()).not.toContain('untrusted')
+    expect(w.get('[data-testid="plan-budget-proposed"]').text()).toBe('72')
+    await w.setProps({ draft: { ...draft, model_id: 'model-b' } })
+    expect(w.find('[data-testid="plan-budget-judge"]').exists()).toBe(false)
+    w.unmount()
+  })
+  it.each(['old-server', 'jev', 'disabled', 'unrelated'])('does not infer a judge issue or availability for %s', async mode => {
+    const data = coverage()
+    const enabled = mode !== 'disabled'
+    if (mode !== 'old-server') Object.assign(data.plan_change, { judge_warning: 'no_other_account', enabled })
+    vi.mocked(previewMonitoringProbeCoverage).mockResolvedValueOnce(data as any)
+    const judge = mode === 'jev' ? { kind: 'jev', group_id: 0 } : { kind: 'llm', group_id: 3, model_id: 'grader' }
+    const w = panel('en')
+    const input = mode === 'unrelated' ? draft : { ...draft, enabled, pelican_config: { question_kind: 'candy', quality: { judge } } }
+    await w.setProps({ draft: input as any }); await w.get('button').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="plan-budget-judge"]').exists()).toBe(false)
+    expect(w.get('[data-testid="plan-budget-proposed"]').text()).toBe('72')
+    w.unmount()
+  })
+  it.each([[3541, '59 sec'], [1800, '30 min'], [3600, '1 hr']] as const)('uses the duration of the gap rather than the start interval for lifetime %s', async (lifetime, expected) => {
+    const data = coverage(), seconds = lifetime === 3600 ? 7200 : 3600
+    const input = { ...draft, cron_expression: seconds === 7200 ? '0 */2 * * *' : draft.cron_expression,
+      pelican_config: { question_kind: 'tool_call', parallel_count: 1, tool_call_evidence_valid_for_seconds: lifetime } }
+    Object.assign(data.plan_change, { evidence_cadence: { version: 1, basis: 'scheduled_starts', cron_expression: input.cron_expression,
+      status: 'gap', window_start: data.observed_at, window_end: '2026-11-21T12:00:00Z', valid_for_seconds: lifetime, max_gap_seconds: seconds,
+      next_run_at: seconds === 7200 ? '2026-11-20T14:00:00Z' : '2026-11-20T13:00:00Z' } })
+    vi.mocked(previewMonitoringProbeCoverage).mockResolvedValueOnce(data as any)
+    const w = panel('en'); await w.setProps({ draft: input }); await w.get('button').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="plan-budget-gap"]').text()).toContain(expected)
+    w.unmount()
+  })
+  it.each([0, -1, 1.2, '3', null])('hides invalid or absent matching count %s and rejects contradictory cache periods', async matching => {
+    const data = coverage()
+    Object.assign(data.plan_change, { matching_schedules: matching, evidence_cadence: { version: 1, basis: 'scheduled_starts', cron_expression: draft.cron_expression,
+      status: 'gap', window_start: data.observed_at, window_end: '2026-11-21T12:00:00Z', valid_for_seconds: 59, max_gap_seconds: 3600, next_run_at: '2026-11-20T13:00:00Z' } })
+    vi.mocked(previewMonitoringProbeCoverage).mockResolvedValue(data as any)
+    const w = panel()
+    await w.setProps({ draft: { ...draft, pelican_config: { question_kind: 'upstream_cache', cache_probe_evidence_valid_for_seconds: 59 } } as any })
+    await w.get('button').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="plan-budget-cadence"]').text()).toContain('周期与时效未核对')
+    expect(w.find('[data-testid="plan-budget-gap"]').exists()).toBe(false)
+    expect(w.find('[data-testid="plan-budget-similar"]').exists()).toBe(false)
+    w.unmount()
+  })
   it('uses the v6 lifetime for cadence without declaring current eligibility', async () => {
     const data = coverage()
     Object.assign(data.plan_change, { evidence_cadence: { version: 1, basis: 'scheduled_starts', cron_expression: draft.cron_expression, status: 'gap', window_start: data.observed_at,

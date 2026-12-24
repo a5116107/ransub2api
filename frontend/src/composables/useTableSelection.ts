@@ -82,10 +82,6 @@ export function useTableSelection<T>({ rows, getId }: UseTableSelectionOptions<T
     replaceSelectedSet(draft)
   }
 
-  const selectVisible = () => {
-    toggleVisible(true)
-  }
-
   return {
     selectedSet,
     selectedIds,
@@ -99,7 +95,6 @@ export function useTableSelection<T>({ rows, getId }: UseTableSelectionOptions<T
     clear,
     removeMany,
     toggleVisible,
-    selectVisible,
     batchUpdate
   }
 }

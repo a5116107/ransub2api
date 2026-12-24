@@ -57,7 +57,7 @@ vi.mock('@/stores/app', () => ({
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
-    token: 'test-token'
+    token: 'test-token', isAdmin: true, user: { id: 1 }
   })
 }))
 
@@ -84,7 +84,7 @@ const makeAccounts = (count: number) => Array.from({ length: count }, (_, index)
 
 const AccountBulkActionsBarStub = {
   props: ['selectedIds', 'totalResults', 'selectingAll', 'allResultsSelected'],
-  emits: ['select-all-results', 'select-page', 'clear', 'refresh-token'],
+  emits: ['select-all-results', 'select-page', 'clear', 'refresh-token', 'register'],
   template: `
     <div>
       <span data-test="selected-count">{{ selectedIds.length }}</span>
@@ -93,6 +93,7 @@ const AccountBulkActionsBarStub = {
       <button data-test="select-page" @click="$emit('select-page')">select page</button>
       <button data-test="select-all-results" @click="$emit('select-all-results')">select all</button>
       <button data-test="clear" @click="$emit('clear')">clear</button>
+      <button data-test="register" @click="$emit('register')">register</button>
       <button data-test="refresh-token" @click="$emit('refresh-token')">refresh token</button>
     </div>
   `
@@ -115,12 +116,14 @@ const mountView = () => mount(AccountsView, {
         template: '<div data-test="data-table"><div v-for="row in data" :key="row.id"><slot name="cell-select" :row="row" /></div></div>'
       },
       Pagination: true,
+      NewFeatureBadge: true,
       ConfirmDialog: true,
       AccountTableActions: { template: '<div><slot name="beforeCreate" /><slot name="after" /></div>' },
       AccountTableFilters: AccountTableFiltersStub,
       AccountBulkActionsBar: AccountBulkActionsBarStub,
       AccountActionMenu: true,
-      ImportDataModal: true,
+      ImportDataModal: { template: `<button data-test="imported" @click="$emit('imported', [9, 8])" />` },
+      AccountSourceClaims: { props: ['ids', 'origin'], template: `<button data-test="claims" @click="$emit('close', [ids[0]])">{{ origin }}:{{ ids.join(',') }}</button>` },
       ReAuthAccountModal: true,
       AccountTestModal: true,
       AccountStatsModal: true,
@@ -243,6 +246,17 @@ describe('admin AccountsView select all filtered results', () => {
     expect(wrapper.get('[data-test="all-results-selected"]').text()).toBe('false')
   })
 
+  it('replaces the entire filtered selection with just this page on request', async () => {
+    listAccounts.mockResolvedValue({ items: makeAccounts(2), total: 5, page: 1, page_size: 2, pages: 3 })
+    const w = mountView(); await flushPromises()
+    listAccounts.mockResolvedValueOnce({ items: makeAccounts(5), total: 5, page: 1, page_size: 1000, pages: 1 })
+    await w.get('[data-test="select-all-results"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-test="selected-count"]').text()).toBe('5')
+    await w.get('[data-test="select-page"]').trigger('click')
+    await w.get('[data-test="register"]').trigger('click')
+    expect(w.get('[data-test="claims"]').text()).toBe('selection:1,2')
+  })
+
   it('keeps the original page selection when loading all results fails', async () => {
     const currentPage = makeAccounts(20)
     listAccounts.mockImplementation(async (_page: number, pageSize: number) => {
@@ -270,5 +284,40 @@ describe('admin AccountsView select all filtered results', () => {
     expect(wrapper.get('[data-test="selected-count"]').text()).toBe('20')
     expect(wrapper.get('[data-test="all-results-selected"]').text()).toBe('false')
     expect(showError).toHaveBeenCalledWith('admin.accounts.bulkActions.selectAllFailed')
+  })
+
+  it('keeps the import receipt separate and removes only confirmed IDs from each scope', async () => {
+    listAccounts.mockResolvedValue({ items: makeAccounts(3), total: 3, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-test="select-page"]').trigger('click')
+    await wrapper.get('[data-test="imported"]').trigger('click'); await flushPromises()
+    await wrapper.get('[data-testid="claim-imported"]').trigger('click')
+    expect(wrapper.get('[data-test="claims"]').text()).toBe('import:9,8')
+    await wrapper.get('[data-test="claims"]').trigger('click'); await flushPromises()
+    await wrapper.get('[data-testid="claim-imported"]').trigger('click')
+    expect(wrapper.get('[data-test="claims"]').text()).toBe('import:8')
+    await wrapper.get('[data-test="claims"]').trigger('click'); await flushPromises()
+    expect(wrapper.find('[data-testid="claim-imported"]').exists()).toBe(false)
+    await wrapper.get('[data-test="register"]').trigger('click')
+    expect(wrapper.get('[data-test="claims"]').text()).toBe('selection:1,2,3')
+    await wrapper.get('[data-test="claims"]').trigger('click'); await flushPromises()
+    expect(wrapper.getComponent(AccountBulkActionsBarStub).props('selectedIds')).toEqual([2, 3])
+  })
+  it('ignores a late selection after manual narrowing and closes the preview when filters change', async () => {
+    let resolve!: (value: unknown) => void
+    const full = { items: makeAccounts(4), total: 4, page: 1, page_size: 1000, pages: 1 }
+    listAccounts.mockResolvedValue({ items: makeAccounts(2), total: 4, page: 1, page_size: 2, pages: 2 })
+    const wrapper = mountView(); await flushPromises()
+    listAccounts.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    await wrapper.get('[data-test="select-all-results"]').trigger('click')
+    await wrapper.get('[data-test="select-page"]').trigger('click')
+    resolve(full); await flushPromises()
+    expect(wrapper.get('[data-test="selected-count"]').text()).toBe('2')
+    listAccounts.mockResolvedValueOnce(full)
+    await wrapper.get('[data-test="select-all-results"]').trigger('click'); await flushPromises()
+    await wrapper.get('[data-test="register"]').trigger('click')
+    expect(wrapper.get('[data-test="claims"]').text()).toBe('all:1,2,3,4')
+    await wrapper.get('[data-test="change-filter"]').trigger('click')
+    expect(wrapper.find('[data-test="claims"]').exists()).toBe(false)
   })
 })

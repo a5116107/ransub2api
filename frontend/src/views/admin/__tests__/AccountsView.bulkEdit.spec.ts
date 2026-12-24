@@ -136,9 +136,16 @@ const makeProbeAccount = (id: number, rate = 0.25) => ({
   created_at: '2026-07-13T00:00:00Z', updated_at: '2026-07-13T00:00:00Z'
 })
 
+const freshProbeWindow = () => ({
+  received_at: new Date(Date.now() - 1_000).toISOString(),
+  fresh_until: new Date(Date.now() + 60 * 60_000).toISOString(),
+  next_probe_at: new Date(Date.now() + 30 * 60_000).toISOString()
+})
+
 const probeSnapshot = {
   status: 'ok', data: { effective_rate_multiplier: 0.065 },
-  synced_rate_multiplier: 0.065, last_attempt_at: '2026-07-13T00:01:00Z'
+  synced_rate_multiplier: 0.065, last_attempt_at: '2026-07-13T00:01:00Z',
+  ...freshProbeWindow()
 }
 
 const probePage = (ids: number[], total = ids.length, page = 1) => ({
@@ -649,7 +656,7 @@ describe('admin AccountsView bulk edit scope', () => {
           data: { effective_rate_multiplier: 0.065 },
           synced_rate_multiplier: 0.065,
           last_attempt_at: '2026-07-13T00:00:00Z',
-          next_probe_at: '2026-07-13T00:30:00Z'
+          ...freshProbeWindow()
         }
       }
     ])
@@ -722,7 +729,7 @@ describe('admin AccountsView bulk edit scope', () => {
           status: 'ok',
           data: { effective_rate_multiplier: 0.065 },
           last_attempt_at: '2026-07-13T00:00:00Z',
-          next_probe_at: '2026-07-13T00:30:00Z'
+          ...freshProbeWindow()
         }
       }
     ])
@@ -796,7 +803,7 @@ describe('admin AccountsView bulk edit scope', () => {
         data: { effective_rate_multiplier: 0.065 },
         synced_rate_multiplier: 0.065,
         last_attempt_at: '2026-07-13T00:00:00Z',
-        next_probe_at: '2026-07-13T00:30:00Z'
+        ...freshProbeWindow()
       }
     })
 

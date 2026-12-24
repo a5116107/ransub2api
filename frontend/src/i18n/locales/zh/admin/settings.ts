@@ -25,7 +25,7 @@ export default {
 
         smartOpsSidebar: {
           title: '智能运维侧边栏',
-          description: '选择侧边栏中展示的智能运维入口。保存后对所有管理员生效；仅隐藏菜单，不会停止后台任务、修改功能配置或禁止直接访问页面。',
+          description: '控制所有管理员的侧栏、搜索和页内工具入口。隐藏不影响权限、直接访问或后台任务。',
           showAll: '全部显示',
           hideAll: '全部隐藏',
           count: '已选择 {visible} / {total} 个入口',
@@ -751,10 +751,13 @@ export default {
           recovery_reserve_percent: '全局恢复预留（%）',
           reserveHint: '仅上次倍率探测失败的账号复测可使用全局预留，仍受站点和凭据上限约束。小数容量取整时至少保留一个普通探测名额。新账号、配置预览、质量答题及所有判题（含重试）使用普通预算。',
           deferralHint: '预算不足会延期，不处罚上游、不发布部分声明、不延长旧证据。并发槽释放后可复用，已消耗的请求额度不退还。',
+          limitReached: '读取时已达上限：{items}。',
           minuteUsage: '本分钟调用', dayUsage: '今日调用（UTC）', activeUsage: '进行中请求',
           observedAt: '数据库观测时间：{value}', saved: '探测预算已保存。',
           invalid: '请输入范围内的整数，恢复预留须在 0–80% 之间。',
           loadFailed: '预算读取失败，请刷新后编辑。', saveFailed: '预算保存失败，已保留编辑内容。',
+          draftKept: '已刷新，保留了你尚未保存的修改。',
+          draftConflict: '以下设置也被其他管理员修改，已采用最新值：{values}。请核对后再保存。',
           conflict: '预算已被其他管理员修改，请刷新后重新保存。', summaryFailed: '配置已保存，用量刷新失败，请刷新读取当前观测。',
           deferred: '检测已延期', retryAt: '最早重试时间：{value}',
           request_limit: '当前周期的请求预算已耗尽。', recovery_reserve: '剩余全局名额已为故障恢复预留。',

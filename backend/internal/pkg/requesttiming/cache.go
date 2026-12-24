@@ -61,6 +61,10 @@ func RecordAccountRoute(ctx context.Context, fingerprint [32]byte) {
 }
 
 func cacheObject(raw []byte) (map[string]json.RawMessage, bool) {
+	return boundedCacheObject(raw, 32)
+}
+
+func boundedCacheObject(raw []byte, maxFields int) (map[string]json.RawMessage, bool) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	token, err := d.Token()
 	if err != nil || token != json.Delim('{') {
@@ -68,7 +72,7 @@ func cacheObject(raw []byte) (map[string]json.RawMessage, bool) {
 	}
 	out := make(map[string]json.RawMessage)
 	for d.More() {
-		if len(out) >= 32 {
+		if len(out) >= maxFields {
 			return nil, false
 		}
 		token, err = d.Token()
@@ -147,6 +151,65 @@ func readCacheUsage(raw json.RawMessage, protocols ...string) *CacheUsage {
 	}
 	out.Status = "observed"
 	return out
+}
+
+// BufferedResponses accepts an original JSON response or the unique terminal
+// frame of a buffered stream. Neither has a measured text-delta window.
+func BufferedResponses(ctx context.Context, data []byte, eventType string) {
+	c := From(ctx)
+	if c == nil || len(data) > 16*1024*1024 {
+		return
+	}
+	tr, _ := ctx.Value(attemptKey{}).(*Trace)
+	if tr == nil || tr.c != c {
+		return
+	}
+	if eventType != "" {
+		if eventType != "response.completed" && eventType != "response.done" {
+			return
+		}
+		frame, ok := cacheObject(data)
+		if !ok || frame["usage"] != nil || frame["error"] != nil || frame["object"] != nil ||
+			(frame["type"] != nil && string(frame["type"]) != `"`+eventType+`"`) {
+			return
+		}
+		data = frame["response"]
+	}
+	// An entire response can include many more settings than a usage object.
+	envelope, ok := boundedCacheObject(data, 64)
+	if !ok || string(envelope["object"]) != `"response"` || string(envelope["status"]) != `"completed"` ||
+		envelope["type"] != nil || envelope["response"] != nil || envelope["choices"] != nil ||
+		(envelope["error"] != nil && string(envelope["error"]) != "null") ||
+		(envelope["incomplete_details"] != nil && string(envelope["incomplete_details"]) != "null") ||
+		len(envelope["output"]) > 1024*1024 {
+		return
+	}
+	// Text-rate validation stops at a tool call. For cache attribution check
+	// every item's completion, including those after a non-text item.
+	var items []json.RawMessage
+	if json.Unmarshal(envelope["output"], &items) != nil || len(items) == 0 || len(items) > 4096 {
+		return
+	}
+	for _, raw := range items {
+		item, valid := cacheObject(raw)
+		var kind string
+		if !valid || json.Unmarshal(item["type"], &kind) != nil || kind == "" || kind == "error" ||
+			(item["status"] != nil && string(item["status"]) != `"completed"`) ||
+			(item["error"] != nil && string(item["error"]) != "null") {
+			return
+		}
+	}
+	cache := readCacheUsage(envelope["usage"])
+	recorded := false
+	tr.update(func(a *Attempt) {
+		if a.Kind == "http" && a.Number == len(c.data.Attempts) && a.Terminal == "" && a.TextStream == nil {
+			a.CacheUsage = cache
+			recorded = true
+		}
+	})
+	if recorded {
+		Output(ctx, false, false, "completed")
+	}
 }
 
 func readTerminalUsage(data []byte) (*CacheUsage, *OutputUsage) {

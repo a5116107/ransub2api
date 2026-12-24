@@ -51,6 +51,33 @@ func TestParseOpenAIWSResponseUsageFromCompletedEvent(t *testing.T) {
 	require.Equal(t, OpenAIUsage{InputTokens: 3}, *usage)
 }
 
+func TestOpenAIWSFixedSourceUsageEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		report string
+		known  bool
+	}{
+		{`{}`, false},
+		{`{"total_tokens":0}`, false},
+		{`{"input_tokens":0}`, false},
+		{`{"input_tokens":0,"output_tokens":null}`, false},
+		{`{"input_tokens":"0","output_tokens":0}`, false},
+		{`{"input_tokens":0,"output_tokens":0}`, true},
+		{`{"prompt_tokens":0,"completion_tokens":0}`, true},
+		{`{"input_tokens":3,"output_tokens":0}`, true},
+	} {
+		message := []byte(`{"type":"response.failed","response":{"usage":` + tc.report + `}}`)
+		require.Equal(t, tc.known, observeOpenAIWSUsage(message, &OpenAIUsage{}, true), tc.report)
+		require.True(t, observeOpenAIWSUsage(message, &OpenAIUsage{}, false), "legacy compatibility: %s", tc.report)
+	}
+	for _, event := range []string{"response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error"} {
+		require.True(t, openAIWSTurnUsageUnavailable(event, false, false, true))
+		require.False(t, openAIWSTurnUsageUnavailable(event, true, false, true))
+		require.False(t, openAIWSTurnUsageUnavailable(event, false, false, false))
+	}
+	require.True(t, openAIWSTurnUsageUnavailable("response.completed", false, true, false))
+	require.False(t, openAIWSTurnUsageUnavailable("response.completed", false, false, true))
+}
+
 func TestOpenAIWSEventShouldParseUsageTerminalEvents(t *testing.T) {
 	t.Parallel()
 

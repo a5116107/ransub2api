@@ -176,6 +176,10 @@ type ProcurementSupplyIssue struct {
 }
 
 type ProcurementSupplyScope struct {
+	// Comparable only inside this product's read. A shared dependency is
+	// evidence of concentration, not proof of independent alternatives.
+	registeredSiteID    int64
+	keyPool             int
 	AccountID           int64                `json:"account_id"`
 	ScopeIndex          int                  `json:"scope_index"`
 	State               string               `json:"state"`
@@ -265,6 +269,16 @@ func (r *ProcurementManagementPreview) ObserveCurrentSupply(product *Group, acco
 					}
 				} else if e.ValidUntil != nil {
 					row.Reason = "evidence_expired"
+				}
+			}
+			if row.State == "qualified_member" {
+				// A known local alias is useful even without an occupancy read.
+				row.keyPool = capacity[change.AccountID].Pool
+				if review.Product != nil {
+					approval := review.Product.SourceApproval
+					if approval != nil && approval.Version == 1 && approval.State == "pass" && approval.MappingID == selection.SourceMapping.ID {
+						row.registeredSiteID = approval.registeredSiteID
+					}
 				}
 			}
 			rows = append(rows, row)

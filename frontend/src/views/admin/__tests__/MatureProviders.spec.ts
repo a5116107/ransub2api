@@ -16,6 +16,15 @@ describe('mature provider operations', () => {
     api.post.mockResolvedValue({ data: provider })
     api.put.mockResolvedValue({ data: { ...provider, revision: 4 } })
   })
+  it('keeps the inventory usable when provider pagination is missing', async () => {
+    api.get.mockResolvedValueOnce({ data: [] })
+    const w = mount(UpstreamChannelOperationsView, { global: { stubs: { NewFeatureBadge: true } } })
+    await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain('matureProviders.failed')
+    expect(w.text()).toContain('existing analytics')
+    expect(api.post).not.toHaveBeenCalled()
+    w.unmount()
+  })
   it('manages persisted providers without inventing unknown financial values', async () => {
     const w = mount(UpstreamChannelOperationsView, { global: { stubs: { NewFeatureBadge: true } } })
     await flushPromises()

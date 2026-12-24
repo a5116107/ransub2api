@@ -13,7 +13,7 @@ type openAIEncryptedReasoningAffinityKey struct{}
 
 type openAISessionBindingKey struct{}
 
-// WithOpenAISessionBinding keeps HTTP/WS history and cache-product affinity
+// WithOpenAISessionBinding keeps history, fixed-source and cache-product affinity
 // provisional until the complete response succeeds. Selection and slot
 // admission share the original observation so a rejected route cannot pin the next
 // request, nor can a slow completion overwrite a newer successful binding.
@@ -21,8 +21,14 @@ func (s *OpenAIGatewayService) WithOpenAISessionBinding(ctx context.Context, gro
 	if openAISessionBindingDeferred(ctx, groupID, sessionHash) {
 		return ctx
 	}
-	if strings.TrimSpace(sessionHash) == "" || s == nil || s.cache == nil ||
-		(ctx.Value(openAIEncryptedReasoningAffinityKey{}) != true && !procurementPreservesSession(ctx, groupID)) {
+	if strings.TrimSpace(sessionHash) == "" || s == nil || s.cache == nil {
+		return ctx
+	}
+	// A fixed group may refuse after selection or share a full key. Defer the
+	// initial binding without granting any additional takeover rights.
+	fixed := openAIFixedSourceGate(ctx)
+	if (fixed == nil || groupID == nil || fixed.groupID != *groupID) &&
+		ctx.Value(openAIEncryptedReasoningAffinityKey{}) != true && !procurementPreservesSession(ctx, groupID) {
 		return ctx
 	}
 	accountID, err := s.getStickySessionAccountID(ctx, groupID, sessionHash)

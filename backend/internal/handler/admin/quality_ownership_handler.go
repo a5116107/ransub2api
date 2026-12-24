@@ -1,12 +1,27 @@
 package admin
 
 import (
+	"net/http"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
-	"net/http"
 )
+
+func (h *ScheduledTestHandler) ReviewQualityGroups(c *gin.Context) {
+	id, ok := parseQualityTemplateID(c)
+	if !ok {
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	review, err := h.scheduledTestSvc.ReviewQualityGroups(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, review)
+}
 
 func (h *ScheduledTestHandler) QualityOwnershipPreview(c *gin.Context) {
 	id, ok := parseQualityTemplateID(c)

@@ -1716,6 +1716,44 @@ func accountListOrder(params pagination.PaginationParams) []func(*entsql.Selecto
 	return []func(*entsql.Selector){dbent.Asc(field), dbent.Asc(dbaccount.FieldID)}
 }
 
+// Match the probe's quoteBlock for both sorting and line cards, without
+// exposing arbitrary last_error text. extra is an internal column expression.
+func upstreamQuoteBlockSQL(extra string) string {
+	const known = " IN ('" + service.UpstreamBillingGroupUnconfirmed + "','" + service.UpstreamBillingDeclarationReplayed + "')"
+	status := extra + " #>> '{upstream_billing_probe,status}'"
+	reason := extra + " #>> '{upstream_billing_probe,last_error}'"
+	block := extra + " #>> '{upstream_billing_probe,quote_block}'"
+	return "CASE WHEN " + status + " = 'failed' AND " + reason + known + " THEN " + reason +
+		" WHEN " + status + " IN ('failed','unsupported') AND " + block + known + " THEN " + block + " END"
+}
+
+// Shared by quote sorting and the due queue. Bad calendar dates are NULL;
+// trim Go nanoseconds before PostgreSQL's microsecond JSON datetime parser.
+func upstreamProbeTimeSQL(field string) string {
+	return `CASE WHEN ` + field + ` ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+	 AND ` + field + ` NOT LIKE '0000-%' THEN
+	 (jsonb_path_query_first_tz(jsonb_build_object('value',
+	 replace(regexp_replace(regexp_replace(` + field + `,
+	 '(\.[0-9]{6})[0-9]+(Z|[+-][0-9]{2}:[0-9]{2})$', '\1\2'), 'Z$', '+00:00'), 'T', ' ')),
+	 '$.value.datetime()', '{}'::jsonb, true) #>> '{}')::timestamptz END`
+}
+
+// Match the rate cell's explicit deadline and the legacy two-interval window.
+// Only snapshots predating all clocks retain the old numeric sort fallback.
+func upstreamQuoteCurrentSQL(extra string) string {
+	probe := "(" + extra + " -> 'upstream_billing_probe')"
+	return `CASE WHEN NOT jsonb_exists_any(` + probe + `, ARRAY['received_at','fresh_until','next_probe_at']) THEN
+		NOT (` + probe + `->>'status' = 'failed' AND COALESCE(` + probe + `#>>'{data,provider}', '') = 'new_api')
+	ELSE (SELECT received <= statement_timestamp() + interval '5 minutes'
+		AND received > timestamptz '0001-01-01 00:00:00+00'
+		AND CASE WHEN jsonb_exists(` + probe + `, 'fresh_until') THEN deadline > received AND deadline >= statement_timestamp()
+			ELSE ` + probe + `->>'status' = 'ok' AND next_at > received AND next_at - received >= statement_timestamp() - next_at END
+		FROM (SELECT ` + upstreamProbeTimeSQL(probe+"->>'received_at'") + ` AS received,
+			` + upstreamProbeTimeSQL(probe+"->>'fresh_until'") + ` AS deadline,
+			` + upstreamProbeTimeSQL(probe+"->>'next_probe_at'") + ` AS next_at OFFSET 0) AS clocks)
+	END`
+}
+
 func upstreamBillingRateSortExpression(extra string) string {
 	status := extra + " #>> '{upstream_billing_probe,status}'"
 	effectiveJSON := extra + " #> '{upstream_billing_probe,data,effective_rate_multiplier}'"
@@ -1753,7 +1791,8 @@ func upstreamBillingRateSortExpression(extra string) string {
 		" AND (" + extra + " -> 'new_api_apply_usd_rate') IS DISTINCT FROM 'false'::jsonb THEN 7 ELSE 1 END"
 	legacySnapshot := "jsonb_typeof(" + resolvedJSON + ") IS NULL AND jsonb_typeof(" + peakEnabledJSON + ") IS NULL"
 
-	return "CASE WHEN " + status + " IN ('ok', 'failed') AND (jsonb_typeof(" + resolvedJSON + ") = 'number' OR jsonb_typeof(" + effectiveJSON + ") = 'number') THEN CASE WHEN jsonb_typeof(" +
+	return "CASE WHEN " + status + " IN ('ok', 'failed') AND (" + upstreamQuoteBlockSQL(extra) + ") IS NULL" +
+		" AND (" + upstreamQuoteCurrentSQL(extra) + ") AND (jsonb_typeof(" + resolvedJSON + ") = 'number' OR jsonb_typeof(" + effectiveJSON + ") = 'number') THEN CASE WHEN jsonb_typeof(" +
 		resolvedJSON + ") = 'number' AND jsonb_typeof(" + peakEnabledJSON + ") = 'boolean' THEN CASE WHEN " + billingScope + " = 'token' OR " + newAPIGroup + " THEN (" + dynamicRate + ") * (" + conversion + ") ELSE NULL END WHEN " + legacySnapshot +
 		" AND jsonb_typeof(" + effectiveJSON + ") = 'number' THEN (" + effective + ")::numeric END END"
 }
@@ -3393,7 +3432,7 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 	rateMultiplier *float64,
 	group service.BillingGroupInfo,
 ) error {
-	updates := map[string]any{service.UpstreamBillingProbeExtraKey: snapshot, service.UpstreamBillingProbeDeferralExtraKey: nil}
+	updates := map[string]any{service.UpstreamBillingProbeExtraKey: snapshot, service.UpstreamBillingProbeDeferralExtraKey: snapshot.BalanceDeferred}
 	if service.IsUpstreamBillingProbeIdentity(account.Platform, account.Type) {
 		if cost, ok := snapshot.CostMultiplierToSync(); ok {
 			updates[service.AccountCostMultiplierExtraKey] = cost
@@ -4409,17 +4448,6 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 		return nil, errors.New("account repository SQL executor not configured")
 	}
 
-	// All four persisted clocks use the same defensive parser. A malformed
-	// evidence window must not discard a valid next attempt or budget deferral.
-	parseTimestamp := func(field string) string {
-		return `CASE WHEN ` + field + ` ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
-		 AND ` + field + ` NOT LIKE '0000-%' THEN
-		 (jsonb_path_query_first_tz(jsonb_build_object('value',
-		 replace(regexp_replace(regexp_replace(` + field + `,
-		 '(\.[0-9]{6})[0-9]+(Z|[+-][0-9]{2}:[0-9]{2})$', '\1\2'), 'Z$', '+00:00'), 'T', ' ')),
-		 '$.value.datetime()', '{}'::jsonb, true) #>> '{}')::timestamptz END`
-	}
-
 	rows, err := r.sql.QueryContext(ctx, `
 		WITH candidates AS (
 			SELECT
@@ -4440,10 +4468,10 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 				id,
 				created_at,
 				probe_status,
-				`+parseTimestamp("next_probe_at")+` AS parsed_next_probe_at,
-				`+parseTimestamp("received_at")+` AS parsed_received_at,
-				`+parseTimestamp("fresh_until")+` AS parsed_fresh_until,
-				`+parseTimestamp("deferred_until")+` AS parsed_deferred_until
+				`+upstreamProbeTimeSQL("next_probe_at")+` AS parsed_next_probe_at,
+				`+upstreamProbeTimeSQL("received_at")+` AS parsed_received_at,
+				`+upstreamProbeTimeSQL("fresh_until")+` AS parsed_fresh_until,
+				`+upstreamProbeTimeSQL("deferred_until")+` AS parsed_deferred_until
 			FROM candidates
 		), normalized AS (
 			SELECT *,

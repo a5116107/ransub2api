@@ -270,13 +270,27 @@ func resolvedOpenAIUpstreamServiceTier(c *gin.Context, outboundBodyTier *string)
 	return resolvedOpenAIUpstreamServiceTierFromObserver(upstreamResponseModelObserverFromContext(c), outboundBodyTier)
 }
 
-func observeOpenAISSEBody(observer *upstreamResponseModelObserver, body string) {
-	if observer == nil || strings.TrimSpace(body) == "" {
-		return
+// Audit every declaration, but only expose an unambiguous original terminal
+// to buffered cache accounting. [DONE] is filtered by the frame parser.
+func observeOpenAISSEBody(observer *upstreamResponseModelObserver, body string) (string, []byte) {
+	if observer == nil {
+		return "", nil
 	}
+	var terminal []byte
+	var terminalType string
+	ambiguous := false
 	forEachOpenAISSEFrame(body, func(eventType string, payload []byte) {
 		observer.ObserveOpenAI(payload, eventType)
+		if terminal != nil || eventType == "error" || eventType == "" {
+			ambiguous = true
+		} else if isUpstreamResponseModelTerminalEvent(eventType) {
+			terminal, terminalType = payload, eventType
+		}
 	})
+	if ambiguous || timingTerminal(terminalType) != "completed" {
+		return "", nil
+	}
+	return terminalType, terminal
 }
 
 func firstValidTrimmedGJSONString(payload []byte, paths ...string) string {

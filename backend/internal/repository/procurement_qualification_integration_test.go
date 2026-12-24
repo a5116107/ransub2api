@@ -32,6 +32,12 @@ func ProcurementQualificationTestFixture(t *testing.T, sourceGroups ...int64) (*
 	ctx := t.Context()
 	var sends atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/responses" {
+			t.Errorf("expected POST /v1/responses, got %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get(service.APIKeyGroupHeader) != "42" {
+			t.Error("expected request for fixed group 42")
+		}
 		sends.Add(1)
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -125,7 +131,7 @@ func ProcurementQualificationTestFixture(t *testing.T, sourceGroups ...int64) (*
 	pricing := service.NewPricingService(&config.Config{Pricing: config.PricingConfig{DataDir: dir, UpdateIntervalHours: 24}}, nil)
 	require.NoError(t, pricing.Initialize())
 	t.Cleanup(pricing.Stop)
-	channelService := service.NewChannelService(repo, nil, nil, pricing, nil)
+	channelService := service.NewChannelService(repo, NewGroupRepository(integrationEntClient, integrationDB), nil, pricing, nil)
 	command := &service.ProcurementPreviewCommand{ProductGroupID: &product.ID, EvaluateCandidate: true, SourceMapping: &service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}, Requests: []service.ProfitPreviewRequestScope{{AccountID: plan.AccountID, PublicModel: scope.Model, Scope: scope}}}
 	var cacheResultID int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT max(id) FROM scheduled_test_results WHERE plan_id=$1`, cachePlan.ID).Scan(&cacheResultID))
@@ -144,6 +150,53 @@ func ProcurementQualificationTestFixture(t *testing.T, sourceGroups ...int64) (*
 		t.Logf("cache private binding matches=%v top-start=%s top-finish=%s run-start=%s run-finish=%s observed=%s", capture.MatchesResult(cacheRead.result), cacheRead.result.StartedAt.Format(time.RFC3339Nano), cacheRead.result.FinishedAt.Format(time.RFC3339Nano), run.StartedAt.Format(time.RFC3339Nano), run.FinishedAt.Format(time.RFC3339Nano), capture.ObservedAt.Format(time.RFC3339Nano))
 	}
 	return integrationDB, integrationEntClient, command, channelService, &sends, fingerprintPlan.ID
+}
+
+// All three fixtures have separate sockets and account IDs, but use the same
+// synthetic upstream key. Reading impact must neither probe nor change members.
+func TestSupplyAccountImpactSharedKeyAndSite(t *testing.T) {
+	db, _, command, channels, sends, _ := ProcurementQualificationTestFixture(t)
+	ctx := t.Context()
+	repo := assertions.Type[*channelRepository](t, NewChannelRepository(db))
+	source, err := repo.GetProcurementSourceMapping(ctx, command.SourceMapping.ID)
+	require.NoError(t, err)
+	enableProcurementSourceDiscoveryFixture(t, repo, channels, command)
+	_, _, second, _, sends2, _ := ProcurementQualificationTestFixture(t, source.LocalGroupID)
+	_, _, third, _, sends3, _ := ProcurementQualificationTestFixture(t, source.LocalGroupID)
+	require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
+	model := []string{command.Requests[0].PublicModel}
+	ids := []int64{command.Requests[0].AccountID, second.Requests[0].AccountID, third.Requests[0].AccountID}
+	for n := 1; n <= len(ids); n++ {
+		impact, err := channels.SupplyAccountImpact(ctx, ids[:n])
+		require.NoError(t, err)
+		require.Len(t, impact.Products, 1)
+		p := impact.Products[0]
+		require.Equal(t, 3, p.Enabled)
+		require.Equal(t, 3-n, p.IfClosed)
+		require.NotNil(t, p.Models)
+		require.False(t, p.Models.Partial)
+		switch n {
+		case 1:
+			require.Equal(t, model, p.Models.SharedKey)
+			require.Empty(t, p.Models.SingleSite)
+		case 2:
+			require.Equal(t, model, p.Models.SingleSite)
+			require.Empty(t, p.Models.SharedKey)
+		case 3:
+			require.Equal(t, model, p.Models.Last)
+			require.Empty(t, p.Models.Reduced)
+			require.Empty(t, p.Models.SingleSite)
+			require.Empty(t, p.Models.SharedKey)
+		}
+		body, err := json.Marshal(p)
+		require.NoError(t, err)
+		for _, private := range []string{"qualification-source", "site_id", "pool", "mapping_id", "fingerprint", "private-route-fixture"} {
+			require.NotContains(t, string(body), private)
+		}
+	}
+	for _, total := range []*atomic.Int64{sends, sends2, sends3} {
+		require.EqualValues(t, 3, total.Load())
+	}
 }
 
 func TestProcurementApprovedSourceDiscoveryLifecycle(t *testing.T) {
@@ -174,6 +227,37 @@ func TestProcurementApprovedSourceDiscoveryLifecycle(t *testing.T) {
 	state = tick()
 	require.Equal(t, 2, state.CurrentOwned)
 	require.Equal(t, 1, state.LastRun.Added)
+	t.Run("switch preview compares the whole batch against the same saved uses", func(t *testing.T) {
+		firstID := command.Requests[0].AccountID
+		single, err := channels.SupplyAccountImpact(ctx, []int64{firstID})
+		require.NoError(t, err)
+		require.Len(t, single.Products, 1)
+		require.NotNil(t, single.Products[0].Models)
+		require.Equal(t, []string{command.Requests[0].PublicModel}, single.Products[0].Models.Reduced)
+		require.Empty(t, single.Products[0].Models.Last)
+		require.Equal(t, single.Products[0].Models.Reduced, single.Products[0].Models.SingleSite)
+		both, err := channels.SupplyAccountImpact(ctx, []int64{secondID, firstID})
+		require.NoError(t, err)
+		require.Len(t, both.Products, 1)
+		require.NotNil(t, both.Products[0].Models)
+		require.Equal(t, []string{command.Requests[0].PublicModel}, both.Products[0].Models.Last)
+		require.Empty(t, both.Products[0].Models.Reduced)
+		require.False(t, both.Products[0].Models.Partial)
+		groups := newGroupRepositoryWithSQL(integrationEntClient, db)
+		stalled := false
+		limited, err := groups.ReadSupplyAccountImpact(ctx, []int64{firstID}, func(budget context.Context, in service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+			stalled = true
+			<-budget.Done()
+			return channels.ProcurementComponentPrice(budget, in)
+		})
+		require.True(t, stalled)
+		require.NoError(t, err)
+		require.Equal(t, single.Switches, limited.Switches)
+		require.Equal(t, single.Timers, limited.Timers)
+		require.Len(t, limited.Products, 1)
+		require.Nil(t, limited.Products[0].Models)
+		require.Equal(t, 1, limited.Products[0].IfClosed)
+	})
 	// The same approved supply may serve two products, each with its own
 	// price boundaries and ownership. One product's rejection cannot steal
 	// or suspend the other product's links.

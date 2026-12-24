@@ -27,6 +27,7 @@ type upstreamBillingCandidate struct {
 	httpStreamSpecified   bool
 	httpWSTurnMetadata    bool
 	wsPassthroughBridge   bool
+	wsMappedRouteChanged  bool
 	wsSmartRequest        *openAISmartProtocolRequest
 	gateway               *OpenAIGatewayService
 }
@@ -152,6 +153,34 @@ func WithoutUpstreamBillingCandidateRequest(ctx context.Context) context.Context
 		return ctx
 	}
 	return context.WithValue(ctx, upstreamBillingCandidateKey{}, upstreamBillingCandidate{})
+}
+
+// Native WS and fixed HTTP bridging use different supplier declarations. Check
+// both snapshots: a refresh can remove the only rewrite along with the route.
+func (candidate upstreamBillingCandidate) crossesMappedWSRoute(ctx context.Context, selected, latest *Account) bool {
+	if candidate.scope == nil || candidate.scope.Protocol != "responses_ws_v2" {
+		return false
+	}
+	defaultMode := OpenAIWSIngressModeOff
+	if candidate.gateway != nil && candidate.gateway.cfg != nil {
+		defaultMode = candidate.gateway.cfg.Gateway.OpenAIWS.IngressModeDefault
+	}
+	oldMode := selected.ResolveOpenAIResponsesWebSocketV2Mode(defaultMode)
+	newMode := latest.ResolveOpenAIResponsesWebSocketV2Mode(defaultMode)
+	if (oldMode == OpenAIWSIngressModeHTTPBridge) == (newMode == OpenAIWSIngressModeHTTPBridge) {
+		return false
+	}
+	public, _ := RequestedPublicModelFromContext(ctx)
+	key := APIKeyMappedModelFromContext(ctx)
+	mapping, _ := ctx.Value(gatewayChannelMappingKey{}).(ChannelMappingResult)
+	mapped := func(account Account, mode string) bool {
+		model := candidate.scope.Model
+		if mode != OpenAIWSIngressModePassthrough {
+			model = normalizeOpenAIModelForUpstream(&account, account.GetMappedModel(model))
+		}
+		return procurementTextModelMapped(public, key, model, mapping)
+	}
+	return mapped(*selected, oldMode) || mapped(*latest, newMode)
 }
 
 func (s *OpenAIGatewayService) upstreamBillingWSCandidateScopes(ctx context.Context, account *Account, scope AvailabilityRequestScope, passthroughBridge bool, smartRequest *openAISmartProtocolRequest) []*AvailabilityRequestScope {
@@ -307,7 +336,10 @@ func upstreamCandidateScopeVetoReason(ctx context.Context, account *Account, vet
 			}
 		default:
 			protocol := resolveUpstreamProtocol(account, APIProtocolResponses, "", nil)
-			transport := candidate.gateway.getOpenAIWSProtocolResolver().Resolve(account).Transport
+			// API-key HTTP ingress stays HTTP even when the account also serves WS.
+			// Use Forward's decision; OAuth-only acceleration is not a candidate here.
+			decision := candidate.gateway.getOpenAIWSProtocolResolver().Resolve(account)
+			transport := resolveOpenAIWSDecisionByClientTransport(decision, openAIClientTransportFromContext(ctx)).Transport
 			nativeHTTP := protocol == APIProtocolResponses && transport == OpenAIUpstreamTransportHTTPSSE
 			nativeWS := protocol == APIProtocolResponses && transport == OpenAIUpstreamTransportResponsesWebsocketV2 &&
 				!account.IsOpenAIPassthroughEnabled() && !account.UsesOpenAICodexProtocol() && !candidate.httpWSTurnMetadata

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -65,6 +66,7 @@ type qualityState struct {
 	Quality5xxEpisode int64           `json:"quality_5xx_episode,omitempty"`
 	Action            string          `json:"action"`
 	AccountVersion    time.Time       `json:"account_version"`
+	SwitchEventID     int64           `json:"switch_event_id,omitempty"`
 	Removed           []qualityGroup  `json:"removed"`
 	Remaining         json.RawMessage `json:"remaining"`
 	// 以下只用于「降智开 BPS」：连续降智轮数、开启后连续满血轮数，以及开启前 / 开启时 BPS 相关 Extra 的快照。
@@ -340,6 +342,10 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		switch q.Action {
 		case "disable_scheduling":
 			if schedulable {
+				state.SwitchEventID, err = accounttimer.LastSwitchEvent(ctx, tx, plan.AccountID)
+				if err != nil {
+					return "", err
+				}
 				_, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=false, updated_at=clock_timestamp() WHERE id=$1`, plan.AccountID)
 				changed = true
 				action = "scheduling_disabled"
@@ -376,14 +382,11 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		}
 		switch state.Action {
 		case "disable_scheduling":
-			_, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=true, updated_at=clock_timestamp() WHERE id=$1 AND (expires_at IS NULL OR expires_at>NOW())`, plan.AccountID)
-			if err == nil {
-				var enabled bool
-				err = tx.QueryRowContext(ctx, `SELECT schedulable FROM accounts WHERE id=$1`, plan.AccountID).Scan(&enabled)
-				if err == nil && !enabled {
-					state.RestoreDiagnostic = qualityRestoreConflict("account_expired")
-					return "restore_conflict", nil
-				}
+			var reason string
+			reason, err = restoreQualityScheduling(ctx, tx, plan.AccountID, state.SwitchEventID)
+			if reason != "" {
+				state.RestoreDiagnostic = qualityRestoreConflict(reason)
+				return "restore_conflict", nil
 			}
 		case "remove_groups":
 			var conflict bool
@@ -412,6 +415,27 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 	*commit = true
 	return action, nil
 }
+
+// Both a passing test and a change to model isolation can release a quality
+// pause. Recheck after locking the account, never against the pre-lock state.
+// A legacy owner has no cursor; any recorded switch then requires review.
+func restoreQualityScheduling(ctx context.Context, tx *sql.Tx, id, event int64) (string, error) {
+	current, err := accounttimer.LastSwitchEvent(ctx, tx, id)
+	if err != nil {
+		return "", err
+	}
+	if current != event {
+		return "scheduling_changed", nil
+	}
+	var enabled bool
+	err = tx.QueryRowContext(ctx, `UPDATE accounts SET schedulable=true,updated_at=clock_timestamp()
+ WHERE id=$1 AND (expires_at IS NULL OR expires_at>clock_timestamp()) RETURNING schedulable`, id).Scan(&enabled)
+	if err == sql.ErrNoRows || err == nil && !enabled {
+		return "account_expired", nil
+	}
+	return "", err
+}
+
 func qualityGroups(ctx context.Context, tx *sql.Tx, accountID int64) ([]byte, error) {
 	var raw []byte
 	// Keep legacy NULL ownership absent, just as before this column existed.

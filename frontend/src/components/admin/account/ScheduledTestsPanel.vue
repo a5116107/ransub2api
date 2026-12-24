@@ -7,9 +7,9 @@
     @close="emit('close')"
   >
     <div class="space-y-4">
-      <p v-if="pelicanConfig" class="text-xs text-gray-500">{{ t('admin.accounts.pelicanTest.scheduleHint') }}</p>
+      <p v-if="pelicanConfig && !targeted" class="text-xs text-gray-500">{{ t('admin.accounts.pelicanTest.scheduleHint') }}</p>
       <!-- Add Plan Button -->
-      <div class="flex items-center justify-between">
+      <div v-if="!targeted" class="flex items-center justify-between">
         <p class="text-sm text-gray-500 dark:text-gray-400">
           {{ t('admin.scheduledTests.title') }}
         </p>
@@ -27,13 +27,17 @@
       <div
         v-if="showAddForm"
         data-testid="scheduled-plan-create"
-        class="rounded-xl border border-primary-200 bg-primary-50/50 p-4 dark:border-primary-800 dark:bg-primary-900/20"
+        class="rounded-xl border border-primary-200 bg-primary-50/50 p-2 sm:p-4 dark:border-primary-800 dark:bg-primary-900/20"
       >
-        <div class="mb-3 text-sm font-medium text-gray-700 dark:text-gray-300">
+        <div v-if="targeted" class="mb-3 space-y-1 text-sm [overflow-wrap:anywhere]">
+          <strong>{{ t('upstreamOps.sources.monitoring.planTarget', { account: accountId, model: defaultModel, kind: t('upstreamOps.sources.monitoring.performanceKinds.' + pelicanConfig?.question_kind) }) }}</strong>
+          <p class="text-xs text-amber-800 dark:text-amber-300">{{ t('upstreamOps.sources.monitoring.planCost', { effort: newConfig.reasoning_effort }) }}</p>
+        </div>
+        <div v-else class="mb-3 text-sm font-medium text-gray-700 dark:text-gray-300">
           {{ t('admin.scheduledTests.addPlan') }}
         </div>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
+          <div v-if="!targeted">
             <label :for="newFieldIds.model" class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
               {{ t('admin.scheduledTests.model') }}
             </label>
@@ -46,7 +50,12 @@
               :searchable="modelOptions.length > 5"
             />
           </div>
-          <div>
+          <label v-if="targeted" class="min-w-0 text-sm">{{ t('upstreamOps.sources.monitoring.planFrequency') }}
+            <select v-model="newPlan.cron_expression" class="input mt-1 w-full" :disabled="creating || disabled" data-testid="target-plan-frequency">
+              <option v-for="preset in PELICAN_SCHEDULES" :key="preset.key" :value="preset.cron">{{ t('pelicanTests.schedules.' + preset.key) }}</option>
+            </select>
+          </label>
+          <div v-else>
             <label :for="newFieldIds.cron" class="mb-1 flex items-center gap-1 text-xs font-medium text-gray-600 dark:text-gray-400">
               {{ t('admin.scheduledTests.cronExpression') }}
               <HelpTooltip>
@@ -73,7 +82,7 @@
               :hint="t('admin.scheduledTests.cronHelp')"
             />
           </div>
-          <div>
+          <div v-if="!targeted">
             <label :for="newFieldIds.retention" class="mb-1 flex items-center gap-1 text-xs font-medium text-gray-600 dark:text-gray-400">
               {{ t('admin.scheduledTests.maxResults') }}
               <HelpTooltip>
@@ -100,11 +109,11 @@
           </div>
           <div class="flex items-end">
             <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-              <Toggle v-model="newPlan.enabled" />
+              <Toggle v-model="newPlan.enabled" :disabled="creating || disabled" />
               {{ t('admin.scheduledTests.enabled') }}
             </label>
           </div>
-          <div v-if="newPelican.question_kind !== UPSTREAM_CACHE_QUESTION && newPelican.question_kind !== MODELTRACE_QUESTION" class="flex items-end">
+          <div v-if="!targeted && newPelican.question_kind !== UPSTREAM_CACHE_QUESTION && newPelican.question_kind !== MODELTRACE_QUESTION" class="flex items-end">
             <div>
               <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
                 <Toggle v-model="newPlan.auto_recover" :disabled="!!newPelican.availability || newPelican.question_kind === TOOL_CALL_QUESTION" />
@@ -116,35 +125,36 @@
             </div>
           </div>
         </div>
-        <PelicanTestFields v-if="pelicanConfig" v-model="newPelican" :model-id="newModel" :account-platform="accountPlatform" :allow-cache-probe="cacheSupported" :allow-model-trace="modelTraceSupported" class="mt-3" />
+        <PelicanTestFields v-if="pelicanConfig && !targeted" v-model="newPelican" :model-id="newModel" :account-platform="accountPlatform" :allow-cache-probe="cacheSupported" :allow-model-trace="modelTraceSupported" class="mt-3" />
         <MonitoringProbePlanBudget :draft="{ plan_id: 0, account_id: accountId || 0, ...newPlan, model_id: newModel, auto_recover: newAutoRecover, max_results: Number(newPlan.max_results) || 100, ...(pelicanConfig ? { pelican_config: newConfig } : {}) }" :disabled="disabled || creating" />
-        <div class="mt-3 flex justify-end gap-2">
-          <button
-            @click="showAddForm = false; resetNewPlan()"
+        <p v-if="targeted && targetError" role="alert" class="mt-2 text-sm text-amber-800 dark:text-amber-300">{{ t('upstreamOps.sources.monitoring.' + targetError) }}</p>
+        <div class="mt-3 flex flex-wrap justify-end gap-2">
+          <button type="button" :disabled="creating"
+            @click="cancelCreate"
             class="rounded-lg bg-gray-100 px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500"
           >
             {{ t('common.cancel') }}
           </button>
-          <button
+          <button type="button" data-testid="scheduled-plan-save"
             @click="handleCreate"
-            :disabled="disabled || !newModel || !newPlan.cron_expression || creating || (!!pelicanConfig && !pelicanAvailabilityValid(newConfig))"
+            :disabled="disabled || !!targetError || !newModel || !newPlan.cron_expression || creating || (!!pelicanConfig && !pelicanAvailabilityValid(newConfig))"
             class="flex items-center gap-1.5 rounded-lg bg-primary-500 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-primary-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Icon v-if="creating" name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
-            {{ t('common.save') }}
+            {{ targeted ? t('upstreamOps.sources.monitoring.' + (newPlan.enabled ? 'planEnable' : 'planPaused')) : t('common.save') }}
           </button>
         </div>
       </div>
 
       <!-- Loading State -->
-      <div v-if="loading" class="flex items-center justify-center py-8">
+      <div v-if="!targeted && loading" class="flex items-center justify-center py-8">
         <Icon name="refresh" size="md" class="animate-spin text-gray-400" :stroke-width="2" />
         <span class="ml-2 text-sm text-gray-500">{{ t('common.loading') }}...</span>
       </div>
 
       <!-- Empty State -->
       <div
-        v-else-if="plans.length === 0"
+        v-else-if="!targeted && plans.length === 0"
         class="rounded-xl border border-dashed border-gray-300 py-10 text-center dark:border-dark-600"
       >
         <Icon name="calendar" size="lg" class="mx-auto mb-2 text-gray-400" :stroke-width="1.5" />
@@ -154,7 +164,7 @@
       </div>
 
       <!-- Plans List -->
-      <div v-else class="space-y-3">
+      <div v-else-if="!targeted" class="space-y-3">
         <div
           v-for="plan in plans"
           :key="plan.id"
@@ -473,7 +483,7 @@
     </div>
 
     <!-- Delete Confirmation -->
-    <ConfirmDialog
+    <ConfirmDialog v-if="!targeted"
       :show="showDeleteConfirm"
       :title="t('admin.scheduledTests.deletePlan')"
       :message="t('admin.scheduledTests.confirmDelete')"
@@ -506,7 +516,7 @@ import ToolCallProbeCard from './ToolCallProbeCard.vue'
 import ModelTraceScheduledResult from './ModelTraceScheduledResult.vue'
 import UpstreamCacheProbeResult from '../operations/UpstreamCacheProbeResult.vue'
 import { validUpstreamCacheScheduleInput } from '@/api/admin/upstreamCacheProbe'
-import { STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, UPSTREAM_CACHE_QUESTION, MODELTRACE_QUESTION, stateProbeVerdict, toolCallVerdict, validToolCallEvidenceLifetime, type StateProbeVerdict } from '@/utils/intelligenceTest'
+import { PELICAN_SCHEDULES, STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, UPSTREAM_CACHE_QUESTION, MODELTRACE_QUESTION, stateProbeVerdict, toolCallVerdict, validToolCallEvidenceLifetime, type StateProbeVerdict } from '@/utils/intelligenceTest'
 import { validAvailability } from '@/utils/availability'
 import type { PelicanTestConfig, ScheduledTestPlan, ScheduledTestResult } from '@/types'
 
@@ -564,11 +574,14 @@ const props = defineProps<{
   embedded?: boolean
   pelicanConfig?: PelicanTestConfig
   defaultModel?: string
+  targeted?: boolean
   disabled?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'created', plan: ScheduledTestPlan): void
+  (e: 'saving', saving: boolean): void
   (e: 'preview', result: ScheduledTestResult): void
   (e: 'history', results: ScheduledTestResult[]): void
 }>()
@@ -585,6 +598,7 @@ let revision = 0
 // State
 const loading = ref(false)
 const creating = ref(false)
+const targetError = ref('')
 const loadingResults = ref(false)
 const plans = ref<ScheduledTestPlan[]>([])
 const results = ref<ScheduledTestResult[]>([])
@@ -618,9 +632,9 @@ const newPlan = reactive({
   auto_recover: false
 })
 
-const newAutoRecover = computed(() => newPelican.value.question_kind === UPSTREAM_CACHE_QUESTION || newPelican.value.question_kind === MODELTRACE_QUESTION ? false : newPlan.auto_recover)
+const newAutoRecover = computed(() => props.targeted || newPelican.value.question_kind === UPSTREAM_CACHE_QUESTION || newPelican.value.question_kind === MODELTRACE_QUESTION ? false : newPlan.auto_recover)
 const editAutoRecover = computed(() => editPelican.value.question_kind === UPSTREAM_CACHE_QUESTION || editPelican.value.question_kind === MODELTRACE_QUESTION ? false : editForm.auto_recover)
-const newModel = computed(() => newPelican.value.question_kind === UPSTREAM_CACHE_QUESTION ? newPlan.model_id.trim() : newPlan.model_id)
+const newModel = computed(() => props.targeted ? props.defaultModel ?? '' : newPelican.value.question_kind === UPSTREAM_CACHE_QUESTION ? newPlan.model_id.trim() : newPlan.model_id)
 const editModel = computed(() => editPelican.value.question_kind === UPSTREAM_CACHE_QUESTION ? editForm.model_id.trim() : editForm.model_id)
 function configForModel(config: PelicanTestConfig, model: string): PelicanTestConfig {
   if (config.question_kind !== UPSTREAM_CACHE_QUESTION) return config
@@ -629,7 +643,7 @@ function configForModel(config: PelicanTestConfig, model: string): PelicanTestCo
   delete snapshot.actual_prompt
   return snapshot
 }
-const newConfig = computed(() => configForModel(newPelican.value, newModel.value))
+const newConfig = computed(() => props.targeted ? configDefaults() : configForModel(newPelican.value, newModel.value))
 const editConfig = computed(() => configForModel(editPelican.value, editModel.value))
 
 function pelicanAvailabilityValid(config: PelicanTestConfig) {
@@ -657,8 +671,15 @@ const resetNewPlan = () => {
   newPelican.value = configDefaults()
   newPlan.cron_expression = '*/30 * * * *'
   newPlan.max_results = '100'
-  newPlan.enabled = true
+  targetError.value = ''
+  newPlan.enabled = !props.targeted
   newPlan.auto_recover = false
+}
+
+function cancelCreate() {
+  showAddForm.value = false
+  resetNewPlan()
+  if (props.targeted) emit('close')
 }
 
 const loadPlans = async () => {
@@ -683,28 +704,54 @@ const loadPlans = async () => {
 
 const handleCreate = async () => {
   if (!props.accountId || !newModel.value || !newPlan.cron_expression || (props.pelicanConfig && !pelicanAvailabilityValid(newConfig.value))) return
-  if (props.disabled || creating.value) return
-  revision++
+  if (props.disabled || creating.value || targetError.value) return
+  const account = props.accountId, model = newModel.value, config = newConfig.value
+  if (props.targeted && (!props.pelicanConfig || !['candy', 'pelican', MODELTRACE_QUESTION].includes(config.question_kind ?? '') ||
+    config.model_ids?.length || config.model_id && config.model_id !== model || config.parallel_count !== 1 || config.quality || config.availability || config.test_channel !== 'account')) return
+  const version = ++revision
   creating.value = true
+  if (props.targeted) emit('saving', true)
   try {
     const maxResults = Number(newPlan.max_results) || 100
-    await scheduledTestsAPI.create({
-      account_id: props.accountId,
-      model_id: newModel.value,
+    const created = await scheduledTestsAPI.create({
+      account_id: account,
+      model_id: model,
       cron_expression: newPlan.cron_expression,
       enabled: newPlan.enabled,
       max_results: maxResults,
       auto_recover: newAutoRecover.value,
       ...(props.pelicanConfig ? { pelican_config: newConfig.value } : {})
     })
+    if (props.targeted) {
+      // A stale or ambiguous write never closes a new target or auto-retries.
+      if (!alive || version !== revision) return
+      const saved = (await scheduledTestsAPI.listByAccount(account)).find(row => row.id === created.id)
+      if (!alive || version !== revision) return
+      const actual = saved?.pelican_config
+      if (!saved || !Number.isSafeInteger(saved.id) || saved.id < 1 || saved.account_id !== account || saved.model_id !== model || saved.enabled !== newPlan.enabled ||
+        saved.cron_expression !== newPlan.cron_expression || saved.max_results !== maxResults || saved.auto_recover !== false ||
+        !actual || actual.question_kind !== config.question_kind || actual.model_ids?.length || actual.quality || actual.availability || actual.parallel_count !== 1 ||
+        actual.test_channel !== config.test_channel || actual.prompt !== config.prompt || actual.reasoning_effort !== config.reasoning_effort || actual.messages_speed !== config.messages_speed ||
+        actual.modeltrace?.version !== config.modeltrace?.version || actual.modeltrace?.evidence_valid_for_seconds !== config.modeltrace?.evidence_valid_for_seconds) {
+        targetError.value = 'planUnverified'
+        return
+      }
+      emit('created', saved)
+      return
+    }
     appStore.showSuccess(t('admin.scheduledTests.createSuccess'))
     showAddForm.value = false
     resetNewPlan()
     await loadPlans()
   } catch (error: any) {
+    if (props.targeted) {
+      if (alive && version === revision) targetError.value = (error?.response?.status ?? error?.status) === 403 ? 'forbidden' : 'planUnverified'
+      return
+    }
     appStore.showError(error?.message || 'Failed to create plan')
   } finally {
     creating.value = false
+    if (props.targeted && alive) emit('saving', false)
   }
 }
 
@@ -857,23 +904,23 @@ const previewResult = async (result: ScheduledTestResult) => {
   }
 }
 
-watch(() => [props.show, props.accountId] as const, async ([visible, accountId]) => {
+watch(() => [props.show, props.accountId, props.targeted ? props.defaultModel : null, props.targeted ? props.pelicanConfig?.question_kind : null] as const, async ([visible, accountId]) => {
   revision++
   plans.value = []
   results.value = []
   emit('history', [])
   expandedPlanId.value = null
   expandedResultIds.clear()
-  showAddForm.value = false
+  showAddForm.value = !!props.targeted && visible
   showDeleteConfirm.value = false
   editingPlanId.value = null
   resetNewPlan()
-  if (visible && accountId) await loadPlans()
+  if (visible && accountId && !props.targeted) await loadPlans()
 }, { immediate: true })
 
 // Refresh background results while the embedded Pelican tab is open.
 const refreshTimer = setInterval(async () => {
-  if (!props.show || !props.pelicanConfig || loading.value || creating.value || updating.value) return
+  if (props.targeted || !props.show || !props.pelicanConfig || loading.value || creating.value || updating.value) return
   await loadPlans()
   const id = expandedPlanId.value
   const requestId = resultsRequestId

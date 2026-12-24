@@ -1371,6 +1371,8 @@ export interface UpstreamBillingProbeSnapshot {
   failure_count?: number
   http_status?: number
   last_error?: string
+  // An unresolved quote issue can outlive the most recent network error.
+  quote_block?: 'group_selection_unconfirmed' | 'applicability_declaration_replayed'
   // Value this probe wrote into the account rate multiplier; absent when the
   // probe did not sync a rate.
   synced_rate_multiplier?: number
@@ -2116,6 +2118,7 @@ export interface AdminDataImportResult {
   proxy_failed: number
   account_created: number
   account_failed: number
+  account_ids?: number[]
   errors?: AdminDataImportError[]
 }
 

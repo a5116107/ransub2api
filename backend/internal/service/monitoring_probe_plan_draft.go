@@ -26,6 +26,11 @@ type MonitoringProbePlanDraft struct {
 }
 
 type MonitoringProbePlanChange struct {
+	// A static obstacle only. Absence does not establish judge availability.
+	JudgeWarning string `json:"judge_warning,omitempty"`
+	// Positive matches in the loaded inventory only, never permission to
+	// merge jobs or deduct any calls from the requested budget.
+	MatchingSchedules             int                             `json:"matching_schedules,omitempty"`
 	EvidenceCadence               *MonitoringProbeEvidenceCadence `json:"evidence_cadence,omitempty"`
 	Version                       int                             `json:"version"`
 	PlanID                        int64                           `json:"plan_id"`
@@ -34,6 +39,35 @@ type MonitoringProbePlanChange struct {
 	CurrentMinimumRequestsPerDay  int64                           `json:"current_minimum_requests_per_day"`
 	DeltaMinimumRequestsPerDay    int64                           `json:"delta_minimum_requests_per_day"`
 	ProposedMinimumRequestsPerDay int64                           `json:"proposed_minimum_requests_per_day"`
+}
+
+// DraftJudgeWarning uses the membership superset already loaded for pricing.
+// Even a paused member might recover. Only an empty pool after self-exclusion
+// proves that the current group cannot supply a different account.
+func (target *MonitoringProbeCoveragePlan) DraftJudgeWarning() string {
+	cfg, pool := target.Plan.PelicanConfig, target.JudgeGroup
+	if target.Group || !target.Plan.Enabled || cfg == nil || cfg.Quality == nil || cfg.Quality.Judge == nil || isOpenAICodexStateProbePlan(cfg) {
+		return ""
+	}
+	judge := cfg.Quality.Judge
+	if judge.Kind != "" && judge.Kind != "llm" {
+		return ""
+	}
+	if pool == nil || pool.ID != judge.GroupID || pool.Group != nil && pool.Group.ID != judge.GroupID {
+		return "incomplete"
+	}
+	if issue := qualityJudgeGroupIssue(pool.Group, judge.ModelID); issue != "" {
+		return issue
+	}
+	if !pool.Complete {
+		return "incomplete"
+	}
+	for i := range pool.Accounts {
+		if pool.Accounts[i].ID > 0 && pool.Accounts[i].ID != target.Plan.AccountID {
+			return ""
+		}
+	}
+	return "no_other_account"
 }
 
 // This compares nominal starts only. Queueing, execution, failures and extra

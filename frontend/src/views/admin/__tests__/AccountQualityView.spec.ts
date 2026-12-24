@@ -1,3 +1,4 @@
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -7,7 +8,7 @@ import MonitoringProbePlanBudget from '@/components/admin/account/MonitoringProb
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import * as accountsAPI from '@/api/admin/accounts'
 import scheduledTests from '@/api/admin/scheduledTests'
-import { updateQualityPreset, previewQualityOwnership, restoreQualityOwnership, removeQualityOwnedModel, createQualityPreset, listQualityPresets, type QualityRulePreset, createQualityTemplate, deleteQualityTemplate, listQualityPlans, listQualityOperations, listQualityTemplates, runQualityPlan, updateQualityTemplate, type QualityRuleTemplate } from '@/api/admin/accountQuality'
+import { reviewQualityGroups, type QualityGroupReview, updateQualityPreset, previewQualityOwnership, restoreQualityOwnership, removeQualityOwnedModel, createQualityPreset, listQualityPresets, type QualityRulePreset, createQualityTemplate, deleteQualityTemplate, listQualityPlans, listQualityOperations, listQualityTemplates, runQualityPlan, updateQualityTemplate, type QualityRuleTemplate } from '@/api/admin/accountQuality'
 import { useAccountQualityStore } from '@/stores/accountQuality'
 import { useAuthStore } from '@/stores/auth'
 import type { QualityMeasurement, ScheduledTestPlan, ScheduledTestResult } from '@/types'
@@ -21,7 +22,7 @@ vi.mock('@/stores/auth', async () => {
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
 vi.mock('@/api/admin/accountQuality', () => ({ listQualityPlans: vi.fn(), runQualityPlan: vi.fn(), listQualityOperations: vi.fn().mockResolvedValue({items:[],next_cursor:0}),
-  previewQualityOwnership: vi.fn().mockResolvedValue({ plan_id: 1, models: [], group_ids: [], entries: [], action: '', ownership_retained: false, relinquishable_count: 0 }), reconcileQualityOwnership: vi.fn(), restoreQualityOwnership: vi.fn(), removeQualityOwnedModel: vi.fn(), listQualityPresets: vi.fn(), createQualityPreset: vi.fn(), updateQualityPreset: vi.fn(), listQualityTemplates: vi.fn().mockResolvedValue([]), createQualityTemplate: vi.fn(), updateQualityTemplate: vi.fn(), deleteQualityTemplate: vi.fn() }))
+  reviewQualityGroups: vi.fn(), previewQualityOwnership: vi.fn().mockResolvedValue({ plan_id: 1, models: [], group_ids: [], entries: [], action: '', ownership_retained: false, relinquishable_count: 0 }), reconcileQualityOwnership: vi.fn(), restoreQualityOwnership: vi.fn(), removeQualityOwnedModel: vi.fn(), listQualityPresets: vi.fn(), createQualityPreset: vi.fn(), updateQualityPreset: vi.fn(), listQualityTemplates: vi.fn().mockResolvedValue([]), createQualityTemplate: vi.fn(), updateQualityTemplate: vi.fn(), deleteQualityTemplate: vi.fn() }))
 // IQTestModal also imports these modules through the admin barrel and named APIs.
 vi.mock('@/api/admin/scheduledTests', () => {
   const scheduledTestsAPI = { create: vi.fn(), update: vi.fn(), delete: vi.fn(), listResults: vi.fn(), getResult: vi.fn() }
@@ -111,6 +112,35 @@ describe('quality operations', () => {
   const preset = (): QualityRulePreset => ({ id: 17, name: 'Saved probe', model_id: 'preset-model', cron_expression: '0 * * * *', enabled: false, max_results: 75,
     pelican_config: { question_kind: 'state_probe', test_channel: 'account', prompt: '', reasoning_effort: 'high', parallel_count: 1,
       quality: { action: 'observe_only', expected_answer: '', remove_group_ids: [], auto_restore: false } }, created_at: '', updated_at: '' })
+
+  it('opens only the exact linked account rules and keeps the full store independent', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/account-quality', component: AccountQualityView }] })
+    await router.push('/admin/account-quality?account_id=2')
+    vi.mocked(listQualityPlans).mockResolvedValue(rules())
+    const w = mount(AccountQualityView, { global: { plugins: [createPinia(), router], stubs: { Teleport: true } } })
+    await flushPromises()
+    expect(w.get('[data-testid="quality-account-filter"] a').attributes('href')).toBe('/admin/accounts?account_id=2')
+    expect(w.findAll('[data-plan-id]').map(el => el.attributes('data-plan-id'))).toEqual(['2'])
+    expect(useAccountQualityStore().plans).toHaveLength(3)
+    expect(w.find('[data-testid="quality-bulk-edit"]').exists()).toBe(false)
+    await w.get('[data-testid="quality-create-rule"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="quality-fixed-account"]').text()).toContain('Account 2')
+    expect(w.find('[data-testid="quality-account-scope-all"]').exists()).toBe(false)
+    for (const query of ['account_id=2&account_id=1', 'plan_id=3&plan_id=1', 'plan_id=99', 'account_id=2&plan_id=3', 'plan_id=0']) {
+      await router.push('/admin/account-quality?' + query); await flushPromises()
+      expect(w.findAll('[data-plan-id]')).toHaveLength(0)
+      expect(w.find('[data-testid="quality-create-rule"]').exists()).toBe(false)
+      expect(w.find('[data-testid="quality-fixed-account"]').exists()).toBe(false)
+      expect(w.get('[data-testid="quality-account-filter"] [role="alert"]').text()).toContain('accountLink.')
+      expect(w.text()).not.toContain('#-1')
+    }
+    expect(createQualityTemplate).not.toHaveBeenCalled()
+    await router.push('/admin/account-quality?plan_id=3'); await flushPromises()
+    expect(w.findAll('[data-plan-id]')).toHaveLength(3)
+    expect(w.get('#quality-plan-3').attributes('aria-pressed')).toBe('true')
+    expect(runQualityPlan).not.toHaveBeenCalled()
+    w.unmount()
+  })
 
   it('previews the normalized single-rule save payload without saving or running it', async () => {
     const rule = rules()[0]
@@ -2211,6 +2241,134 @@ describe('quality operations', () => {
     expect(wrapper.text()).not.toContain('qualityOps.outcomes.comparison_pending')
     wrapper.unmount()
   })
+  const failedRound = { id: 103, plan_id: 4, account_id: 1, account_name: 'Test account', status: 'failed',
+    round_complete: true, passed_count: 0, total_count: 1, expected_count: 1, skipped_count: 0, result_ids: [103],
+    quality_action: 'inconclusive', pelican_config: { question_kind: 'candy', quality: { action: 'remove_groups', remove_group_ids: [21] } } }
+  const noGrader = { kind: 'llm', verdict: 'unknown', reason: 'judge_no_available_account', dependency: {
+    version: 1, status: 'blocked', reason: 'no_candidates', candidate_accounts: 0, slot_checks: 0, busy_accounts: 0,
+    request_calls: 0, failed_calls: 0, budget_deferred_calls: 0, self_grading_excluded: true, rule_removes_grading_group: true, independence: 'not_established' } }
+  it.each([
+    { code: 402, label: 'answerPaymentRequired' },
+    { code: 503, label: 'answerUnavailable' },
+    { judgment: noGrader, label: 'noGrader' },
+    { judgment: { ...noGrader, reason: 'judge_request_failed', dependency: { ...noGrader.dependency,
+      reason: 'judge_request_failed', candidate_accounts: 1, slot_checks: 1, request_calls: 1, failed_calls: 1 } }, label: 'gradingFailed' },
+  ])('shows $label without reading answer bodies or blaming the account', async ({ code, judgment, label }) => {
+    const operation = { ...failedRound, error_message: judgment ? 'judge_inconclusive' : 'provider detail', quality_judgment: judgment,
+      pelican_config: { ...failedRound.pelican_config, question_kind: code === 503 ? 'random_reasoning' : 'candy', quality_http_status: code } }
+    vi.mocked(listQualityOperations).mockResolvedValueOnce({ items: [operation] as any, next_cursor: 0 })
+    vi.mocked(scheduledTests.getResult).mockResolvedValueOnce({ ...operation, response_text: judgment ? '21' : '' } as any)
+    const wrapper = mountView(); await flushPromises()
+    const row = wrapper.get('[data-operation-id="103"]')
+    expect(row.get('.cell-secondary').text()).toBe(`qualityOps.${label}`)
+    expect(row.get('.test-count').classes()).toContain('test-neutral')
+    expect(row.text()).not.toContain('provider detail')
+    expect(scheduledTests.getResult).not.toHaveBeenCalled()
+    await row.get('.detail-button').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="quality-round-overview"]').text()).toContain(`qualityOps.${label}`)
+    const badge = wrapper.get('[data-testid="quality-result-badge"]')
+    expect(badge.text()).toBe(`qualityOps.${label}`)
+    expect(badge.classes()).toContain(judgment ? 'tone-neutral' : 'tone-danger')
+    expect(wrapper.text()).not.toContain('qualityOps.wrongAnswer')
+    wrapper.unmount()
+  })
+  const dayLimit = { reason: 'token_limit', scope: 'global_day', retry_at: '2026-11-18T00:00:00Z' }
+  const deferredAnswer = { verdict: 'unknown', reason: 'answer_budget_deferred', budget_deferral: dayLimit }
+  const deferredGrading = { ...noGrader, reason: 'judge_budget_deferred', budget_deferral: dayLimit, dependency: {
+    ...noGrader.dependency, reason: 'judge_budget_deferred', candidate_accounts: 1, slot_checks: 1, request_calls: 1, budget_deferred_calls: 1 } }
+  it.each([
+    { label: 'answerDeferred', judgment: deferredAnswer, answer: '' },
+    { label: 'gradingDeferred', judgment: deferredGrading, answer: '21' },
+    { label: 'gradingDeferred', judgment: { ...deferredGrading, kind: 'jev', dependency: undefined }, answer: '21' },
+  ])('distinguishes $label before fetching content and keeps the result neutral', async ({ label, judgment, answer }) => {
+    const op = { ...failedRound, error_message: answer ? 'judge_inconclusive' : 'answer_budget_deferred', quality_judgment: judgment }
+    vi.mocked(listQualityOperations).mockResolvedValueOnce({ items: [op] as any, next_cursor: 0 })
+    vi.mocked(scheduledTests.getResult).mockResolvedValueOnce({ ...op, response_text: answer } as any)
+    const wrapper = mountView(); await flushPromises()
+    const row = wrapper.get('[data-operation-id="103"]')
+    expect(row.get('.cell-secondary').text()).toBe(`qualityOps.${label}`)
+    expect(row.get('.test-count').classes()).toContain('test-neutral')
+    expect(scheduledTests.getResult).not.toHaveBeenCalled()
+    await row.get('.detail-button').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="quality-round-overview"]').text()).toContain(`qualityOps.${label}`)
+    expect(wrapper.get('[data-testid="quality-result-badge"]').classes()).toContain('tone-neutral')
+    const message = wrapper.get('[data-testid="quality-judge-budget-deferral"]').text()
+    expect(message).toContain('admin.settings.upstreamBillingProbe.budget.token_limit')
+    expect(message).toContain('admin.settings.upstreamBillingProbe.budget.retryAt')
+    expect(message).not.toContain('budget_unavailable')
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe(`qualityOps.${label}`)
+    expect(wrapper.get('.response-content').text()).toBe(answer || 'qualityOps.budgetNoAnswer')
+    wrapper.unmount()
+  })
+  it('keeps missing, mixed or conflicting budget evidence out of the round reason', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    const grading = { ...failedRound, error_message: 'judge_inconclusive', quality_judgment: deferredGrading }
+    for (const change of [{ total_count: 2, result_ids: [103, 102] }, { expected_count: 2 }, { quality_429_streak: 1 },
+      { status: 'success' }, { error_message: 'answer_mismatch' }, { budget_deferral: dayLimit },
+      { pelican_config: { ...failedRound.pelican_config, quality_http_status: 503 } }]) {
+      expect(vm.roundResult({ ...grading, ...change }).label).toBe('qualityOps.roundInconclusive')
+    }
+    for (const change of [{ verdict: 'incorrect' }, { dependency: undefined }, { dependency: noGrader.dependency },
+      { dependency: { ...deferredGrading.dependency, budget_deferred_calls: 0 } }, { kind: 'jev' },
+      { budget_deferral: undefined }, { budget_deferral: { ...dayLimit, reason: 'constructor' } },
+      { budget_deferral: { ...dayLimit, scope: 'system' } }, { budget_deferral: { ...dayLimit, scope: 'PRIVATE' } }]) {
+      expect(vm.roundResult({ ...grading, quality_judgment: { ...deferredGrading, ...change } }).label).toBe('qualityOps.roundInconclusive')
+    }
+    const answering = { ...failedRound, error_message: 'answer_budget_deferred', quality_judgment: deferredAnswer }
+    for (const change of [{ response_text: 'partial' }, { error_message: 'judge_inconclusive' },
+      { quality_judgment: { ...deferredAnswer, dependency: noGrader.dependency } }]) {
+      expect(vm.roundResult({ ...answering, ...change }).label).toBe('qualityOps.roundInconclusive')
+    }
+    expect(vm.roundResult({ ...grading, pelican_config: { ...failedRound.pelican_config, quality_batch: { decision: 'pending' } } }).label).toBe('qualityOps.outcomes.comparison_pending')
+    wrapper.unmount()
+  })
+  it('keeps the reason but never promises retries from zero time or unmetered plugins', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    const explain = (denial: typeof dayLimit) => vm.judgeBudgetExplanation({ quality_judgment: { ...deferredAnswer, budget_deferral: denial } })
+    const zero = explain({ ...dayLimit, retry_at: '0001-01-01T00:00:00Z' })
+    expect(zero).toContain('admin.settings.upstreamBillingProbe.budget.token_limit')
+    expect(zero).toContain('qualityOps.judgeBudgetRetryUnknown')
+    const plugin = explain({ ...dayLimit, reason: 'plugin_metering_unavailable', scope: 'plugin' })
+    expect(plugin).toContain('modelTrace.pluginMeteringReason')
+    expect(plugin).toContain('modelTrace.pluginMeteringResume')
+    expect(plugin).not.toContain('retryAt')
+    wrapper.unmount()
+  })
+  it('never promotes the latest sample to a mixed, partial or inconsistent round', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    const sample = { ...failedRound, error_message: 'judge_inconclusive', quality_judgment: noGrader }
+    for (const change of [{ result_ids: [102] }, { result_ids: [103, 102], total_count: 2 }, { expected_count: 2 },
+      { round_complete: undefined }, { skipped_count: 1 }, { passed_count: 1 }, { quality_429_streak: 1 }]) {
+      expect(vm.roundResult({ ...sample, ...change }).label).toBe('qualityOps.roundInconclusive')
+    }
+    for (const change of [{ reason: 'judge_request_failed' }, { kind: 'jev' }, { dependency: undefined },
+      { dependency: { ...noGrader.dependency, version: 2 } }, { dependency: { ...noGrader.dependency, candidate_accounts: 1 } },
+      { reason: 'judge_request_failed', dependency: { ...noGrader.dependency, reason: 'judge_request_failed' } }]) {
+      expect(vm.resultLabel({ ...sample, quality_judgment: { ...noGrader, ...change } })).toBe('qualityOps.judgeUnknown')
+    }
+    const http = { ...failedRound, error_message: '402: text alone', pelican_config: { ...failedRound.pelican_config, quality_http_status: 503 } }
+    for (const change of [{ response_text: '21' }, { pelican_config: failedRound.pelican_config }, { budget_deferral: {} },
+      { pelican_config: { ...http.pelican_config, question_kind: 'tool_call' } }]) {
+      expect(vm.resultLabel({ ...http, ...change })).toBe('qualityOps.requestError')
+    }
+    expect(vm.resultLabel({ ...http, error_message: 'answer_mismatch' })).toBe('qualityOps.wrongAnswer')
+    expect(vm.resultLabel({ ...http, quality_judgment: noGrader })).toBe('qualityOps.judgeUnknown')
+    expect(vm.resultLabel({ ...http, quality_judgment: { ...noGrader, reason: 'answer_budget_deferred' } })).toBe('qualityOps.judgeBudgetDeferred')
+    wrapper.unmount()
+  })
+  it('keeps unopened samples free of another sample’s budget or rate-limit status', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    const op = { ...failedRound, result_ids: [103, 102], total_count: 2, expected_count: 2 }
+    for (const change of [{ pelican_config: { ...op.pelican_config, quality_429_streak: 2 } },
+      { quality_judgment: { ...noGrader, reason: 'judge_budget_deferred' } }]) {
+      vi.mocked(scheduledTests.getResult).mockResolvedValueOnce({ ...op, ...change } as any)
+      await vm.operationDetails({ ...op, ...change }); await flushPromises()
+      const unopened = wrapper.findAll('.result-navigation button')[1]
+      expect(unopened.text()).toContain('qualityOps.notLoaded')
+      expect(scheduledTests.getResult).not.toHaveBeenCalledWith(4, 102)
+    }
+    wrapper.unmount()
+  })
   it('keeps an ungraded round neutral in the list, overview and sample details', async () => {
     const operation = { id: 103, plan_id: 4, account_id: 1, account_name: 'Synthetic account', status: 'failed',
       round_complete: true, passed_count: 0, total_count: 1, error_message: 'judge_inconclusive', quality_action: 'inconclusive', result_ids: [103],
@@ -2227,6 +2385,115 @@ describe('quality operations', () => {
     expect(wrapper.get('.result-navigation button span:last-child').classes()).not.toContain('text-rose-600')
     expect(wrapper.text()).toContain('qualityOps.llmReasons.no_available_account')
     expect(wrapper.text()).not.toContain('judge_no_available_account')
+    wrapper.unmount()
+  })
+  const groupReview: QualityGroupReview = {
+    plan_id: 2, account_id: 2, observed_at: '2026-12-22T11:00:00Z', removed_at: '2026-12-21T07:00:00Z',
+    groups: [
+      { group_id: 7, group_name: 'Shared pool', group_exists: true, joined_at: '2026-12-20T05:00:00Z' },
+      { group_id: 8, group_name: '', group_exists: false, joined_at: null },
+      { group_id: 9, group_name: 'Backup', group_exists: true, joined_at: null }
+    ]
+  }
+  const reviewButton = '[data-testid="quality-review-groups"]'
+  const reviewRefresh = '[data-testid="quality-review-refresh"]'
+  it('checks only the selected plan on request and drops old memberships on retry, switch, collapse or role change', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/account-quality', component: AccountQualityView }] })
+    await router.push('/admin/account-quality?account_id=2&plan_id=2')
+    const plans = rules()
+    plans[1].pelican_config!.quality!.action = 'disable_scheduling'
+    vi.mocked(listQualityPlans).mockResolvedValue(plans)
+    const read = vi.mocked(reviewQualityGroups).mockReset().mockResolvedValue(groupReview)
+    const w = mount(AccountQualityView, { global: { plugins: [createPinia(), router], stubs: { Teleport: true } } })
+    await flushPromises()
+    expect(read).not.toHaveBeenCalled()
+    await w.get(reviewButton).trigger('click'); await flushPromises()
+    expect(read).toHaveBeenCalledWith(2, expect.any(AbortSignal))
+    expect(w.text()).toContain('Shared pool')
+    for (const key of ['joined', 'missing', 'outside']) expect(w.text()).toContain('qualityOps.groupReview.' + key)
+    for (const bad of [{ plan_id: 1 }, { account_id: 3 }, { observed_at: '' }, { removed_at: '2037-01-01T00:00:00Z' },
+      { groups: [groupReview.groups[0], groupReview.groups[0]] }, { groups: [{ ...groupReview.groups[0], joined_at: undefined }] }]) {
+      read.mockResolvedValueOnce({ ...groupReview, ...bad } as QualityGroupReview)
+      await w.get(reviewRefresh).trigger('click'); await flushPromises()
+      expect(w.text()).toContain('qualityOps.groupReview.unavailable')
+      expect(w.text()).not.toContain('Shared pool')
+    }
+    read.mockRejectedValueOnce(new Error('private-review'))
+    await w.get(reviewRefresh).trigger('click'); await flushPromises()
+    expect(w.text()).not.toContain('private-review')
+    read.mockResolvedValueOnce({ ...groupReview, removed_at: null, groups: [] })
+    await w.get(reviewRefresh).trigger('click'); await flushPromises()
+    expect(w.text()).toContain('qualityOps.groupReview.empty')
+    let finish!: (value: QualityGroupReview) => void
+    for (const action of ['close', 'switch', 'role']) {
+      read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      await w.get(reviewRefresh).trigger('click')
+      const signal = read.mock.calls.at(-1)![1]
+      if (action === 'switch') await router.push('/admin/account-quality?account_id=1&plan_id=1')
+      else if (action === 'role') (useAuthStore().user as any).role = 'observer'
+      else await w.get(reviewButton).trigger('click')
+      await flushPromises(); expect(signal.aborted).toBe(true)
+      finish(groupReview); await flushPromises()
+      expect(w.text()).not.toContain('Shared pool')
+      if (action !== 'role') { await w.get(reviewButton).trigger('click'); await flushPromises() }
+    }
+    expect(w.find(reviewButton).exists()).toBe(false)
+    expect(previewQualityOwnership).not.toHaveBeenCalled()
+    expect(scheduledTests.update).not.toHaveBeenCalled()
+    expect(runQualityPlan).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it('keeps the historical result separate from the current standalone group check', async () => {
+    const op = { id: 10, plan_id: 2, account_id: 2, account_name: 'Linked account', quality_action: 'restore_conflict',
+      passed_count: 1, total_count: 1, result_ids: [], pelican_config: { quality: { action: 'remove_groups' },
+        quality_restore_diagnostic: { reason: 'membership_already_present', disposition: 'external_membership_present', scope: 'remove_groups', ownership_retained: true } } }
+    const read = vi.mocked(reviewQualityGroups).mockReset().mockResolvedValue({ ...groupReview, removed_at: null })
+    const w = mountView(); await flushPromises()
+    await (w.vm as any).operationDetails(op); await flushPromises()
+    expect(read).not.toHaveBeenCalled()
+    const detail = w.get('[data-testid="quality-restore-diagnostic"]')
+    await detail.get(reviewButton).trigger('click'); await flushPromises()
+    expect(detail.text()).toContain('Shared pool')
+    expect(detail.text()).toContain('qualityOps.groupReview.noDate')
+    expect(detail.text()).toContain('qualityOps.restoreReasons.membership_already_present')
+    expect(detail.text()).not.toContain('qualityOps.restoreDiagnosticNextStep')
+    expect(previewQualityOwnership).not.toHaveBeenCalled()
+    expect(restoreQualityOwnership).not.toHaveBeenCalled()
+    expect(runQualityPlan).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it('explains why a later scheduling decision took precedence and links to the exact account', async () => {
+    const op = { id: 10, plan_id: 4, account_id: 17, account_name: 'Linked account', status: 'success', error_message: '',
+      quality_action: 'restore_conflict', passed_count: 1, total_count: 1, result_ids: [], pelican_config: {
+        quality: { action: 'disable_scheduling', auto_restore: true },
+        quality_restore_diagnostic: { reason: 'scheduling_changed', disposition: 'manual_required', scope: 'disable_scheduling', ownership_retained: true }
+      } }
+    vi.mocked(listQualityOperations).mockResolvedValueOnce({ items: [op as any], next_cursor: 0 })
+    const wrapper = mountView(); await flushPromises()
+    await (wrapper.vm as any).operationDetails(op); await flushPromises()
+    const detail = wrapper.get('[data-testid="quality-restore-diagnostic"]')
+    expect(detail.text()).toContain('qualityOps.restoreReasons.scheduling_changed')
+    expect(wrapper.get('.account-management-link').attributes('href')).toBe('/admin/accounts?account_id=17')
+    expect(detail.text()).not.toContain('qualityOps.restoreDiagnosticNextStep')
+    expect(detail.find('[data-testid="quality-ownership-review"]').exists()).toBe(false)
+    expect(previewQualityOwnership).not.toHaveBeenCalled()
+    expect(scheduledTests.update).not.toHaveBeenCalled()
+    expect(runQualityPlan).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it.each(['remove_groups', 'disable_scheduling', 'isolate_models'])('offers model reconciliation only for supported ownership (%s)', async scope => {
+    const op = { id: 11, plan_id: 4, account_id: 17, account_name: 'Linked account', status: 'success', error_message: '',
+      quality_action: 'restore_conflict', passed_count: 1, total_count: 1, result_ids: [], pelican_config: {
+        quality: { action: scope },
+        quality_restore_diagnostic: { reason: 'account_not_active', disposition: 'manual_required', scope, ownership_retained: true }
+      } }
+    const wrapper = mountView(); await flushPromises()
+    await (wrapper.vm as any).operationDetails(op); await flushPromises()
+    const detail = wrapper.get('[data-testid="quality-restore-diagnostic"]')
+    expect(detail.find('[data-testid="quality-ownership-review"]').exists()).toBe(scope === 'isolate_models')
+    expect(vi.mocked(previewQualityOwnership).mock.calls).toEqual(scope === 'isolate_models' ? [[op.plan_id]] : [])
+    expect(restoreQualityOwnership).not.toHaveBeenCalled()
+    expect(removeQualityOwnedModel).not.toHaveBeenCalled()
     wrapper.unmount()
   })
   it('shows one operation row per round and loads response bodies only on demand', async () => {
@@ -2397,6 +2664,29 @@ describe('quality operations', () => {
     await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
     expect(wrapper.text()).toContain('账号 #1 不支持检测模型：model-A')
     expect(wrapper.find('#quality-rule-form').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('does not infer a legacy model verdict from just the first loaded answer', async () => {
+    const cfg = { question_kind: 'candy', model_id: 'test-model', model_ids: ['test-model'], quality: { action: 'remove_models', remove_models: ['test-model'] } }
+    const operation = { ...failedRound, total_count: 2, expected_count: 2, result_ids: [103, 102], pelican_config: cfg }
+    const first = { ...operation, status: 'success', error_message: '', response_text: '21', quality_judgment: { kind: 'llm', verdict: 'correct' } }
+    const second = { ...operation, id: 102, status: 'failed', error_message: 'request error', pelican_config: { ...cfg, quality_http_status: 503 } }
+    vi.mocked(scheduledTests.getResult).mockResolvedValueOnce(first as any).mockResolvedValueOnce(second as any)
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    await vm.operationDetails(operation); await flushPromises()
+    const verdict = () => wrapper.get('[data-testid="quality-model-summary"] tbody td:nth-child(2)').text()
+    expect(verdict()).toBe('qualityOps.notLoaded')
+    expect(scheduledTests.getResult).not.toHaveBeenCalledWith(4, 102)
+    await vm.selectResult(vm.results[1]); await flushPromises()
+    expect(verdict()).toBe('qualityOps.roundInconclusive')
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe('qualityOps.answerUnavailable')
+    vm.results[1] = { ...first, id: 102 }; await flushPromises()
+    expect(verdict()).toBe('qualityOps.passed')
+    vm.results[1].quality_judgment = noGrader; await flushPromises()
+    expect(verdict()).toBe('qualityOps.roundInconclusive')
+    vm.results[1] = { ...second, error_message: 'answer_mismatch', quality_judgment: { verdict: 'incorrect' }, pelican_config: cfg }; await flushPromises()
+    expect(verdict()).toBe('qualityOps.roundNotPassed')
     wrapper.unmount()
   })
 

@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -891,6 +892,13 @@ func TestProcurementTextCostPhysicalHTTPAndRecovery(t *testing.T) {
 				ModelMapping: map[string]map[string]string{PlatformOpenAI: {publicModel: "gpt-fixture"}}}
 			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
 			ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, publicModel)
+			// The physical target did not change, but the response can now lower
+			// the sale after the send. Recheck the source even on a warm route.
+			channel.BillingModelSource = BillingModelSourceResponse
+			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
+			send(body, key, "procurement_text_cost_unavailable")
+			channel.BillingModelSource = BillingModelSourceChannelMapped
+			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
 			send(body, key, "")
 			in.Account.Credentials["model_mapping"] = map[string]any{publicModel: "unused-account-model"}
 			send(body, key, "")
@@ -1440,6 +1448,169 @@ func TestProcurementTextCostSchedulersPreserveHealthyStickyAndRelease(t *testing
 	}
 }
 
+func TestProcurementTextCostWSBridgeSelection(t *testing.T) {
+	for _, engine := range []string{"true", "false"} {
+		t.Run(engine, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			channels, in := procurementTerminalTextFixture(t)
+			_, standby := procurementTerminalTextFixture(t)
+			first, second := in.Account, standby.Account
+			first.ID, second.ID = 901, 902
+			setQuote := func(account *Account, httpPrice bool) {
+				account.Extra["openai_responses_supported"] = true
+				snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
+				ws := billingApplicabilityEntry("responses_ws_v2", "unspecified", true)
+				httpEntry := billingApplicabilityEntry("responses_http", "unspecified", true)
+				ws["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture)
+				if httpPrice {
+					httpEntry["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture)
+				}
+				snapshot.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*snapshot.ReceivedAt, ws, httpEntry)
+				account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			}
+			const modeKey = "openai_apikey_responses_websockets_v2_mode"
+			const binding = "openai:ws-text-cost"
+			cache := &stubGatewayCache{sessionBindings: map[string]int64{binding: first.ID}}
+			slots := &upstreamCostTrackingConcurrencyCache{loadMap: map[int64]*AccountLoadInfo{first.ID: {AccountID: first.ID}, second.ID: {AccountID: second.ID}}}
+			svc := &OpenAIGatewayService{cfg: passthroughLifecycleConfig(), channelService: channels, cache: cache,
+				rateLimitService: newOpenAIAdvancedSchedulerRateLimitService(engine), concurrencyService: NewConcurrencyService(slots)}
+			request := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+			request.Header.Set("Upgrade", "websocket")
+			const target = "gpt-fixture"
+			for _, tc := range []struct {
+				name, primary, backup string
+				threshold             int64
+				smart, options        string
+				noHTTP, noBackupHTTP  bool
+				changeTo              string
+				want                  int64
+			}{
+				{name: "healthy", primary: OpenAIWSIngressModeCtxPool, backup: OpenAIWSIngressModePassthrough, want: first.ID},
+				// An applicable HTTP route alone is not a text price. Never borrow the WS ceiling.
+				{name: "bridge", primary: OpenAIWSIngressModeHTTPBridge, backup: OpenAIWSIngressModePassthrough, noHTTP: true, want: second.ID},
+				{name: "empty", primary: OpenAIWSIngressModeHTTPBridge, backup: OpenAIWSIngressModeHTTPBridge, noHTTP: true, noBackupHTTP: true},
+				{name: "fixed-priced", primary: OpenAIWSIngressModeHTTPBridge, backup: OpenAIWSIngressModePassthrough, want: first.ID},
+				{name: "fixed-backup", primary: OpenAIWSIngressModeHTTPBridge, backup: OpenAIWSIngressModeHTTPBridge, noHTTP: true, want: second.ID},
+				{name: "fixed-to-native", primary: OpenAIWSIngressModeHTTPBridge, backup: OpenAIWSIngressModePassthrough, changeTo: OpenAIWSIngressModeCtxPool, want: first.ID},
+				// Only passthrough knows the final routing size before normalization.
+				{name: "size", primary: OpenAIWSIngressModePassthrough, backup: OpenAIWSIngressModeCtxPool, threshold: 1, want: second.ID},
+				{name: "smart", primary: OpenAIWSIngressModeCtxPool, backup: OpenAIWSIngressModePassthrough, threshold: 1 << 20, smart: "auto", options: `,"store":true,"max_output_tokens":8000`},
+				{name: "shadow", primary: OpenAIWSIngressModePassthrough, backup: OpenAIWSIngressModeHTTPBridge, threshold: 1 << 20, smart: "shadow", options: `,"store":true,"max_output_tokens":8000`, want: first.ID},
+				{name: "stateless", primary: OpenAIWSIngressModePassthrough, backup: OpenAIWSIngressModeHTTPBridge, threshold: 1 << 20, smart: "http", options: `,"store":false`, want: first.ID},
+				{name: "recovered", primary: OpenAIWSIngressModeCtxPool, backup: OpenAIWSIngressModePassthrough, changeTo: OpenAIWSIngressModeHTTPBridge, want: first.ID},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					svc.schedulerSnapshot = nil
+					setQuote(first, !tc.noHTTP)
+					setQuote(second, !tc.noBackupHTTP)
+					ws := &svc.cfg.Gateway.OpenAIWS
+					ws.HTTPBridgeEnabled, ws.HTTPBridgeThresholdBytes = tc.threshold > 0, tc.threshold
+					ws.SmartProtocol = config.GatewayOpenAIWSSmartProtocolConfig{Enabled: tc.smart != "", Mode: tc.smart}
+					body := `{"type":"response.create","model":"public-alias","input":"fixture"` + tc.options + `}`
+					first.Extra[modeKey], second.Extra[modeKey] = tc.primary, tc.backup
+					svc.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{*first, *second}}
+					ctx := WithOpenAIWSTurnBillingModel(profitControlTestCtx(in.Product), "public-alias", target, ChannelMappingResult{MappedModel: target})
+					ctx, _ = svc.WithOpenAIRequestPricingContext(ctx, &in.Product.ID)
+					gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
+					gate.procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
+					ctx = svc.WithUpstreamBillingWSCandidateRequest(ctx, request, []byte(body), target, nil)
+					acquired, released := slots.totalAcquires(), slots.releaseCount(tc.want)
+					selected, _, err := svc.SelectAccountWithSchedulerForCapability(ctx, &in.Product.ID, "", "ws-text-cost", target, nil,
+						OpenAIUpstreamTransportResponsesWebsocketV2Ingress, OpenAIEndpointCapabilityChatCompletions, false, false, true, PlatformOpenAI)
+					if tc.want == 0 {
+						require.ErrorIs(t, err, ErrNoAvailableAccounts)
+						require.Nil(t, selected)
+						require.Equal(t, acquired, slots.totalAcquires())
+					} else {
+						require.NoError(t, err)
+						require.NotNil(t, selected)
+						require.True(t, selected.Acquired)
+						require.NotNil(t, selected.ReleaseFunc)
+						selected.ReleaseFunc()
+						require.Equal(t, tc.want, selected.Account.ID)
+						require.Equal(t, acquired+1, slots.totalAcquires())
+						require.Equal(t, released+1, slots.releaseCount(tc.want))
+					}
+					if tc.changeTo != "" {
+						// A mode change while waiting for a slot invalidates the original quote.
+						changed := *first
+						changed.Extra = maps.Clone(first.Extra)
+						changed.Extra[modeKey] = tc.changeTo
+						svc.schedulerSnapshot = NewSchedulerSnapshotService(&gatewayProfitSnapshotCache{account: &changed}, nil, gatewayProfitAccountRepo{}, nil, nil)
+						latest, vetoed, reason := svc.ProfitControlVetoLatest(ctx, selected.Account)
+						require.Same(t, &changed, latest)
+						require.True(t, vetoed)
+						require.Equal(t, "procurement_text_cost_unavailable", reason)
+
+						// The rejection is specific to the old mapped WS selection. A fresh
+						// selection, direct WS, HTTP and a non-strict product remain eligible.
+						_, vetoed, reason = svc.ProfitControlVetoLatest(ctx, &changed)
+						require.False(t, vetoed, reason)
+						direct := WithOpenAIWSTurnBillingModel(ctx, target, target, ChannelMappingResult{MappedModel: target})
+						// Only the original account mapped the public model. Removing that
+						// rule during a transport change must not erase the old selection.
+						prior := *selected.Account
+						prior.Credentials = maps.Clone(prior.Credentials)
+						prior.Credentials["model_mapping"] = map[string]any{target: "gpt-prior"}
+						prior.Extra = maps.Clone(prior.Extra)
+						previous := decodeUpstreamBillingProbeSnapshot(prior.Extra)
+						previous.Data = maps.Clone(previous.Data)
+						protocol := "responses_ws_v2"
+						if tc.primary == OpenAIWSIngressModeHTTPBridge {
+							protocol = "responses_http"
+						}
+						entry := billingApplicabilityEntry(protocol, "unspecified", true)
+						entry["model"], entry["price_reference"] = "gpt-prior", json.RawMessage(terminalTextPriceCeilingFixture)
+						previous.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*previous.ReceivedAt, entry)
+						prior.Extra[UpstreamBillingProbeExtraKey] = previous
+						channels.pricingService.pricingData["gpt-prior"] = channels.pricingService.pricingData[target]
+						vetoed, reason = openAIProfitControlVetoReason(direct, &prior)
+						require.False(t, vetoed, reason)
+						_, vetoed, reason = svc.ProfitControlVetoLatest(direct, &prior)
+						require.True(t, vetoed)
+						require.Equal(t, "procurement_text_cost_unavailable", reason)
+						_, vetoed, reason = svc.ProfitControlVetoLatest(direct, &changed)
+						require.False(t, vetoed, reason)
+						_, vetoed, reason = svc.ProfitControlVetoLatest(direct, selected.Account)
+						require.False(t, vetoed, reason)
+						if tc.primary == OpenAIWSIngressModeCtxPool {
+							// Old account inherited HTTP and sent A directly. A fresh
+							// explicit native account now remaps it to B.
+							inherited := changed
+							inherited.Extra = maps.Clone(changed.Extra)
+							delete(inherited.Extra, modeKey)
+							ws.IngressModeDefault = OpenAIWSIngressModeHTTPBridge
+							require.Equal(t, OpenAIWSIngressModeHTTPBridge, inherited.ResolveOpenAIResponsesWebSocketV2Mode(ws.IngressModeDefault))
+							vetoed, reason = openAIProfitControlVetoReason(direct, &inherited)
+							require.False(t, vetoed, reason)
+							snapshot := svc.schedulerSnapshot
+							svc.schedulerSnapshot = NewSchedulerSnapshotService(&gatewayProfitSnapshotCache{account: &prior}, nil, gatewayProfitAccountRepo{}, nil, nil)
+							_, vetoed, reason = svc.ProfitControlVetoLatest(direct, &inherited)
+							require.True(t, vetoed)
+							require.Equal(t, "procurement_text_cost_unavailable", reason)
+							_, vetoed, reason = svc.ProfitControlVetoLatest(direct, &prior)
+							require.False(t, vetoed, reason)
+							svc.schedulerSnapshot = snapshot
+						}
+						post := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+						ordinary := svc.WithUpstreamBillingCandidateRequest(ctx, post, []byte(`{"model":"gpt-fixture","input":"fixture"}`))
+						_, vetoed, reason = svc.ProfitControlVetoLatest(ordinary, selected.Account)
+						require.False(t, vetoed, reason)
+						relaxed := *in.Product
+						relaxed.ProcurementPolicy = nil
+						gate.procurementGroup = func(context.Context) (*Group, error) { return &relaxed, nil }
+						_, vetoed, reason = svc.ProfitControlVetoLatest(ctx, selected.Account)
+						require.False(t, vetoed, reason)
+					}
+					require.Equal(t, first.ID, cache.sessionBindings[binding])
+					require.Zero(t, cache.deletedSessions[binding])
+				})
+			}
+		})
+	}
+}
+
 func TestProcurementTextCostRequiresCompleteTerminalEvidence(t *testing.T) {
 	for _, mode := range []string{"pass", "fail", "v1", "expired", "unknown", "missing-evaluator", "missing-deadline", "wrong-reason", "missing-scope", "missing-wire-proof", "wire-changed", "websocket", "ws-http-bridge", "websocket-admitted", "bridge-admitted", "websocket-no-model", "websocket-no-time", "unsupported-admitted", "disabled", "candidate-unknown"} {
 		t.Run(mode, func(t *testing.T) {
@@ -1517,6 +1688,47 @@ func TestProcurementTextCostRequiresCompleteTerminalEvidence(t *testing.T) {
 			if mode == "disabled" || mode == "candidate-unknown" || mode == "websocket" || mode == "ws-http-bridge" || mode == "websocket-no-model" || mode == "websocket-no-time" || mode == "unsupported-admitted" || mode == "missing-wire-proof" || mode == "wire-changed" || mode == "missing-scope" {
 				require.Zero(t, calls)
 			}
+		})
+	}
+}
+
+func TestProcurementTextCostNativeResponsesSelection(t *testing.T) {
+	for _, mode := range []string{"native", "missing-selection", "wrong-group", "changed-selection", "missing-key-source", "wrong-channel", "ws-bridge", "composite"} {
+		t.Run(mode, func(t *testing.T) {
+			channels, in := procurementTerminalTextFixture(t)
+			group := *in.Product
+			model := in.Request.PublicModel
+			mapping := ChannelMappingResult{MappedModel: model}
+			transport := OpenAIClientTransportHTTP
+			switch mode {
+			case "wrong-group":
+				group.ID++
+			case "changed-selection":
+				model = "other"
+			case "wrong-channel":
+				mapping.ChannelID = 99
+			case "ws-bridge":
+				transport = OpenAIClientTransportWS
+			case "composite":
+				group.Platform, in.Product.Platform = PlatformComposite, PlatformComposite
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(profitControlTestCtx(&group), http.MethodPost, "/v1/responses", nil)
+			SetOpenAIClientTransport(c, transport)
+			ctx := WithGatewayChannelMapping(c.Request.Context(), mapping)
+			if mode != "missing-selection" {
+				ctx = WithGatewayOpenAISelection(ctx, in.Request.PublicModel, model)
+			}
+			if mode == "missing-key-source" {
+				ctx = WithAPIKeyMappedModel(ctx, model)
+			}
+			price := procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+			if mode != "native" {
+				require.Nil(t, price)
+				return
+			}
+			require.NotNil(t, price)
+			require.Equal(t, "pass", price.State)
 		})
 	}
 }

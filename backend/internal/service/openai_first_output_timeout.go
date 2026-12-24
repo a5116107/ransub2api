@@ -246,6 +246,8 @@ func (s *OpenAIGatewayService) openAIFirstOutputTimeout(reasoningEffort string) 
 	return time.Duration(seconds) * time.Second
 }
 
+const OpenAIFirstOutputUnknownReason GatewayFailureReason = "first_output_timeout"
+
 // newOpenAIFirstOutputTimeoutError records the timeout as an upstream attempt
 // and returns the failover error. proxyID/proxyName are supplied by the caller
 // because the same deadline is enforced over HTTP and WebSocket transports,
@@ -282,11 +284,17 @@ func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
 	if s.rateLimitService != nil {
 		s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 	}
-	return &UpstreamFailoverError{
+	failure := &UpstreamFailoverError{
 		StatusCode:      http.StatusGatewayTimeout,
 		ResponseBody:    []byte(`{"error":{"type":"first_output_timeout","message":"Upstream produced no output before the deadline"}}`),
 		ResponseHeaders: responseHeaders.Clone(), SafeToFailoverAfterWrite: true,
 	}
+	if openAIFixedSourceGate(ctx) != nil {
+		failure.NextAccountAction = NextAccountStop
+		failure.Reason = OpenAIFirstOutputUnknownReason
+		failure.ClientMessage = errOpenAISubmissionUncertain.Error()
+	}
+	return failure
 }
 
 type openAIFirstOutputHeaderGuard struct {

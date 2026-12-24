@@ -84,8 +84,9 @@
                 <div v-for="child in item.children" :key="child.path" class="relative">
                   <router-link
                     :to="child.path"
+                    :aria-current="isWorkbenchMenuActive(child.path, route) ? 'page' : undefined"
                     class="sidebar-link mb-0.5 py-1.5 text-sm"
-                    :class="{ 'sidebar-link-active': route.path === child.path }"
+                    :class="{ 'sidebar-link-active': isWorkbenchMenuActive(child.path, route) }"
                     :style="child.noticeId ? { paddingRight: '3.5rem' } : undefined"
                     @click="handleMenuItemClick(child.path)"
                   >
@@ -239,10 +240,10 @@ import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { getCustomMenuLabel } from '@/utils/customMenu'
-import { filterSmartOpsSidebar } from '@/utils/smartOpsSidebar'
+import { filterSmartOpsSidebar, smartToolEnabled } from '@/utils/smartOpsSidebar'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { SMART_OPS_MENU_ITEMS } from '@/constants/smartOpsMenu'
-import { isWorkbenchMenuActive, UPSTREAM_WORKBENCH_PATH } from '@/router/upstreamWorkbench'
+import { isWorkbenchMenuActive } from '@/router/upstreamWorkbench'
 
 interface NavItem {
   path: string
@@ -908,10 +909,7 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
     { path: '/admin/smart-ops', label: t('accountOps.smartTitle'), icon: SmartOpsIcon, expandOnly: true, children: SMART_OPS_MENU_ITEMS.map(item => ({
       path: item.path, label: t(item.label), icon: smartOpsIcons[item.path] ?? SmartOpsIcon, noticeId: item.noticeId,
-      hideInSimpleMode: item.path === '/admin/lottery',
-      featureFlag: item.path === '/admin/oauth-apps' ? () => authStore.isAdmin && !authStore.isSimpleMode
-        : item.path === '/admin/request-captures' ? () => adminSettingsStore.requestCaptureEnabled
-        : item.path === '/admin/ai-ops' ? () => authStore.isAdmin : undefined,
+      featureFlag: () => smartToolEnabled(item.path, authStore, adminSettingsStore),
     })) },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },
@@ -1042,13 +1040,12 @@ function navBadgeText(item: NavItem): string {
 }
 
 function isActive(path: string): boolean {
-  if (route.path === UPSTREAM_WORKBENCH_PATH && [UPSTREAM_WORKBENCH_PATH, '/admin/channel-config'].includes(path)) return isWorkbenchMenuActive(path, route)
   return route.path === path || route.path.startsWith(path + '/')
 }
 
 function isGroupActive(item: NavItem): boolean {
   if (!item.children) return false
-  return item.children.some(child => route.path === child.path)
+  return item.children.some(child => isWorkbenchMenuActive(child.path, route))
 }
 
 function isGroupExpanded(item: NavItem): boolean {
@@ -1104,9 +1101,6 @@ watch(
 
 onMounted(() => {
   void refreshBatchImageAccess()
-  if (isAdmin.value) {
-    adminSettingsStore.fetch()
-  }
   // Restore sidebar scroll position after route change re-mounts the component
   if (appStore.sidebarScrollTop > 0 && sidebarNavRef.value) {
     void nextTick(() => {

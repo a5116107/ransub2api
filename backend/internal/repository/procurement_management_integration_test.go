@@ -389,21 +389,26 @@ func TestProcurementManagementMigration(t *testing.T) {
 
 func (f managementFixture) sourceScope(t *testing.T) service.ProcurementManagementEvidence {
 	t.Helper()
+	return f.sourceScopeForGroup(t, f.ids[0], "42")
+}
+
+func (f managementFixture) sourceScopeForGroup(t *testing.T, account int64, externalGroup string) service.ProcurementManagementEvidence {
+	t.Helper()
 	ctx := t.Context()
 	var at time.Time
 	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT clock_timestamp()-interval '1 second'`).Scan(&at))
 	fresh := at.Add(time.Hour)
 	declaration := map[string]any{"schema_version": 1, "source_version": "member-review-v1", "observed_at": at, "expires_at": fresh, "entries": []any{map[string]any{"model": "sol", "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": true, "price_reference": map[string]any{"version": 1, "currency": "USD", "unit": "per_1m_tokens_before_group_rate", "components": map[string]string{"input": "2", "output": "10", "cache_read": "0", "cache_write": "2.5"}}}}}
-	snapshot := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &fresh, Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": "42", "resolved_rate_multiplier": 0.5, "peak_rate_enabled": false, "observed_at": at.Format(time.RFC3339Nano), "rate_applicability": declaration}}
+	snapshot := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &fresh, Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": externalGroup, "resolved_rate_multiplier": 0.5, "peak_rate_enabled": false, "observed_at": at.Format(time.RFC3339Nano), "rate_applicability": declaration}}
 	raw, err := json.Marshal(snapshot)
 	require.NoError(t, err)
-	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET credentials=credentials||'{"header_override_enabled":true,"header_overrides":{"X-Sub2API-Group-ID":"42"}}'::jsonb,rate_multiplier=0.5,group_rate_multiplier=1,extra=jsonb_build_object('upstream_billing_probe_enabled',true,'upstream_billing_rate_sync_enabled',true,'upstream_billing_probe',$2::jsonb) WHERE id=$1`, f.ids[0], string(raw))
+	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET credentials=credentials||jsonb_build_object('header_override_enabled',true,'header_overrides',jsonb_build_object('X-Sub2API-Group-ID',$3::text)),rate_multiplier=0.5,group_rate_multiplier=1,extra=jsonb_build_object('upstream_billing_probe_enabled',true,'upstream_billing_rate_sync_enabled',true,'upstream_billing_probe',$2::jsonb) WHERE id=$1`, account, string(raw), externalGroup)
 	require.NoError(t, err)
 	_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=2,profit_control_enabled=true,profit_min_margin=0.1 WHERE id=$1`, f.product)
 	require.NoError(t, err)
-	mapping, err := f.repo.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "member-review", SiteName: "Member review", Platform: "openai", ExternalGroupID: "42", LocalGroupID: f.source, AccountID: f.ids[0], Confirm: true})
+	mapping, err := f.repo.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "member-review", SiteName: "Member review", Platform: "openai", ExternalGroupID: externalGroup, LocalGroupID: f.source, AccountID: account, Confirm: true})
 	require.NoError(t, err)
-	return service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{{SourceMapping: service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}, Request: service.ProfitPreviewRequestScope{AccountID: f.ids[0], PublicModel: "sol", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Stream: true, Model: "sol", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text"}}}}}
+	return service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{{SourceMapping: service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}, Request: service.ProfitPreviewRequestScope{AccountID: account, PublicModel: "sol", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Stream: true, Model: "sol", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text"}}}}}
 }
 
 func scopeManagementCommand(p *service.ProcurementManagementPreview) *service.ProcurementManagementCommand {
@@ -442,6 +447,25 @@ func TestProcurementManagementSourceScopePostgresLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, string(selected), string(persisted), "source authorization must survive confirmation and process restart")
 	require.Equal(t, before, f.preserved(t), "only ownership may change, not price, model limits, protection or plans")
+
+	channels := service.NewChannelService(f.repo, NewGroupRepository(f.client, f.db), nil, nil, nil)
+	overview, err := channels.SupplyOverview(t.Context(), nil)
+	require.NoError(t, err)
+	require.Empty(t, overview.Failed)
+	require.Len(t, overview.Products, 1)
+	require.Equal(t, f.product, overview.Products[0].ID)
+	require.True(t, overview.Products[0].HasSavedScopes)
+	require.Equal(t, saved.Mode, overview.Products[0].Management)
+	review := overview.Products[0].Review
+	require.NotNil(t, review)
+	require.Equal(t, 1, review.Scopes)
+	require.True(t, review.ExpiresAt.After(overview.ObservedAt))
+	require.NotNil(t, review.Issues)
+	require.True(t, review.Qualified == 1 || len(review.Issues) > 0)
+	require.Len(t, overview.Lines, 1)
+	require.Len(t, overview.Lines[0].Rows, 1)
+	require.Equal(t, f.ids[0], overview.Lines[0].Rows[0].AccountID)
+	require.Equal(t, before, f.preserved(t), "overview must not change the saved product")
 	_, err = f.repo.SaveProcurementManagement(t.Context(), f.product, scopeManagementCommand(p))
 	require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
 }
@@ -868,13 +892,55 @@ func testProcurementMembershipMigration(t *testing.T, discovery bool, expanded .
 	require.NoError(t, err, "explicit manual recovery permits the old v1/v2 contract")
 }
 
+func TestProcurementManagementScopeAuthorizationSharedLocalGroup(t *testing.T) {
+	f := newManagementFixture(t)
+	ctx := t.Context()
+	first := f.sourceScope(t)
+	second := f.sourceScopeForGroup(t, f.ids[1], "43")
+	for i, scope := range []*service.ProcurementManagementEvidence{&first, &second} {
+		m, err := f.repo.GetProcurementSourceMapping(ctx, scope.Scopes[0].SourceMapping.ID)
+		require.NoError(t, err)
+		require.Equal(t, f.source, m.LocalGroupID)
+		require.Equal(t, "member-review", m.SiteCode)
+		require.Equal(t, fmt.Sprint(42+i), m.ExternalGroupID)
+		require.Equal(t, f.ids[i], m.AccountID)
+		scope.Scopes[0].SourceMapping = service.ProcurementSourceObservationSelection{ID: m.ID, Revision: m.Revision, GroupRevision: m.SourceGroupRevision, SiteRevision: m.SiteRevision}
+	}
+	before := f.reviewSnapshot(t)
+	_, err := f.repo.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "member-review", SiteName: "Member review", Platform: "openai", ExternalGroupID: "43", LocalGroupID: f.source, AccountID: f.ids[0], Confirm: true})
+	require.ErrorIs(t, err, service.ErrProcurementSourceMappingConflict)
+	p, err := f.repo.PreviewProcurementManagement(ctx, f.product, f.ids[:1], first)
+	require.NoError(t, err)
+	require.True(t, p.CanConfirm)
+	require.Equal(t, first.Scopes, p.Scopes)
+	require.Equal(t, before, f.reviewSnapshot(t), "neither a rejected registration nor a preview may change the product")
+	saved, err := f.repo.SaveProcurementManagement(ctx, f.product, scopeManagementCommand(p))
+	require.NoError(t, err)
+	require.Equal(t, 1, saved.CurrentOwned)
+	require.Equal(t, first.Scopes, f.reviewSaved(t).Scopes)
+	var untouched bool
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT ownership IS NULL FROM account_groups WHERE group_id=$1 AND account_id=$2`, f.product, f.ids[1]).Scan(&untouched))
+	require.True(t, untouched, "shared local group does not grant authority for the other account")
+	_, err = f.repo.PreviewProcurementManagement(ctx, f.product, f.ids[:2])
+	require.ErrorIs(t, err, service.ErrProcurementManagementConflict, "inherited authority cannot include the other fixed group")
+
+	both := service.ProcurementManagementEvidence{Scopes: append(saved.Scopes, second.Scopes...)}
+	p, err = f.repo.PreviewProcurementManagement(ctx, f.product, f.ids[:2], both)
+	require.NoError(t, err)
+	require.True(t, p.CanConfirm)
+	require.Equal(t, first.Scopes, f.reviewSaved(t).Scopes, "the second group still needs explicit confirmation")
+	saved, err = f.repo.SaveProcurementManagement(ctx, f.product, scopeManagementCommand(p))
+	require.NoError(t, err)
+	require.Equal(t, "review", saved.Mode)
+	require.Equal(t, 2, saved.CurrentOwned)
+	require.ElementsMatch(t, both.Scopes, f.reviewSaved(t).Scopes)
+}
+
 func TestProcurementManagementScopeAuthorizationSubset(t *testing.T) {
 	f := newManagementFixture(t)
 	ctx := t.Context()
 	first := f.sourceScope(t)
-	secondFixture := f
-	secondFixture.ids = []int64{f.ids[1]}
-	second := secondFixture.sourceScope(t)
+	second := f.sourceScopeForGroup(t, f.ids[1], "42")
 	for _, entry := range []*service.ProcurementManagementEvidence{&first, &second} {
 		m, err := f.repo.GetProcurementSourceMapping(ctx, entry.Scopes[0].SourceMapping.ID)
 		require.NoError(t, err)
@@ -1409,9 +1475,7 @@ func TestProcurementManagementReconciliationMixedAtomicDelta(t *testing.T) {
 			ctx := t.Context()
 			input := service.ProcurementManagementEvidence{}
 			for _, id := range f.ids {
-				one := f
-				one.ids = []int64{id}
-				input.Scopes = append(input.Scopes, one.sourceScope(t).Scopes...)
+				input.Scopes = append(input.Scopes, f.sourceScopeForGroup(t, id, "42").Scopes...)
 			}
 			for i := range input.Scopes {
 				mapping, err := f.repo.GetProcurementSourceMapping(ctx, input.Scopes[i].SourceMapping.ID)

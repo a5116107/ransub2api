@@ -986,3 +986,15 @@ func TestModelTraceScheduledCadenceUsesOriginalEvidenceLifetime(t *testing.T) {
 	require.Equal(t, 120, view.ValidForSeconds)
 	require.Equal(t, "gap", view.Status, "affordable requests do not imply continuously fresh evidence")
 }
+
+func TestProcurementPerformanceUsesOriginalFingerprintAssessment(t *testing.T) {
+	plan, result, _ := modelTraceScheduledEvidence(t)
+	run := result.PelicanConfig.ModelTraceResult
+	require.Equal(t, "pass", result.ProcurementPerformanceState(result.QualityRouteEvidence, false))
+	run.Assessment.CandidateAlignment, run.Analysis.Prediction = "different", "other"
+	require.Equal(t, "unknown", result.ProcurementPerformanceState(result.QualityRouteEvidence, false), "changed sample")
+	recordQualityMeasurement(plan, result)
+	require.Equal(t, "mismatch", result.ProcurementPerformanceState(result.QualityRouteEvidence, false))
+	run.RuleVersion = nil
+	require.Equal(t, "unknown", result.ProcurementPerformanceState(result.QualityRouteEvidence, false))
+}

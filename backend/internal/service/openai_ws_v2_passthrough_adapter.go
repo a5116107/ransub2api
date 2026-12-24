@@ -37,6 +37,8 @@ type openAIWSClientFrameConn struct {
 	restoreResponseModel func([]byte) []byte
 	restoreToolNames     func([]byte) []byte
 	agentRecovery        *openAIWSAgentRecovery
+	// Owned by the relay's single downstream writer and its AfterClientWrite.
+	disconnectedAtWrite bool
 }
 
 // openAIWSPolicyEnforcingFrameConn wraps a client-side FrameConn and runs
@@ -714,6 +716,9 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		ctx = requestcapture.WithSession(ctx, requestcapture.FromContext(c.controlCtx))
 	}
 	return c.agentRecovery.write(payload, func() error {
+		// A peer may close immediately after receiving this frame, before
+		// Write returns. Keep prior disconnects and the write error separate.
+		c.disconnectedAtWrite = c.reader != nil && c.reader.disconnected()
 		return WriteCapturedWSClient(ctx, c.conn, msgType, payload)
 	})
 }
@@ -1058,6 +1063,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	_, authenticatedResponseOwner := c.Get(openAIResponseOwnerContextKey)
 	var admittedPricingTurn atomic.Int32
 	admittedPricingTurn.Store(1)
+	var fixedSource atomic.Bool
 	checkAdmission := func(turn int, payload []byte, model string) (*Account, error) {
 		frameCtx, pricingErr := hooks.pricingContext(turn, ctx)
 		if pricingErr != nil {
@@ -1075,6 +1081,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			s.invalidateOpenAIWSTurnStateAfterAdmissionFailureForRequest(ctx, c, payload, account.ID, err)
 			return nil, err
 		}
+		// Only retain this turn's decision across the relay's two directions.
+		fixedSource.Store(openAIFixedSourceGate(frameCtx) != nil)
 		return latest, s.guardOpenAIResponseContinuation(frameCtx, account)
 	}
 
@@ -1665,7 +1673,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					FirstActualContentMs:          turn.FirstActualContentMs,
 					FirstActualContentKind:        turn.FirstActualContentKind,
 					UpstreamProtocol:              "ws",
-					UsageUnavailable:              smartProtocolStrict(ctx) && !turn.UsageObserved,
+					UsageUnavailable:              openAIWSTurnUsageUnavailable(turn.TerminalEventType, turn.UsageObserved, smartProtocolStrict(ctx), fixedSource.Load()),
 				}
 				if capture := activeTiming.Swap(nil); capture != nil {
 					// The terminal is observed, but its client write still follows.
@@ -1710,10 +1718,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			AfterClientWrite: func(msgType coderws.MessageType, payload []byte, writeErr error) {
 				if deliveryTiming != nil {
 					deliveryTiming.DownstreamWrite(writeErr)
-					// A buffered write may succeed after the single ingress reader
-					// has already observed peer closure. Preserve that independent
-					// delivery evidence even before the relay enters drain mode.
-					deliveryTiming.Finish(writeErr, ctx.Err() != nil, clientFrameConn.reader.disconnected())
+					deliveryTiming.Finish(writeErr, ctx.Err() != nil, clientFrameConn.disconnectedAtWrite)
 					deliveryTiming = nil
 				} else if capture := activeTiming.Load(); capture != nil {
 					capture.DownstreamWrite(writeErr)
@@ -1975,7 +1980,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			"websocket_first_semantic_output",
 			handshakeHeaders,
 		)
-		if turnCount == 0 && !relayExit.WroteDownstream {
+		if fixedSource.Load() {
+			// Do not invite a replay with a "try again later" close code.
+			relayErr = NewOpenAIWSClientCloseError(coderws.StatusInternalError, errOpenAISubmissionUncertain.Error(), firstOutputTimeoutErr)
+		} else if turnCount == 0 && !relayExit.WroteDownstream {
 			relayErr = failoverErr
 		} else {
 			// The handler only retains the initial response.create across

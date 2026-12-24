@@ -391,3 +391,54 @@ describe('source model existing-monitoring read', () => {
     w.unmount(); expect(signal.aborted).toBe(true)
   })
 })
+
+
+describe('model performance', () => {
+  it('uses separate series, reads only on demand and withdraws a previous trend after failure or expiry', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    const data = result(), at = data.observed_at
+    data.result.traffic_observation = sourceTrafficFixture(at)
+    data.result.performance_observation = { version: 1, status: 'ready', window_from: at, window_until: at, unscoped: 2, points: [
+      { kind: 'candy', state: 'pass', started_at: at }, { kind: 'candy', state: 'mismatch', started_at: at },
+      { kind: 'pelican', state: 'error', started_at: at }, { kind: 'modeltrace', state: 'unknown', started_at: at }
+    ] }
+    const partial = structuredClone(data)
+    Object.assign(partial.result.performance_observation!, { status: 'query_failed', points: [], unscoped: 0 })
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValueOnce(data).mockResolvedValueOnce(partial).mockResolvedValueOnce(data)
+    const w = view()
+    expect(readProcurementSourceMonitoring).not.toHaveBeenCalled()
+    const readButton = w.get('[data-testid="source-monitoring-read"]')
+    await readButton.trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="performance-candy"] summary').text()).toContain('performanceResults.candy.mismatch')
+    expect(w.findAll('[data-testid="performance-candy"] li')).toHaveLength(2)
+    expect(w.get('[data-testid="performance-pelican"] summary').text()).toContain('performanceStates.error')
+    expect(w.get('[data-testid="performance-modeltrace"] summary').text()).toContain('performanceStates.unknown')
+    expect(w.get('[data-testid="source-traffic-cache-hit"]').text()).toBe('100.0%')
+    expect(w.get('[data-testid="source-traffic-speed"]').text()).toBe('—')
+    await readButton.trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="performance-candy"]').exists()).toBe(false)
+    expect(w.get('[data-testid="source-model-performance"]').text()).toContain('query_failed')
+    expect(w.get('[data-testid="source-traffic-cache-rate"]').text()).toBe('50.0%')
+    await readButton.trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="performance-candy"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(61000)
+    expect(w.find('[data-testid="source-model-performance"]').exists()).toBe(false)
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(3)
+  })
+  it('opens only the chosen schedule with the exact account/model and drops its draft on switching', async () => {
+    const data = result()
+    data.result.performance_observation = { version: 1, status: 'ready', window_from: data.observed_at, window_until: data.observed_at, unscoped: 0, points: [] }
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = mount(Monitoring, { props: { item: item(), entry: entry() }, global: { stubs: { ScheduledTestsPanel: { name: 'ScheduledTestsPanel', props: ['accountId', 'defaultModel', 'targeted', 'pelicanConfig'], template: '<div />' } } } })
+    wrappers.push(w)
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    for (const kind of ['candy', 'pelican', 'modeltrace']) {
+      await w.get(`[data-testid="plan-${kind}"]`).trigger('click'); await flushPromises()
+      expect(w.findAllComponents({ name: 'ScheduledTestsPanel' })).toHaveLength(1)
+      expect(w.getComponent({ name: 'ScheduledTestsPanel' }).props()).toMatchObject({ accountId: 9, defaultModel: 'gpt-fixture', targeted: '', pelicanConfig: { question_kind: kind, parallel_count: 1, reasoning_effort: 'high', test_channel: 'account' } })
+    }
+    await w.setProps({ entry: { ...entry(), model: 'sibling' } })
+    expect(w.findComponent({ name: 'ScheduledTestsPanel' }).exists()).toBe(false)
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(1)
+  })
+})

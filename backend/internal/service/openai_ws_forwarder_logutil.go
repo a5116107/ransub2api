@@ -201,27 +201,59 @@ func openAIWSMessageLikelyContainsToolCalls(message []byte) bool {
 		bytes.Contains(message, []byte(`"function_call"`))
 }
 
-func parseOpenAIWSResponseUsageFromCompletedEvent(message []byte, usage *OpenAIUsage) {
-	if usage == nil || len(message) == 0 {
-		return
+// Failure, cancellation and truncation with no counters are not measured zero
+// usage. Leave successful turns and the strict-session contract unchanged.
+func openAIWSTurnUsageUnavailable(terminal string, observed, strict, fixedSource bool) bool {
+	if observed {
+		return false
 	}
-	if openAIStreamEventTypeIsTerminal(effectiveOpenAISSEEventType(message, "")) {
+	switch terminal {
+	case "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
+		return strict || fixedSource
+	default:
+		return strict
+	}
+}
+
+func observeOpenAIWSUsage(message []byte, usage *OpenAIUsage, fixedSource bool) bool {
+	fields := parseOpenAIWSResponseUsageFromCompletedEvent(message, usage)
+	if !fixedSource || !fields.Exists() || openAIUsageHasTokens(usage) {
+		return fields.Exists()
+	}
+	// An empty object or total_tokens alone is not a reported zero. Match
+	// both Responses and compatible Chat counter names without coercing null.
+	zero := func(key, alias string) bool {
+		v := fields.Get(key)
+		if !v.Exists() {
+			v = fields.Get(alias)
+		}
+		return v.Type == gjson.Number && v.Num == 0
+	}
+	return zero("input_tokens", "prompt_tokens") && zero("output_tokens", "completion_tokens")
+}
+
+func parseOpenAIWSResponseUsageFromCompletedEvent(message []byte, usage *OpenAIUsage) gjson.Result {
+	if usage == nil || len(message) == 0 {
+		return gjson.Result{}
+	}
+	terminal := openAIStreamEventTypeIsTerminal(effectiveOpenAISSEEventType(message, ""))
+	if terminal {
 		usage.CacheReadKnown = false
 	}
 	if !bytes.Contains(message, []byte(`"usage"`)) {
-		return
+		return gjson.Result{}
 	}
-	if parsedUsage, ok := extractOpenAIUsageFromJSONBytes(message); ok {
-		mergeOpenAIProtectionUsageEvidence(*usage, &parsedUsage)
-		if openAIStreamEventTypeIsTerminal(effectiveOpenAISSEEventType(message, "")) {
-			if !openAIUsageHasTokens(&parsedUsage) && openAIUsageHasTokens(usage) {
-				return
-			}
-			*usage = parsedUsage
-		} else {
-			mergeOpenAIUsageNonZero(usage, parsedUsage)
-		}
+	parsedUsage, fields := extractOpenAIUsageWithFields(message)
+	if !fields.Exists() {
+		return gjson.Result{}
 	}
+	mergeOpenAIProtectionUsageEvidence(*usage, &parsedUsage)
+	if !terminal {
+		mergeOpenAIUsageNonZero(usage, parsedUsage)
+	} else if openAIUsageHasTokens(&parsedUsage) || !openAIUsageHasTokens(usage) {
+		*usage = parsedUsage
+	}
+	return fields
 }
 
 func parseOpenAIWSErrorEventFields(message []byte) (code string, errType string, errMessage string) {

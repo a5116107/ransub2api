@@ -77,4 +77,17 @@ describe('AccountBulkActionsBar', () => {
     await button!.trigger('click')
     expect(wrapper.emitted('probe-upstream-billing')).toHaveLength(1)
   })
+
+  it('opens supplier registration only for a settled admin selection', async () => {
+    const wrapper = mount(AccountBulkActionsBar, { props: { selectedIds: [2], totalResults: 3, allResultsSelected: false, selectingAll: false } })
+    const button = () => wrapper.find('[data-testid="claim-selected"]')
+    expect(button().exists()).toBe(false)
+    await wrapper.setProps({ canRegister: true, selectingAll: true })
+    expect(button().attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ selectingAll: false })
+    await button().trigger('click')
+    expect(wrapper.emitted('register')).toHaveLength(1)
+    await wrapper.setProps({ selectedIds: [] })
+    expect(button().exists()).toBe(false)
+  })
 })

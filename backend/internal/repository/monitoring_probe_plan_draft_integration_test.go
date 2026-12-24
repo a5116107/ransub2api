@@ -60,7 +60,7 @@ func TestMonitoringProbePlanDraftHTTPPostgres(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+tokens[role])
 		}
 		router.ServeHTTP(w, req)
-		for _, secret := range []string{"private-draft-key", `"password_hash":`, `"credentials":`, "pq:"} {
+		for _, secret := range []string{"private-draft-key", "private-draft-grading", "Draft grader peer", `"password_hash":`, `"credentials":`, "pq:"} {
 			require.NotContains(t, w.Body.String(), secret)
 		}
 		return w
@@ -103,11 +103,69 @@ func TestMonitoringProbePlanDraftHTTPPostgres(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		return &out.Data
 	}
+	// Attach the tested account before freezing its row: the membership
+	// trigger increments the account revision on insert.
+	var empty, grading, peer int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('Empty grader','openai','active') RETURNING id`).Scan(&empty))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('Draft grader','openai','active') RETURNING id`).Scan(&grading))
+	_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES ($1,$2)`, account, grading)
+	require.NoError(t, err)
 	// The same read-only preview must distinguish affordable calls from a
 	// shorter evidence lifetime, without scheduling or saving extra probes.
 	var originalAccount string
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, account).Scan(&originalAccount))
+	// Ordinary judging excludes the account being checked. Warnings must not
+	// discount calls, promise availability, or change the tested account.
+	judge := &service.QualityJudgeConfig{GroupID: empty, ModelID: "grader-a", Prompt: "private-draft-grading"}
+	draft["pelican_config"] = &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "Answer one", ReasoningEffort: "low", ParallelCount: 1,
+		Quality: &service.QualityPolicy{Action: service.QualityActionObserveOnly, ExpectedAnswer: "1", Judge: judge}}
+	checkJudge := func(warning string) {
+		t.Helper()
+		out := read()
+		require.Equal(t, warning, out.PlanChange.JudgeWarning)
+		require.EqualValues(t, 48, out.MinimumTotalRequestsPerDay)
+		require.EqualValues(t, 24, out.MinimumJudgeRequests)
+		require.True(t, out.CanSave)
+	}
+	checkJudge("no_other_account")
+	judge.Kind, judge.GroupID = "llm", grading
+	checkJudge("no_other_account")
+	draft["enabled"] = false
+	require.Empty(t, read().PlanChange.JudgeWarning)
+	draft["enabled"] = true
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,schedulable) VALUES('Draft grader peer','openai','apikey',false) RETURNING id`).Scan(&peer))
+	_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES ($1,$2)`, peer, grading)
+	require.NoError(t, err)
+	checkJudge("") // a paused peer is a member, not proof of a working grader
+	_, err = db.ExecContext(ctx, `UPDATE groups SET model_allowlist='{"enabled":true,"models":["judge-*"]}' WHERE id=$1`, grading)
+	require.NoError(t, err)
+	checkJudge("judge_model_not_allowed")
+	judge.ModelID = "judge-a"
+	checkJudge("")
+	_, err = db.ExecContext(ctx, `UPDATE groups SET status='inactive' WHERE id=$1`, grading)
+	require.NoError(t, err)
+	checkJudge("judge_group_unavailable")
+	judge.GroupID = grading + 1000
+	checkJudge("judge_group_unavailable")
+	judge.Kind, judge.GroupID, judge.ModelID = "jev", 0, ""
+	checkJudge("")
 	draft["cron_expression"] = "*/30 * * * *"
+	cache := &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ParallelCount: 1, CacheProbeEvidenceValidForSeconds: 300,
+		CacheProbe: &service.UpstreamCacheProbeInput{Model: "model-a", PrefixBlocks: 16, IntervalsMS: []int{0}, TimeoutSeconds: 10}}
+	draft["pelican_config"] = cache
+	preview := read()
+	require.True(t, preview.CanSave)
+	require.EqualValues(t, 96, preview.MinimumTotalRequestsPerDay)
+	gap := preview.PlanChange.EvidenceCadence
+	require.Equal(t, "gap", gap.Status)
+	require.EqualValues(t, 1500, *gap.MaxGapSeconds-int64(gap.ValidForSeconds))
+	require.Zero(t, preview.PlanChange.MatchingSchedules)
+	cache.CacheProbe.IntervalsMS = []int{0, 0}
+	preview = read()
+	require.False(t, preview.CanSave)
+	require.Contains(t, preview.BlockingReasons, "day_capacity")
+	require.EqualValues(t, 144, preview.MinimumTotalRequestsPerDay)
+	require.Equal(t, "gap", preview.PlanChange.EvidenceCadence.Status)
 	tool := &service.PelicanTestConfig{QuestionKind: "tool_call", ReasoningEffort: "low", ParallelCount: 1, ToolCallTokenBudget: 1024}
 	draft["pelican_config"] = tool
 	for _, tc := range []struct {
@@ -172,6 +230,14 @@ func TestMonitoringProbePlanDraftHTTPPostgres(t *testing.T) {
 	out := read()
 	require.EqualValues(t, 24, out.PlanChange.CurrentMinimumRequestsPerDay)
 	require.Zero(t, out.PlanChange.DeltaMinimumRequestsPerDay, "replacement must not double-count the saved plan")
+	require.Zero(t, out.PlanChange.MatchingSchedules, "editing a plan must not flag itself")
+	draft["plan_id"] = 0
+	repeated := read()
+	require.Equal(t, 1, repeated.PlanChange.MatchingSchedules)
+	require.EqualValues(t, 48, repeated.MinimumTotalRequestsPerDay, "a matching plan still counts")
+	draft["enabled"] = false
+	require.Zero(t, read().PlanChange.MatchingSchedules)
+	draft["enabled"], draft["plan_id"] = true, saved.ID
 	_, offset := out.ObservedAt.Zone()
 	require.Zero(t, offset)
 	draft["cron_expression"] = "0 */2 * * *"

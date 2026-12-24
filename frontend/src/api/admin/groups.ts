@@ -114,8 +114,9 @@ export async function getLiveCapability(): Promise<LiveCapability> {
  * @param id - Group ID
  * @returns Group details
  */
-export async function getById(id: number): Promise<AdminGroup> {
-  const { data } = await apiClient.get<AdminGroup>(`/admin/groups/${id}`)
+export async function getById(id: number, signal?: AbortSignal): Promise<AdminGroup> {
+  const path = `/admin/groups/${id}`
+  const { data } = signal ? await apiClient.get<AdminGroup>(path, { signal }) : await apiClient.get<AdminGroup>(path)
   return data
 }
 

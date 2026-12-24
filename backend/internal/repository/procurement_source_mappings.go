@@ -2,8 +2,10 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -16,6 +18,138 @@ func procurementSourceMappingAccess(ctx context.Context) error {
 		return service.ErrObserverScope
 	}
 	return nil
+}
+
+func (r *channelRepository) ReviewProcurementRegistration(ctx context.Context, platform string, accountID, groupID int64) (*service.ProcurementRegistration, error) {
+	if err := procurementSourceMappingAccess(ctx); err != nil {
+		return nil, err
+	}
+	if !domain.IsConcretePlatform(platform) || accountID < 1 || accountID > domain.MaxProcurementPolicyRevision || groupID < 1 || groupID > domain.MaxProcurementPolicyRevision {
+		return nil, service.ErrProcurementSourceMappingInvalid
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	route, err := accountRouteFingerprint(ctx, tx, accountID, false)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrProcurementSourceMappingInvalid
+	}
+	if err != nil {
+		return nil, err
+	}
+	out, err := reviewSourceBinding(ctx, tx, platform, accountID, groupID, route)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Adding an account can make it immediately routable, independently of the
+// supplier declaration. Protect configured and dormant grants as well as live
+// sales. Existing memberships are declarations only; never rewrite them.
+func reviewSourceBinding(ctx context.Context, tx *sql.Tx, platform string, accountID, groupID int64, route [32]byte) (*service.ProcurementRegistration, error) {
+	out := &service.ProcurementRegistration{AccountID: accountID, LocalGroupID: groupID, Platform: platform}
+	account := service.Account{ID: accountID, Platform: platform}
+	group := service.Group{ID: groupID, Platform: platform}
+	var member sql.NullTime
+	var configured bool
+	err := tx.QueryRowContext(ctx, `SELECT a.name,g.name,a.type,a.updated_at,g.updated_at,g.status,g.require_oauth_only,ag.created_at,COALESCE(m.id,0),
+  (g.profit_control_enabled OR g.procurement_policy IS NOT NULL OR g.procurement_management IS NOT NULL OR g.subscription_type='subscription')
+  FROM accounts a JOIN groups g ON g.id=$2
+  LEFT JOIN account_groups ag ON ag.account_id=a.id AND ag.group_id=g.id
+  LEFT JOIN procurement_supplier_group_accounts m ON m.account_id=a.id AND m.platform=a.platform
+  WHERE a.id=$1 AND a.platform=$3 AND g.platform=$3 AND a.deleted_at IS NULL AND g.deleted_at IS NULL`, accountID, groupID, platform).Scan(&out.AccountName, &out.LocalGroupName, &account.Type, &account.UpdatedAt, &group.UpdatedAt, &group.Status, &group.RequireOAuthOnly, &member, &out.MappingID, &configured)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrProcurementSourceMappingInvalid
+	}
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case out.MappingID > 0:
+		out.Action = "registered"
+		return out, nil
+	case member.Valid:
+		out.Action = "declare"
+	case !group.IsActive() || group.RequireOAuthOnly && !account.IsOAuth() || service.ValidateGatewayAccountGroup(&account, &group) != nil:
+		out.Action = "restricted"
+		return out, nil
+	default:
+		if !configured {
+			err = tx.QueryRowContext(ctx, `SELECT
+    EXISTS(SELECT FROM api_keys WHERE group_id=$1 AND deleted_at IS NULL)
+    OR EXISTS(SELECT FROM api_key_groups b JOIN api_keys k ON k.id=b.api_key_id WHERE b.group_id=$1 AND k.deleted_at IS NULL)
+    OR EXISTS(SELECT FROM user_subscriptions WHERE group_id=$1 AND deleted_at IS NULL)
+    OR EXISTS(SELECT FROM user_allowed_groups WHERE group_id=$1)
+    OR EXISTS(SELECT FROM user_group_rate_multipliers WHERE group_id=$1)
+    OR EXISTS(SELECT FROM channel_groups WHERE group_id=$1)
+    OR EXISTS(SELECT FROM groups p WHERE p.deleted_at IS NULL AND
+       (p.fallback_group_id=$1 OR p.fallback_group_id_on_invalid_request=$1 OR
+        p.procurement_policy->'source_group_ids' @> jsonb_build_array($1::bigint) OR
+        p.procurement_management->'approved_source_group_ids' @> jsonb_build_array($1::bigint)))`, groupID).Scan(&configured)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if configured {
+			out.Action = "sales"
+			return out, nil
+		}
+		// A paused quality plan may still own an earlier removal. Registration is
+		// not an approval to undo isolation or to discard the original record.
+		states, err := tx.QueryContext(ctx, `SELECT s.state FROM scheduled_test_plans p JOIN account_quality_states s ON s.plan_id=p.id WHERE p.account_id=$1`, accountID)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = states.Close() }()
+		for states.Next() {
+			var raw []byte
+			if err := states.Scan(&raw); err != nil {
+				return nil, err
+			}
+			_, state, invalid := decodeProcurementRule(nil, raw)
+			var rule service.ProcurementManagementRule
+			classifyProcurementRule(groupID, &rule, false, nil, state, invalid)
+			if state == nil || rule.SavedProductOwnership || rule.Risk == "unknown" {
+				out.Action = "quality"
+				return out, nil
+			}
+		}
+		if err := errors.Join(states.Err(), states.Close()); err != nil {
+			return nil, err
+		}
+		out.Action = "join"
+		if current := service.MixedChannelPlatform(platform); current != "" {
+			rows, err := tx.QueryContext(ctx, `SELECT DISTINCT a.platform FROM account_groups ag JOIN accounts a ON a.id=ag.account_id WHERE ag.group_id=$1 AND a.deleted_at IS NULL`, groupID)
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					return nil, err
+				}
+				if other := service.MixedChannelPlatform(name); other != "" && other != current {
+					out.Mixed = true
+				}
+			}
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	// Bind consent to the displayed names even if a rename did not bump a
+	// timestamp. v1 writers must not accept a review from the new lock protocol.
+	version := fmt.Sprintf("registration/v2:%s:%d:%d:%s:%t:%d:%d:%d:%x:%q:%q", platform, accountID, groupID, out.Action, out.Mixed,
+		account.UpdatedAt.UnixMicro(), group.UpdatedAt.UnixMicro(), member.Time.UnixMicro(), route, out.AccountName, out.LocalGroupName)
+	out.VersionKey = fmt.Sprintf("%x", sha256.Sum256([]byte(version)))
+	return out, nil
 }
 
 func (r *channelRepository) CreateProcurementSourceMapping(ctx context.Context, command domain.ProcurementSourceMappingCommand) (*service.ProcurementSourceMapping, error) {
@@ -44,6 +178,25 @@ func (r *channelRepository) CreateProcurementSourceMapping(ctx context.Context, 
 	if siteName != command.SiteName {
 		return nil, service.ErrProcurementSourceMappingConflict
 	}
+	// Lock before the account, in the same order as manual binding writers.
+	// FOR UPDATE serializes both FK grants and product JSON source references.
+	if !command.JoinLocalGroup {
+		if err := lockLiveGroups(ctx, tx, []int64{command.LocalGroupID}); err != nil {
+			if errors.Is(err, service.ErrGroupNotFound) {
+				return nil, service.ErrProcurementSourceMappingInvalid
+			}
+			return nil, err
+		}
+	} else {
+		var id int64
+		err = tx.QueryRowContext(ctx, `SELECT id FROM groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, command.LocalGroupID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrProcurementSourceMappingConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	// AccountRouteFingerprint takes the account/parent row locks once. Taking a
 	// shared account lock first and upgrading it later deadlocks two suppliers
 	// trying to claim the same account concurrently.
@@ -53,6 +206,27 @@ func (r *channelRepository) CreateProcurementSourceMapping(ctx context.Context, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if command.ExpectedRegistration != "" {
+		review, err := reviewSourceBinding(ctx, tx, command.Platform, command.AccountID, command.LocalGroupID, routeFingerprint)
+		if err != nil {
+			return nil, err
+		}
+		if review.VersionKey != command.ExpectedRegistration || (review.Action == "join") != command.JoinLocalGroup || review.Mixed != command.ConfirmMixedChannelRisk {
+			return nil, service.ErrProcurementSourceMappingConflict
+		}
+		if command.JoinLocalGroup {
+			_, err = tx.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id,priority) SELECT $1,$2,count(*)+1 FROM account_groups WHERE account_id=$1`, command.AccountID, command.LocalGroupID)
+			if isUniqueViolation(err) {
+				return nil, service.ErrProcurementSourceMappingConflict
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err = enqueueSchedulerOutbox(ctx, tx, service.SchedulerOutboxEventAccountGroupsChanged, &command.AccountID, nil, buildSchedulerGroupPayload([]int64{command.LocalGroupID})); err != nil {
+				return nil, err
+			}
+		}
 	}
 	var accountPlatform, groupPlatform string
 	err = tx.QueryRowContext(ctx, `SELECT a.platform,g.platform

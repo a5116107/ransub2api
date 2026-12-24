@@ -88,6 +88,16 @@ describe('actual upstream line panel', () => {
   expect(w.text()).not.toContain('100%')
   w.unmount()
  })
+ it.each(['legacy', 'partial', 'current'])('marks a %s read-only ratio without inventing missing counts', mode => {
+  const s = fixture()
+  if (mode === 'current') s.raw_cache!.data!.source = 'canonical_final_transport_cache_reports'
+  if (mode === 'partial') s.raw_cache!.data!.rows[0].unattributed_requests = 1
+  const w = render(s), card = w.get('[data-account-id="9"]')
+  expect(card.get('[data-testid="line-cache-read"]').text()).toBe(mode === 'legacy' ? '0.00%' : 'upstreamOps.unknown')
+  expect(card.text().includes('upstreamOps.rawCache.summaryOnly')).toBe(mode === 'legacy')
+  expect(card.find('[data-testid="line-cache-counts"]').exists()).toBe(false)
+  w.unmount()
+ })
  it('filters only the current page participation and preserves explicit edit and drill entrypoints', async () => {
   const w = render()
   await w.get('[data-testid="line-participation"]').setValue('off')
@@ -105,6 +115,23 @@ describe('actual upstream line panel', () => {
   expect(w.get('[data-account-id="9"] header').text()).toContain('upstreamOps.lines.deleted')
   await w.get('[data-testid="line-participation"]').setValue('on')
   expect(w.find('[data-account-id="9"]').exists()).toBe(false)
+  w.unmount()
+ })
+ it.each(['valid', 'bad-cache', 'bad-wait', 'wrong-source'])('keeps line cache and text samples distinct: %s', mode => {
+  const s = fixture()
+  s.raw_cache!.data!.source = mode === 'wrong-source' ? 'wrong' : 'canonical_final_transport_cache_reports'
+  const metric = { samples: 2, unknown_samples: 2, coverage: mode === 'bad-wait' ? 1 : .5, mean_ms: 56, latest_sample_at: null }
+  Object.assign(s.raw_cache!.data!.rows[0], { requests: 4, observed_requests: 1, unknown_requests: 3, hit_requests: 1,
+   input_tokens: 1000, read_tokens: 900, request_hit_rate: 1, token_read_rate: mode === 'bad-cache' ? 1 : .9,
+   unattributed_requests: 0, coverage: .25, latest_sample_at: null, transport: 'http',
+   waits: { version: 1, source: 'canonical_final_physical_http_attempt', first_text: metric } })
+  const w = render(s), card = w.get('[data-account-id="9"]')
+  if (mode === 'wrong-source') expect(card.text()).toContain('upstreamOps.lines.noComparable')
+  else {
+   expect(card.get('[data-testid="line-cache-read"]').text()).toContain(mode === 'bad-cache' ? 'upstreamOps.unknown' : '90.00%')
+   expect(card.text()).toContain(`upstreamOps.lines.firstText ${mode === 'bad-wait' ? 'upstreamOps.unknown' : '56'} ms`)
+   expect(card.find('[data-testid="line-cache-counts"]').exists()).toBe(mode !== 'bad-cache')
+  }
   w.unmount()
  })
  it.each(['http', 'ws_turn', 'future', 'wrong source', 'no samples', 'unknown transport'])('keeps %s first-text timing bound to its observed transport', mode => {

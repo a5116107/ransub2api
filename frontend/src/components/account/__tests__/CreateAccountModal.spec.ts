@@ -1465,6 +1465,24 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(wrapper.emitted('created')).toHaveLength(1)
   })
 
+  it('distinguishes successful creation from an unconfirmed upstream group', async () => {
+    probeUpstreamBillingMock.mockResolvedValueOnce({ account_id: 42, snapshot: { status: 'failed', last_error: 'group_selection_unconfirmed' } })
+    const wrapper = await submitApiKeyAccount('openai')
+    expect(showWarningMock).toHaveBeenCalledWith('admin.accounts.upstreamBilling.groupUnconfirmedHint')
+    expect(wrapper.emitted('created')).toHaveLength(1)
+    expect(probeUpstreamBillingMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('treats a confirmed zero rate independently of an unavailable balance', async () => {
+    probeUpstreamBillingMock.mockResolvedValueOnce({ account_id: 42, snapshot: {
+      status: 'ok', data: { effective_rate_multiplier: 0 }, balance: { status: 'failed' }
+    } })
+    const wrapper = await submitApiKeyAccount('openai')
+    expect(showWarningMock).toHaveBeenCalledWith('accountOps.balanceRefreshFailed')
+    expect(showWarningMock).not.toHaveBeenCalledWith('admin.accounts.upstreamBilling.rateUnavailable')
+    expect(wrapper.emitted('created')).toHaveLength(1)
+  })
+
   it('sends an explicit disabled state when the create toggle is turned off', async () => {
     await submitApiKeyAccount('openai', false, true)
 

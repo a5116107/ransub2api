@@ -3799,7 +3799,8 @@ func openAIFreshUpstreamBillingRate(account *Account, now time.Time) (float64, b
 	}
 	snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
 	if snapshot == nil || (snapshot.Status != UpstreamBillingProbeStatusOK && snapshot.Status != UpstreamBillingProbeStatusFailed) ||
-		snapshot.ReceivedAt == nil || snapshot.ReceivedAt.IsZero() {
+		snapshot.ReceivedAt == nil || snapshot.ReceivedAt.IsZero() || snapshot.quoteBlock() != "" ||
+		!upstreamBillingRequestGroupConfirmed(account, snapshot.Data) {
 		return 0, false
 	}
 	receivedAt := *snapshot.ReceivedAt

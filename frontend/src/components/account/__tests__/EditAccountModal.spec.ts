@@ -87,6 +87,8 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
+const impactRead = vi.hoisted(() => vi.fn())
+vi.mock('@/api/admin/supplyOverview', async original => ({ ...await original<typeof import('@/api/admin/supplyOverview')>(), getSupplyAccountImpact: impactRead }))
 import EditAccountModal from '../EditAccountModal.vue'
 import BPSProxyRoutingSettings from '../BPSProxyRoutingSettings.vue'
 import { adminAPI } from '@/api/admin'
@@ -360,6 +362,107 @@ function mountModal(account = buildAccount(), renderGroupSelector = false) {
     }
   })
 }
+
+describe('EditAccountModal supply preview', () => {
+  const receipt = () => ({ account_ids: [1], group_ids: [10, 20, 30], observed_at: '2026-12-21T10:00:00Z',
+    switches: [{ account_id: 1, active: true, schedulable: true }], conflicts: [], history_incomplete: false,
+    products: [{ id: 10, name: 'Product A', selected: 1, enabled: 1, if_closed: 0, if_opened: 1 },
+      { id: 20, name: 'Product B', selected: 1, enabled: 3, if_closed: 2, if_opened: 3 }],
+    timers: [{ account_id: 1, action: 'open', recurrence: 'daily', execute_at: '2026-12-22T10:00:00Z' }] })
+  const editor = async () => {
+    const account = { ...buildAccount(), group_ids: [20, 10, 30], schedulable: true }
+    updateAccountMock.mockReset(); impactRead.mockReset().mockResolvedValue(receipt())
+    const w = mountModal(account)
+    await flushPromises()
+    return w
+  }
+  it('shows model losses only for removed products, not active retained memberships', async () => {
+    const w = await editor()
+    const data = receipt()
+    impactRead.mockResolvedValueOnce({ ...data, products: data.products.map(p => ({ ...p,
+      models: { last: [`model-${p.id}`], reduced: [], partial: false, expires_at: '2026-12-21T10:00:15Z' }
+    })) })
+    w.getComponent(GroupSelectorStub).vm.$emit('update:modelValue', [20, 30]); await flushPromises()
+    await w.get('[data-testid="edit-impact-open"]').trigger('click'); await flushPromises()
+    const panel = w.get('[data-testid="supply-impact"]')
+    expect(panel.text()).toContain('model-10')
+    expect(panel.text()).not.toContain('model-20')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it('previews only the removed product, preserving other products, switches and scheduled plans', async () => {
+    const w = await editor()
+    expect(impactRead).not.toHaveBeenCalled()
+    w.getComponent(GroupSelectorStub).vm.$emit('update:modelValue', [20, 30, 40]); await flushPromises()
+    expect(impactRead).not.toHaveBeenCalled()
+    expect(w.get('[data-testid="edit-memberships"]').text()).toContain('editRemove')
+    expect(w.get('[data-testid="edit-memberships"]').text()).toContain('editAdd')
+    await w.get('[data-testid="edit-impact-open"]').trigger('click'); await flushPromises()
+    expect(impactRead).toHaveBeenCalledWith([1], expect.any(AbortSignal))
+    const impact = w.get('[data-testid="supply-impact"]')
+    expect(impact.get('[data-testid="edit-removed-10"]').text()).toContain('Product A')
+    expect(impact.get('[data-testid="edit-removed-10"]').text()).toContain('editLast')
+    expect(impact.get('[data-testid="edit-kept-20"]').text()).toContain('Product B')
+    expect(impact.get('[data-testid="edit-kept-20"]').text()).not.toContain('editLast')
+    expect(impact.text()).toContain('editTimers')
+    expect(impact.text()).not.toContain('cancelTimers')
+    expect(impact.text()).not.toContain('accountLink.counts')
+    expect(impact.find('a').exists()).toBe(false)
+    w.getComponent(GroupSelectorStub).vm.$emit('update:modelValue', [10, 20, 30]); await flushPromises()
+    expect(w.find('[data-testid="supply-impact"]').exists()).toBe(false)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+  })
+  it.each([{ group_ids: undefined }, { group_ids: [10, 20] }, { group_ids: [10, 20, 20] }, { switches: [] }, { account_ids: [7] },
+    { products: [{ id: 999, name: 'Wrong', selected: 1, enabled: 1, if_closed: 0, if_opened: 1 }] },
+    { products: [{ id: 10, name: 'Wrong', selected: 1, enabled: 1, if_closed: 1, if_opened: 1 }] }])('withdraws a missing or inconsistent edit receipt %j', async patch => {
+    const w = await editor()
+    impactRead.mockResolvedValue({ ...receipt(), ...patch })
+    w.getComponent(GroupSelectorStub).vm.$emit('update:modelValue', [20, 30]); await flushPromises()
+    await w.get('[data-testid="edit-impact-open"]').trigger('click'); await flushPromises()
+    const impact = w.get('[data-testid="supply-impact"]')
+    expect(impact.get('[role="alert"]').text()).toMatch(/editStale|impactFailed/)
+    expect(impact.text()).not.toMatch(/Product A|Wrong|noProducts/)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+  })
+  it('puts the at-risk product first even if it was last, and discards a review on further route changes', async () => {
+    const w = await editor()
+    const data = receipt()
+    data.products.reverse()
+    impactRead.mockResolvedValue(data)
+    w.getComponent(GroupSelectorStub).vm.$emit('update:modelValue', [20, 30]); await flushPromises()
+    const url = w.get('input[placeholder="https://api.openai.com"]')
+    await url.setValue('https://first.invalid')
+    const open = w.get('[data-testid="edit-impact-open"]')
+    expect(open.element.closest('form')).toBeNull()
+    await open.trigger('click'); await flushPromises()
+    const products = w.get('[data-testid="supply-impact"]').findAll('li')
+    expect(products[0].text()).toContain('editLast')
+    expect(products[1].text()).toContain('Product B')
+    await url.setValue('https://other.invalid')
+    expect(w.find('[data-testid="supply-impact"]').exists()).toBe(false)
+    expect(impactRead).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+  })
+  it('distinguishes a status edit, a route edit and dismissal while reading', async () => {
+    const w = await editor()
+    const status = w.findAll('select').find(s => s.find('option[value="inactive"]').exists())!
+    await status.setValue('inactive')
+    await w.get('[data-testid="edit-impact-open"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="edit-kept-10"]').text()).toContain('editDisabled')
+    expect(w.get('[data-testid="edit-kept-10"]').text()).not.toContain('editLast')
+    await status.setValue('active')
+    await w.get('input[placeholder="https://api.openai.com"]').setValue('https://fixture.invalid')
+    expect(w.get('[data-testid="edit-memberships"]').text()).toContain('editRoute')
+    let resolve!: (data: unknown) => void
+    impactRead.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    await w.get('[data-testid="edit-impact-open"]').trigger('click'); await flushPromises()
+    const signal = impactRead.mock.calls.at(-1)![1]
+    await w.setProps({ show: false }); resolve(receipt()); await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(w.find('[data-testid="supply-impact"]').exists()).toBe(false)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+  })
+})
 
 describe('EditAccountModal', () => {
   it('sends explicit manual applicability through the existing save only after confirmation', async () => {

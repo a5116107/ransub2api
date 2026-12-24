@@ -486,6 +486,39 @@ func TestUpstreamOperationsLineCardsPriceAndFrozenPelicanModels(t *testing.T) {
 	require.Contains(t, string(out.ModelTests.Data), `"total": 0`)
 }
 
+func TestUpstreamOperationsLineCardsOnlyReportKnownQuoteBlocks(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	now := time.Now().UTC()
+	filter := service.UpstreamOperationsFilter{From: now.Add(-time.Hour), Until: now, AccountID: f.account, GroupID: f.group,
+		ModelScope: "public", Dimension: "account", Sort: "name", Direction: "asc", Page: 1, PageSize: 20}
+	for _, tc := range []struct{ status, reason, block, want string }{
+		{"failed", "group_selection_unconfirmed", "", "group_selection_unconfirmed"},
+		{"failed", "applicability_declaration_replayed", "", "applicability_declaration_replayed"},
+		{"failed", "group_selection_unconfirmed:private-error", "private-error", ""},
+		{"failed", "private-error", "group_selection_unconfirmed", "group_selection_unconfirmed"},
+		{"unsupported", "unsupported", "applicability_declaration_replayed", "applicability_declaration_replayed"},
+		{"ok", "group_selection_unconfirmed", "applicability_declaration_replayed", ""},
+	} {
+		_, err := integrationDB.Exec(`UPDATE accounts SET type='apikey',extra=jsonb_build_object('upstream_billing_probe',
+			jsonb_build_object('status',$2::text,'last_error',$3::text,'quote_block',$4::text,'data',jsonb_build_object('effective_rate_multiplier',0.1,'raw_body','private-error'))) WHERE id=$1`, f.account, tc.status, tc.reason, tc.block)
+		require.NoError(t, err)
+		out, err := f.repo.ReadUpstreamOperations(t.Context(), filter)
+		require.NoError(t, err)
+		require.NotContains(t, string(out.Usage), "private-error")
+		var usage struct {
+			Members []struct {
+				Billing service.UpstreamBillingProbeSnapshot `json:"billing_probe"`
+			} `json:"members"`
+		}
+		require.NoError(t, json.Unmarshal(out.Usage, &usage))
+		require.Len(t, usage.Members, 1)
+		require.Equal(t, tc.status, usage.Members[0].Billing.Status)
+		require.Empty(t, usage.Members[0].Billing.LastError)
+		require.Equal(t, tc.want, usage.Members[0].Billing.QuoteBlock)
+		require.Equal(t, 0.1, usage.Members[0].Billing.Data["effective_rate_multiplier"])
+	}
+}
+
 func TestUpstreamOperationsAvailabilityUsesCurrentAuthority(t *testing.T) {
 	f := newChannelOperationsFixture(t)
 	_, err := integrationDB.Exec(`UPDATE accounts SET type='apikey' WHERE id=$1`, f.account)

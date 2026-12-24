@@ -30,13 +30,22 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 	plan, sample := procurementQualityFixture(t)
 	var sends atomic.Int64
 	var replyOK atomic.Bool
-	var cacheTesting atomic.Bool
+	var cacheTesting, animationTesting atomic.Bool
 	var cacheCalls atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sends.Add(1)
 		_, _ = io.Copy(io.Discard, r.Body)
 		if !replyOK.Load() {
 			w.WriteHeader(500)
+			return
+		}
+		if animationTesting.Load() {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"<svg></svg>"}
+
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":20,"output_tokens":8,"total_tokens":28}}}
+
+`)
 			return
 		}
 		if cacheTesting.Load() {
@@ -108,6 +117,130 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 	}
 	require.Equal(t, "matching", read().SourceObservation.State)
 	require.Equal(t, "source_scope_matching", read().SourceObservation.Reason)
+	t.Run("model performance", func(t *testing.T) {
+		baseline := sends.Load()
+		require.Equal(t, "ready", read().Performance.Status)
+		plans := NewScheduledTestPlanRepository(integrationDB)
+		history, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: "edited-model", Enabled: false, CronExpression: "*/30 * * * *", MaxResults: 200,
+			PelicanConfig: &service.PelicanTestConfig{QuestionKind: "pelican", ModelID: "edited-model", Prompt: "animation", ParallelCount: 1}})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM scheduled_test_plans WHERE id=$1`, history.ID)
+		})
+		var now time.Time
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now))
+		// Use the ordinary result store, including the private quality envelope.
+		frozen, err := json.Marshal(sample)
+		require.NoError(t, err)
+		for _, variant := range []string{"pass", "mismatch", "ungraded", "error", "legacy", "other model", "other tier", "other route", "before registration", "custom question", "other channel"} {
+			var r service.ScheduledTestResult
+			require.NoError(t, json.Unmarshal(frozen, &r))
+			c := r.PelicanConfig
+			c.Prompt = service.CandyPrompt
+			r.PlanID, r.QualityRoundID, r.ResponseText = history.ID, "", "21"
+			proof := *sample.QualityRouteEvidence
+			r.QualityRouteEvidence = &proof
+			when := now
+			switch variant {
+			case "mismatch":
+				r.Status, r.ErrorMessage, r.QualityJudgment.Verdict, r.ResponseText = "failed", "answer_mismatch", "incorrect", "29"
+				zero := 0.0
+				c.QualityMeasurement.Dimensions["answer_correctness"] = service.QualityDimensionMeasurement{Status: "fail", Reason: "graded_incorrect", SampleCount: 1, Score: &zero}
+			case "ungraded":
+				r.Status, r.ErrorMessage, r.QualityJudgment.Verdict = "failed", "judge_unavailable", "unknown"
+			case "error":
+				r.Status, r.ErrorMessage, c.AvailabilityResult.Status, r.ResponseText = "failed", "timeout", "fail", ""
+			case "legacy":
+				r.QualityRouteEvidence = nil
+			case "other model":
+				c.ModelID = "sibling"
+			case "other tier":
+				c.AvailabilityResult.Scope.ServiceTier, c.QualityMeasurement.Scope.ServiceTier = "priority", "priority"
+			case "other route":
+				proof.Fingerprint = strings.Repeat("d", 64)
+			case "before registration":
+				when = mapping.UpdatedAt.Add(-time.Second)
+			case "custom question":
+				c.Prompt = "not candy"
+			case "other channel":
+				c.TestChannel = "bps"
+			}
+			r.StartedAt, r.FinishedAt, proof.ObservedAt = when, when, when
+			c.AvailabilityResult.StartedAt, c.AvailabilityResult.FinishedAt = when, when
+			c.QualityMeasurement.ObservedAt, c.QualityMeasurement.CompletedAt = when, when
+			_, err = NewScheduledTestResultRepository(integrationDB).Create(ctx, &r)
+			require.NoError(t, err)
+		}
+		stats := read().Performance
+		require.Equal(t, "ready", stats.Status)
+		require.Equal(t, 1, stats.Unscoped)
+		require.Len(t, stats.Points, 4)
+		for i, state := range []string{"pass", "mismatch", "unknown", "error"} {
+			require.Equal(t, "candy", stats.Points[i].Kind)
+			require.Equal(t, state, stats.Points[i].State)
+		}
+		raw, err := json.Marshal(stats)
+		require.NoError(t, err)
+		for _, secret := range []string{"answer_mismatch", "timeout", "prompt", "_route", "fingerprint", service.CandyPrompt} {
+			require.NotContains(t, string(raw), secret)
+		}
+		_, err = integrationDB.ExecContext(ctx, `INSERT INTO scheduled_test_results(plan_id,status,response_text,error_message,latency_ms,started_at,finished_at,pelican_config,quality_judgment)
+        SELECT plan_id,status,response_text,error_message,latency_ms,started_at,finished_at,pelican_config,quality_judgment FROM
+        (SELECT * FROM scheduled_test_results WHERE plan_id=$1 ORDER BY id LIMIT 1) r CROSS JOIN generate_series(1,101)`, history.ID)
+		require.NoError(t, err)
+		stats = read().Performance
+		require.Len(t, stats.Points, 100)
+		for _, point := range stats.Points {
+			require.Equal(t, "pass", point.State)
+		}
+		require.Equal(t, baseline, sends.Load())
+	})
+	t.Run("physical animation history", func(t *testing.T) {
+		cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true, AllowInsecureHTTP: true}}}
+		accounts := NewAccountRepository(integrationEntClient, integrationDB, nil)
+		account, err := accounts.GetByID(ctx, plan.AccountID)
+		require.NoError(t, err)
+		tester := service.NewAccountTestService(accounts, nil, nil, nil, nil, NewHTTPUpstream(cfg), cfg, nil)
+		tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(NewMonitoringProbeBudgetRepository(integrationDB)))
+		c, err := service.NewPelicanQuestion()
+		require.NoError(t, err)
+		c.ParallelCount, c.ReasoningEffort = 1, "low"
+		plans := NewScheduledTestPlanRepository(integrationDB)
+		history, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: plan.ModelID, Enabled: false, CronExpression: "*/30 * * * *", MaxResults: 100, PelicanConfig: c})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM scheduled_test_plans WHERE id=$1`, history.ID)
+		})
+		old := replyOK.Swap(true)
+		animationTesting.Store(true)
+		t.Cleanup(func() { replyOK.Store(old); animationTesting.Store(false) })
+		r, err := tester.RunPelicanBackground(ctx, plan.AccountID, plan.ModelID, c)
+		require.NoError(t, err)
+		require.Equal(t, "success", r.Status, r.ErrorMessage)
+		require.NotNil(t, r.PerformanceRoute())
+		require.Nil(t, r.QualityRouteEvidence)
+		r.PlanID = history.ID
+		saved, err := NewScheduledTestResultRepository(integrationDB).Create(ctx, r)
+		require.NoError(t, err)
+		require.Nil(t, saved.PerformanceRoute(), "public history cannot mint private evidence")
+		baseline := sends.Load()
+		tx, err := integrationDB.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer tx.Rollback()
+		req := command.Requests[0]
+		req.Scope = *r.PelicanConfig.AvailabilityResult.Scope
+		at := r.FinishedAt.Add(time.Second)
+		stats := readProcurementPerformance(ctx, tx, mapping, account, req, at)
+		require.Equal(t, "ready", stats.Status)
+		require.Len(t, stats.Points, 1, "missing physical result; unscoped=%d", stats.Unscoped)
+		require.Equal(t, "pelican", stats.Points[0].Kind)
+		require.Equal(t, "pass", stats.Points[0].State)
+		req.Scope.Stream = !req.Scope.Stream
+		require.Empty(t, readProcurementPerformance(ctx, tx, mapping, account, req, at).Points)
+		req.Scope.Capability = "client_function"
+		require.Equal(t, "scope_not_covered", readProcurementPerformance(ctx, tx, mapping, account, req, at).Status)
+		require.Equal(t, baseline, sends.Load())
+	})
 	t.Run("traffic", func(t *testing.T) {
 		f := newChannelOperationsFixture(t)
 		traceFixture := *f
@@ -574,4 +707,78 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 	require.Equal(t, outboundBaseline, sends.Load(), "reading saved source monitoring never contacts the supplier")
 	_, err = repo.PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{groupID}), command)
 	require.ErrorIs(t, err, service.ErrObserverScope)
+	t.Run("changes to actual registrations withdraw previous evidence", func(t *testing.T) {
+		old := *command.SourceMapping
+		recheck := func(reason string) {
+			t.Helper()
+			stale := read()
+			require.Equal(t, "mapping_changed", stale.SourceObservation.State)
+			require.Nil(t, stale.Quality)
+			require.Nil(t, stale.Availability)
+			require.Nil(t, stale.Traffic)
+			require.Nil(t, stale.CacheProbe)
+			require.Nil(t, stale.ToolCall)
+			require.Nil(t, stale.ModelTrace)
+			current, err := repo.GetProcurementSourceMapping(ctx, mapping.ID)
+			require.NoError(t, err)
+			*command.SourceMapping = service.ProcurementSourceObservationSelection{ID: current.ID, Revision: current.Revision, GroupRevision: current.SourceGroupRevision, SiteRevision: current.SiteRevision}
+			fresh := read()
+			require.Equal(t, reason, fresh.SourceObservation.Reason)
+			if reason == "source_scope_matching" {
+				require.Equal(t, "pass", fresh.Quality.Status)
+			} else {
+				require.Nil(t, fresh.Quality)
+				require.Empty(t, current.Evidence.Models.Entries)
+			}
+		}
+		var peer int64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES('observation peer','openai','apikey') RETURNING id`).Scan(&peer))
+		t.Cleanup(func() {
+			_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM accounts WHERE id=$1`, peer)
+		})
+		_, err := integrationDB.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, peer, groupID)
+		require.NoError(t, err)
+		entry := domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: mapping.SiteCode, SiteName: mapping.SiteName, Platform: mapping.Platform, ExternalGroupID: mapping.ExternalGroupID, LocalGroupID: groupID, AccountID: peer, Confirm: true}
+		added, err := repo.CreateProcurementSourceMapping(ctx, entry)
+		require.NoError(t, err)
+		require.Equal(t, mapping.SourceGroupID, added.SourceGroupID)
+		recheck("source_scope_matching")
+		require.NoError(t, repo.DeleteProcurementSourceMapping(ctx, added.ID, added.Revision, true))
+		recheck("source_scope_matching")
+		entry.ExternalGroupID = "neighbor"
+		_, err = repo.CreateProcurementSourceMapping(ctx, entry)
+		require.NoError(t, err)
+		prior := *command.SourceMapping
+		recheck("source_scope_matching")
+		require.Equal(t, prior.GroupRevision, command.SourceMapping.GroupRevision)
+		require.Greater(t, command.SourceMapping.SiteRevision, prior.SiteRevision)
+		entry.SiteName = "Renamed supplier"
+		_, err = repo.RenameProcurementSourceSite(ctx, mapping.SourceSiteID, domain.ProcurementSupplierSiteRenameCommand{Version: 1, ExpectedRevision: command.SourceMapping.SiteRevision, Name: entry.SiteName, Confirm: true})
+		require.NoError(t, err)
+		recheck("source_scope_matching")
+		for _, enabled := range []bool{false, true} {
+			_, err = repo.SetProcurementSourceGroupEnabled(ctx, mapping.SourceGroupID, command.SourceMapping.GroupRevision, enabled, true)
+			require.NoError(t, err)
+			if enabled {
+				recheck("source_scope_matching")
+			} else {
+				recheck("source_group_paused")
+			}
+		}
+		*command.SourceMapping = old
+		require.Equal(t, "mapping_changed", read().SourceObservation.State)
+		const member = `SELECT to_jsonb(ag)::text FROM account_groups ag WHERE account_id=$1 AND group_id=$2`
+		var original, retained string
+		require.NoError(t, integrationDB.QueryRowContext(ctx, member, plan.AccountID, groupID).Scan(&original))
+		require.NoError(t, repo.DeleteProcurementSourceMapping(ctx, mapping.ID, mapping.Revision, true))
+		entry.AccountID, entry.ExternalGroupID = plan.AccountID, mapping.ExternalGroupID
+		replacement, err := repo.CreateProcurementSourceMapping(ctx, entry)
+		require.NoError(t, err)
+		require.NotEqual(t, mapping.ID, replacement.ID)
+		_, err = repo.PreviewProcurementClassification(ctx, command)
+		require.ErrorIs(t, err, service.ErrProcurementSourceMappingConflict)
+		require.NoError(t, integrationDB.QueryRowContext(ctx, member, plan.AccountID, groupID).Scan(&retained))
+		require.Equal(t, original, retained)
+		require.Equal(t, outboundBaseline, sends.Load())
+	})
 }

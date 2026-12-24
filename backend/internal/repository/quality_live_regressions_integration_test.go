@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -23,6 +24,7 @@ func qualityLiveRouter(f *repository.QualityLiveFixture) *gin.Engine {
 	h := admin.NewScheduledTestHandler(service.NewScheduledTestService(f.Plans, repository.NewScheduledTestResultRepository(repository.QualityLiveDB())))
 	r := gin.New()
 	r.GET("/plans/:id/ownership", h.QualityOwnershipPreview)
+	r.GET("/plans/:id/group-review", h.ReviewQualityGroups)
 	r.POST("/plans/:id/restore", h.QualityOwnershipRestore)
 	r.DELETE("/plans/:id", h.Delete)
 	return r
@@ -182,4 +184,90 @@ func TestQualityLiveDeleteHTTPRevalidatesVersionAfterRestoration(t *testing.T) {
 	require.False(t, current.Enabled)
 	latest := qualityLivePreview(t, r, f.Plan.ID)
 	require.Equal(t, 200, qualityLiveRequest(r, "DELETE", path, map[string]any{"confirm": true, "fence": latest.Fence}).Code)
+}
+
+func TestQualityLiveStandaloneGroupReviewHTTP(t *testing.T) {
+	f, group, other := repository.NewQualityLiveFixture(t)
+	ctx := t.Context()
+	db := repository.QualityLiveDB()
+	r := qualityLiveRouter(f)
+	base := fmt.Sprintf("/plans/%d", f.Plan.ID)
+	path := base + "/group-review"
+	require.Equal(t, 409, qualityLiveRequest(r, "GET", path, nil).Code, "model isolation uses its own review")
+	f.Plan.PelicanConfig.Quality.Action = "remove_groups"
+	f.Plan.PelicanConfig.Quality.RemoveGroupIDs = []int64{group, other}
+	plan, err := f.Plans.Update(ctx, f.Plan)
+	require.NoError(t, err)
+	read := func() service.QualityGroupReview {
+		t.Helper()
+		w := qualityLiveRequest(r, "GET", path, nil)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		for _, field := range []string{"credentials", "allowed_models", "priority", "ownership", "fence", "restore_ready", "pelican_config", "private-review"} {
+			require.NotContains(t, w.Body.String(), field)
+		}
+		var out service.QualityGroupReview
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		require.Equal(t, f.Account, out.AccountID)
+		require.Equal(t, f.Plan.ID, out.PlanID)
+		require.False(t, out.ObservedAt.IsZero())
+		return out
+	}
+	require.Equal(t, []service.QualityReviewedGroup{}, read().Groups)
+	action, err := f.Plans.ApplyQualityOutcome(ctx, plan, f.Until, "failed")
+	require.NoError(t, err)
+	require.Equal(t, "groups_removed", action)
+	require.Zero(t, f.Count(`SELECT count(*) FROM account_groups WHERE account_id=$1`))
+	snapshot := func() string {
+		var raw string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_build_array(to_jsonb(a),to_jsonb(s),to_jsonb(p),
+  (SELECT jsonb_agg(to_jsonb(m) ORDER BY group_id) FROM account_groups m WHERE m.account_id=a.id),
+  (SELECT count(*) FROM scheduler_outbox WHERE account_id=a.id))::text
+  FROM accounts a JOIN scheduled_test_plans p ON p.account_id=a.id JOIN account_quality_states s ON s.plan_id=p.id WHERE p.id=$1`, plan.ID).Scan(&raw))
+		return raw
+	}
+	out := read()
+	require.Len(t, out.Groups, 2)
+	require.Nil(t, out.Groups[0].JoinedAt)
+	require.NotNil(t, out.RemovedAt)
+	f.Exec(`INSERT INTO account_groups(account_id,group_id,priority,allowed_models) VALUES($1,$2,99,'["private-review"]')`, other)
+	for _, seconds := range []int{-60, 0, 60} {
+		f.Exec(`UPDATE account_groups SET created_at=$2 WHERE account_id=$1`, out.RemovedAt.Add(time.Duration(seconds)*time.Second))
+		before := snapshot()
+		out = read()
+		require.Len(t, out.Groups, 2)
+		require.Equal(t, other, out.Groups[0].GroupID)
+		require.True(t, out.Groups[0].GroupExists)
+		require.NotEmpty(t, out.Groups[0].GroupName)
+		require.NotNil(t, out.Groups[0].JoinedAt)
+		require.Equal(t, seconds, int(out.Groups[0].JoinedAt.Sub(*out.RemovedAt).Seconds()))
+		require.Equal(t, group, out.Groups[1].GroupID)
+		require.Nil(t, out.Groups[1].JoinedAt)
+		require.Equal(t, 409, qualityLiveRequest(r, "GET", base+"/ownership", nil).Code)
+		require.Equal(t, 409, qualityLiveRestore(r, plan.ID, fmt.Sprintf("%064d", 0)).Code)
+		require.Equal(t, 404, qualityLiveRequest(r, "POST", path, map[string]bool{"confirm": true}).Code)
+		require.Equal(t, before, snapshot(), "no membership or plan writes and no notifications")
+	}
+	for _, scope := range []context.Context{service.WithObserverScope(ctx, []int64{group, other}), adminaccess.WithPrincipal(ctx, &adminaccess.Principal{})} {
+		req := httptest.NewRequestWithContext(scope, "GET", path, nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, 403, w.Code)
+		require.NotContains(t, w.Body.String(), "group_name")
+	}
+	f.Exec(`UPDATE groups SET deleted_at=now() WHERE id=$2 AND $1::bigint>0`, group)
+	f.Exec(`UPDATE account_quality_states SET state=state-'account_version' WHERE plan_id=$2 AND $1::bigint>0`, plan.ID)
+	out = read()
+	require.Nil(t, out.RemovedAt)
+	require.False(t, out.Groups[1].GroupExists)
+	require.Empty(t, out.Groups[1].GroupName)
+	for _, bad := range []string{`{"action":"remove_groups","removed":[]}`, `{"action":"remove_groups","removed":[{"group_id":1},{"group_id":1}]}`, `{"action":"remove_groups","removed":[{"group_id":1,"account_id":-1}]}`, `{"action":"remove_groups","removed":[{"group_id":1}],"secret":"private-review"}`, `{"action":"remove_groups","removed":[{"group_id":1}],"models":{}}`, `{"action":"isolate_models","groups":{"action":"remove_groups","removed":[{"group_id":1}]}}`} {
+		f.Exec(`UPDATE account_quality_states SET state=$2 WHERE plan_id=$3 AND $1::bigint>0`, bad, plan.ID)
+		w := qualityLiveRequest(r, "GET", path, nil)
+		require.Equal(t, 409, w.Code)
+		require.NotContains(t, w.Body.String(), "private-review")
+	}
+	f.Exec(`UPDATE accounts SET deleted_at=now() WHERE id=$1`)
+	require.Equal(t, 404, qualityLiveRequest(r, "GET", path, nil).Code)
+	require.Equal(t, 400, qualityLiveRequest(r, "GET", "/plans/0/group-review", nil).Code)
 }

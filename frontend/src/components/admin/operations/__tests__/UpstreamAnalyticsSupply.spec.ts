@@ -59,6 +59,29 @@ describe('supply overview section', () => {
     w.unmount()
   })
 
+  it('withdraws expired lines and an open drawer, then reloads fresh evidence', async () => {
+    vi.useFakeTimers()
+    let clock = 100
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    const next = structuredClone(overview)
+    next.lines[0]!.rows[0]!.valid_until = '2026-12-09T10:00:01Z'
+    vi.mocked(getSupplyOverview).mockResolvedValueOnce(next).mockResolvedValueOnce(overview).mockRejectedValueOnce(new Error('failed'))
+    const w = mountView()
+    try {
+      await flushPromises(); await w.get('[data-testid="supply-row"]').trigger('click')
+      expect(w.find('[data-testid="supply-drawer"]').exists()).toBe(true)
+      clock += 1500
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(w.find('[data-testid="supply-counts"]').exists()).toBe(false)
+      expect(w.find('[data-testid="supply-drawer"]').exists()).toBe(false)
+      await w.get('[data-testid="refresh-operations"]').trigger('click'); await flushPromises()
+      await w.get('[data-testid="supply-row"]').trigger('click')
+      await w.get('[data-testid="refresh-operations"]').trigger('click'); await flushPromises()
+      expect(w.find('[data-testid="supply-drawer"]').exists()).toBe(false)
+      expect(w.text()).toContain('upstreamOps.supply.loadFailed')
+    } finally { w.unmount(); now.mockRestore(); vi.useRealTimers() }
+  })
+
   it('shows a load error without hiding the rest of the page', async () => {
     vi.mocked(getSupplyOverview).mockRejectedValue(new Error('private'))
     const w = mountView(); await flushPromises()

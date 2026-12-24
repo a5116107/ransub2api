@@ -1,6 +1,9 @@
+import { matchesRatio as ratio, validAttemptCache, validWait, waitSourceMatches } from '@/utils/observationMetrics'
 import { apiClient } from '../client'
+import { exactAccountIDs } from '@/utils/accountSelection'
+import { supplyImpactLimit } from './supplyOverview'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
-import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation } from './procurementCatalog'
+import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation, ProcurementPerformanceObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
 import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate, validMessagesEvidenceScope, validGeminiEvidenceScope, validProcurementQualification } from '@/utils/procurementScopeEvidence'
 import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
@@ -46,13 +49,36 @@ export interface ProcurementSourceMapping {
   source_identity: 'declared'; fixed_group_selection: 'unverified'; dispatchable: false
   evidence?: ProcurementSourceEvidence
 }
+export interface ProcurementSiteSummary {
+  id: number; code: string; name: string; platforms: string[]; groups: number; rows: number
+  pending: number; paused: number; problems: number
+}
+interface ProcurementSiteInventory {
+  problems_only: boolean; platform: string; site_id: number; site_page: number
+  site_count: number; rows: number; problem_sites: number; problems: number; sites: ProcurementSiteSummary[]
+}
+interface ProcurementSourceQuery {
+  search: string; platform: string; page: number; page_size: number; local_group_id?: number
+  view?: 'sites' | 'problems'; site_id?: number; site_page?: number
+}
 export interface ProcurementSourcePage {
+  inventory?: ProcurementSiteInventory
   version: 1; observed_at: string; items: ProcurementSourceMapping[]; total: number; page: number; page_size: number
   local_group_id?: number
 }
-export interface CreateProcurementSourceMapping {
-  version: 1; site_code: string; site_name: string; platform: string
-  external_group_id: string; external_group_name: string; local_group_id: number; account_id: number; confirm: true
+type RegistrationTarget = { account_id: number; local_group_id: number; platform: string }
+export interface ProcurementRegistration extends RegistrationTarget {
+  account_name?: string
+  local_group_name?: string
+  action: 'join' | 'declare' | 'registered' | 'sales' | 'quality' | 'restricted'
+  mixed: boolean
+  mapping_id?: number
+  version_key?: string
+}
+export interface CreateProcurementSourceMapping extends RegistrationTarget {
+  version: 1; site_code: string; site_name: string; confirm: true
+  external_group_id: string; external_group_name: string
+  expected_registration?: string; join_local_group?: boolean; confirm_mixed_channel_risk?: boolean
 }
 
 export interface ProcurementSourceMonitoring { observed_at: string; result: ProcurementClassification }
@@ -97,9 +123,10 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
       !result.quality_evidence || !validQualityEvidence(result.quality_evidence, read.observed_at) || !result.availability_evidence || !validAvailabilityEvidence(result.availability_evidence, read.observed_at)) throw new Error('Invalid source monitoring evidence')
     if (result.tool_call_observation !== undefined && !validSourceToolObservation(result.tool_call_observation, read.observed_at, expected.scope)) throw new Error('Invalid source tool observation')
     if (result.traffic_observation !== undefined && !validSourceTraffic(result.traffic_observation, read.observed_at, item, expected.scope)) throw new Error('Invalid source traffic observation')
+    if (result.performance_observation !== undefined && !validSourcePerformance(result.performance_observation, read.observed_at, item, expected.scope)) throw new Error('Invalid source model performance observation')
     if (result.cache_probe_observation !== undefined && !validSourceCacheObservation(result.cache_probe_observation, read.observed_at, item.account_id, entry.model, expected.scope)) throw new Error('Invalid source cache observation')
     if (result.modeltrace_observation !== undefined && !validSourceModelTraceObservation(result.modeltrace_observation, read.observed_at, entry.model, expected.scope)) throw new Error('Invalid source fingerprint observation')
-  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined || result.cache_probe_observation !== undefined || result.modeltrace_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
+  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined || result.performance_observation !== undefined || result.cache_probe_observation !== undefined || result.modeltrace_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
   const product = result.product_procurement
   if (productID === undefined ? product !== undefined : !product || product.version !== 3 || product.group_id !== productID || product.price_basis !== 'group_default' || product.sale_user_id !== undefined ||
     !integer(product.policy_revision, 0) || !Number.isFinite(product.default_d) || product.default_d < 0 || !Number.isFinite(product.threshold) || product.threshold < 0 ||
@@ -123,7 +150,6 @@ function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, 
   if (v.status === 'no_samples') return v.stats === undefined
   const s = v.stats, count = (n: unknown): n is number => integer(n, 0)
   const nonnegative = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
-  const ratio = (n: unknown, numerator: number, denominator: number) => denominator === 0 ? n === null : nonnegative(n) && Math.abs(n - numerator / denominator) <= 1e-9 * Math.max(1, numerator / denominator)
   const sampleAt = (date: unknown, samples: number) => samples === 0 ? date === null : instant(date) && Date.parse(date) >= Date.parse(v.window_from) && Date.parse(date) <= Date.parse(v.window_until)
   if (!record(s) || ![s.attempts, s.logical_requests, s.succeeded, s.failed, s.interrupted, s.unknown, s.unattributed_attempts].every(count) ||
     Object.keys(s).some(k => !['attempts', 'logical_requests', 'succeeded', 'failed', 'interrupted', 'unknown', 'unattributed_attempts', 'outcome_coverage', 'confirmed_success_rate', 'attempts_per_request', 'latest_sample_at', 'raw_cache', 'waits', 'output'].includes(k)) ||
@@ -132,17 +158,12 @@ function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, 
     !ratio(s.outcome_coverage, s.succeeded + s.failed, s.attempts) || !ratio(s.confirmed_success_rate, s.succeeded, s.succeeded + s.failed) ||
     !ratio(s.attempts_per_request, s.attempts, s.logical_requests)) return false
   const c = s.raw_cache, w = s.waits, o = s.output
-  if (!record(c) || c.version !== 1 || c.source !== 'canonical_physical_attempt_cache_reports' || c.attempts !== s.attempts ||
-    ![c.observed_attempts, c.unknown_attempts, c.hit_attempts, c.input_tokens, c.read_tokens].every(count) ||
-    c.observed_attempts + c.unknown_attempts !== s.attempts || c.hit_attempts > c.observed_attempts || c.read_tokens > c.input_tokens ||
-    (c.observed_attempts > 0 ? c.input_tokens < c.observed_attempts : c.input_tokens !== 0 || c.read_tokens !== 0) ||
-    !ratio(c.coverage, c.observed_attempts, s.attempts) || !ratio(c.attempt_hit_rate, c.hit_attempts, c.observed_attempts) ||
-    !ratio(c.token_read_rate, c.read_tokens, c.input_tokens) || !sampleAt(c.latest_sample_at, c.observed_attempts)) return false
+  if (!validAttemptCache(c, s.attempts) || !sampleAt(c.latest_sample_at, c.observed_attempts)) return false
   const sampleCounts = (x: unknown) => record(x) && count(x.samples) && count(x.unknown_samples) && x.samples + x.unknown_samples === s.attempts && ratio(x.coverage, x.samples, s.attempts)
-  if (!record(w) || w.version !== 1 || w.source !== (v.transport === 'ws_turn' ? 'canonical_physical_ws_turn_generation_start' : 'canonical_physical_http_attempt') ||
+  if (!waitSourceMatches(w, v.transport, 'attempts') ||
     !(['first_byte', 'first_event', 'first_reasoning', 'first_text'] as const).every(key => {
       const m = w[key]
-      return record(m) && sampleCounts(m) && (m.samples === 0 ? m.mean_ms === null : nonnegative(m.mean_ms)) && sampleAt(m.latest_sample_at, m.samples)
+      return validWait(m) && m.samples + m.unknown_samples === s.attempts && sampleAt(m.latest_sample_at, m.samples)
     })) return false
   if (!record(o) || o.version !== 1 || o.source !== 'canonical_physical_attempt_output' || o.attempts !== s.attempts ||
     !(['max_gap', 'tail_wait'] as const).every(key => {
@@ -175,6 +196,25 @@ function validSourceCacheObservation(value: unknown, observedAt: string, account
     }
     return true
   } catch { return false }
+}
+
+function validSourcePerformance(value: ProcurementPerformanceObservation, at: string, item: ProcurementSourceMapping, scope: ProcurementRequestScope['scope']): boolean {
+  if (!record(value) || value.version !== 1 || !['ready', 'scope_not_covered', 'query_failed'].includes(value.status) ||
+    Object.keys(value).some(key => !['version', 'status', 'window_from', 'window_until', 'unscoped', 'points'].includes(key)) ||
+    !instant(value.window_from) || !instant(value.window_until) || Date.parse(value.window_from) > Date.parse(value.window_until) || Date.parse(value.window_until) > Date.parse(at) ||
+    !integer(value.unscoped, 0) || !Array.isArray(value.points) || value.status !== 'ready' && (value.points.length !== 0 || value.unscoped !== 0)) return false
+  if (Date.parse(value.window_until) - Date.parse(value.window_from) > 86400000 || value.points.length > 300 ||
+    value.status === 'ready' && (scope.capability !== 'text' || !instant(item.updated_at) || Date.parse(value.window_from) < Date.parse(item.updated_at))) return false
+  const counts = { candy: 0, pelican: 0, modeltrace: 0 }
+  let previous = 0
+  return value.points.every(point => {
+    if (!record(point) || Object.keys(point).some(key => !['kind', 'started_at', 'state'].includes(key)) ||
+      typeof point.kind !== 'string' || !['pelican', 'candy', 'modeltrace'].includes(point.kind) || ++counts[point.kind] > 100 ||
+      typeof point.state !== 'string' || !['pass', 'mismatch', 'error', 'unknown'].includes(point.state) ||
+      !instant(point.started_at) || Date.parse(point.started_at) < Date.parse(value.window_from) || Date.parse(point.started_at) > Date.parse(value.window_until) || Date.parse(point.started_at) < previous) return false
+    previous = Date.parse(point.started_at)
+    return true
+  })
 }
 
 function validSourceModelTraceObservation(value: NonNullable<ProcurementClassification['modeltrace_observation']>, at: string, model: string, scope: ProcurementRequestScope['scope']): boolean {
@@ -362,20 +402,114 @@ export function validProcurementSourceMapping(value: unknown): value is Procurem
     Array.isArray(value.reasons) && value.reasons.length > 0 && value.reasons.every(reason => typeof reason === 'string') &&
     instant(value.updated_at) && (value.account_id === 0 ? value.id === 0 && value.revision === 0 : integer(value.id) && integer(value.revision))
 }
+function validSiteSummary(site: unknown, platform: string): site is ProcurementSiteSummary {
+  return record(site) && integer(site.id) && typeof site.name === 'string' && !!site.name && typeof site.code === 'string' && !!site.code &&
+    integer(site.rows) && integer(site.groups) && site.groups <= site.rows &&
+    integer(site.pending, 0) && integer(site.paused, 0) && integer(site.problems, 0) && site.pending + site.paused + site.problems === site.rows &&
+    Array.isArray(site.platforms) && site.platforms.length > 0 && site.platforms.length <= site.groups && new Set(site.platforms).size === site.platforms.length &&
+    site.platforms.every(v => typeof v === 'string' && v && (!platform || v === platform))
+}
+
+function validSiteInventory(value: unknown, total: number, page: number, size: number, items: ProcurementSourceMapping[]) {
+  if (!record(value) || typeof value.problems_only !== 'boolean' || typeof value.platform !== 'string' ||
+    !integer(value.site_id, 0) || !integer(value.site_page, 0) || !integer(value.site_count, 0) || !integer(value.rows, 0) || value.rows > 10000 ||
+    !integer(value.problem_sites, 0) || !integer(value.problems, 0) || value.site_count > value.rows || value.problem_sites > value.site_count ||
+    value.problem_sites > value.problems || value.site_count - value.problem_sites > value.rows - value.problems ||
+    (!value.problem_sites && value.problems) || (!value.site_count && value.rows) || total !== (value.problems_only ? value.problem_sites : value.site_count) ||
+    !Array.isArray(value.sites) || value.sites.length !== Math.min(size, Math.max(0, total - (page - 1) * size))) return false
+  const ids = new Set<number>(), codes = new Set<string>()
+  let rows = 0, problems = 0, affected = 0, selected: ProcurementSiteSummary | undefined
+  for (const site of value.sites) {
+    if (!validSiteSummary(site, value.platform) || ids.has(site.id) || codes.has(site.code) || value.problems_only && !site.problems) return false
+    ids.add(site.id); codes.add(site.code)
+    rows += site.rows; problems += site.problems
+    if (site.problems) affected++
+    if (site.id === value.site_id) selected = site
+  }
+  const otherSites = value.site_count - ids.size, otherAffected = value.problem_sites - affected
+  const otherRows = value.rows - rows, otherProblems = value.problems - problems
+  if (otherAffected < 0 || otherAffected > otherSites || otherProblems < otherAffected || otherRows - otherProblems < otherSites - otherAffected ||
+    !otherAffected && otherProblems || !otherSites && otherRows) return false
+  if (!value.site_id) return value.site_page === 0 && !items.length
+  if (!selected || !value.site_page || !items.length) return false
+  const count = value.problems_only ? selected.problems : selected.rows
+  if (items.length !== Math.min(size, count - (value.site_page - 1) * size)) return false
+  const seen = new Set<number>(), groups = new Set<number>()
+  let issues = 0, paused = 0
+  for (const item of items) {
+    const key = item.id || -item.source_group_id
+    if (seen.has(key) || item.site_id !== selected.id || item.site_code !== selected.code || item.site_name !== selected.name || !selected.platforms.includes(item.platform)) return false
+    seen.add(key); groups.add(item.source_group_id)
+    if (item.conclusion === 'blocked' || item.conclusion === 'review_required') issues++
+    if (item.conclusion === 'paused') paused++
+  }
+  return groups.size <= selected.groups && (!value.problems_only || issues === items.length) && issues <= selected.problems &&
+    paused <= selected.paused && items.length - issues - paused <= selected.pending
+}
+
 export function validProcurementSourcePage(value: unknown): value is ProcurementSourcePage {
-  return record(value) && value.version === 1 && instant(value.observed_at) && integer(value.page) &&
-    (value.local_group_id === undefined || integer(value.local_group_id)) &&
-    integer(value.page_size) && value.page_size <= 100 && integer(value.total, 0) && Array.isArray(value.items) &&
-    value.items.length <= value.page_size && value.items.every(validProcurementSourceMapping) && value.total >= value.items.length
+  if (!record(value) || value.version !== 1 || !instant(value.observed_at) || !integer(value.page) ||
+    (value.local_group_id !== undefined && !integer(value.local_group_id)) || !integer(value.page_size) || value.page_size > 100 ||
+    !integer(value.total, 0) || !Array.isArray(value.items) || value.items.length > value.page_size || !value.items.every(validProcurementSourceMapping)) return false
+  return value.inventory === undefined ? value.total >= value.items.length : value.local_group_id === undefined &&
+    validSiteInventory(value.inventory, value.total, value.page, value.page_size, value.items)
 }
 
 const base = '/admin/upstream-procurement/source-mappings'
-export async function listProcurementSources(params: { search: string; platform: string; page: number; page_size: number; local_group_id?: number }, signal?: AbortSignal): Promise<ProcurementSourcePage> {
-  if (params.local_group_id !== undefined && !integer(params.local_group_id)) throw new Error('Invalid source group filter')
+export interface ProcurementClaimAccount {
+  account_id: number; name?: string; platform?: string; catalog_supported?: boolean
+  mapping_id?: number; site_code?: string; site_name?: string; external_group_id?: string
+}
+
+export async function listProcurementClaims(ids: number[], signal?: AbortSignal): Promise<ProcurementClaimAccount[]> {
+  if (!ids.length || ids.length > supplyImpactLimit || !exactAccountIDs(ids, ids.length)) throw new Error('Invalid account selection')
+  const { data } = await apiClient.get<unknown>(base, { params: { view: 'claims', ids: ids.join(',') }, signal })
+  const text = (v: unknown) => typeof v === 'string' && v.trim().length > 0
+  if (!record(data) || data.version !== 1 || !Array.isArray(data.items) || data.items.length !== ids.length ||
+    !data.items.every((row, i) => {
+      if (!record(row) || row.account_id !== ids[i]) return false
+      if (row.platform === undefined) return Object.keys(row).length === 1
+      if (!text(row.platform) || !text(row.name) || typeof row.catalog_supported !== 'boolean') return false
+      return row.mapping_id === undefined
+        ? row.site_code === undefined && row.site_name === undefined && row.external_group_id === undefined
+        : integer(row.mapping_id) && text(row.site_code) && text(row.site_name) && text(row.external_group_id)
+    })) throw new Error('Unverified supplier account selection')
+  return data.items
+}
+
+export async function reviewProcurementRegistration(target: RegistrationTarget, signal?: AbortSignal): Promise<ProcurementRegistration> {
+  const { account_id, local_group_id, platform } = target
+  if (!integer(account_id) || !integer(local_group_id) || !platform) throw new Error('Invalid registration selection')
+  const { data } = await apiClient.get<ProcurementRegistration>(base, { params: { view: 'registration', account_id, local_group_id, platform }, signal })
+  if (!data || data.account_id !== account_id || data.local_group_id !== local_group_id || data.platform !== platform ||
+    !['join', 'declare', 'registered', 'sales', 'quality', 'restricted'].includes(data.action) ||
+    typeof data.mixed !== 'boolean' || data.mixed && data.action !== 'join' ||
+    (data.action === 'registered' ? !integer(data.mapping_id) : data.mapping_id !== undefined) ||
+    (data.action === 'join' || data.action === 'declare' ? typeof data.version_key !== 'string' || !/^[a-f0-9]{64}$/.test(data.version_key) : data.version_key !== undefined)) {
+    throw new Error('Registration review not verified')
+  }
+  return data
+}
+
+export function matchesRegistration(data: ProcurementSourceMapping, command: CreateProcurementSourceMapping) {
+  return data.id > 0 && data.site_code === command.site_code && data.site_name === command.site_name &&
+    data.external_group_id === command.external_group_id && data.external_group_name === command.external_group_name &&
+    data.local_group_id === command.local_group_id && data.account_id === command.account_id && data.platform === command.platform &&
+    data.account_platform === command.platform && data.local_group_platform === command.platform && data.in_local_group &&
+    !data.account_deleted && !data.local_group_deleted && data.route_identity === 'current' && data.enabled
+}
+
+export async function listProcurementSources(params: ProcurementSourceQuery, signal?: AbortSignal): Promise<ProcurementSourcePage> {
+  if (params.local_group_id !== undefined && (!integer(params.local_group_id) || params.view) ||
+    (params.site_id !== undefined || params.site_page !== undefined) && (!params.view || !integer(params.site_id) || !integer(params.site_page))) throw new Error('Invalid source group filter')
   const { data } = await apiClient.get<unknown>(base, { params, signal })
-  if (!validProcurementSourcePage(data) || data.page !== params.page || data.page_size !== params.page_size ||
-    data.local_group_id !== params.local_group_id ||
-    params.local_group_id !== undefined && data.items.some(item => item.local_group_id !== params.local_group_id || !!params.platform && item.platform !== params.platform)) throw new Error('Invalid source inventory response')
+  if (!validProcurementSourcePage(data) || data.page !== params.page || data.page_size !== params.page_size || data.local_group_id !== params.local_group_id ||
+    data.items.some(item => params.local_group_id !== undefined && item.local_group_id !== params.local_group_id || !!params.platform && item.platform !== params.platform)) throw new Error('Invalid source inventory response')
+  const inventory = data.inventory
+  // Old servers can answer an unfiltered first-level request with row pages.
+  // Their response never proves an exact site or a cross-page problem filter.
+  if (inventory ? !params.view || inventory.platform !== params.platform || inventory.problems_only !== (params.view === 'problems') ||
+    inventory.site_id !== (params.site_id ?? 0) || inventory.site_page !== (params.site_page ?? 0) : params.view === 'problems' || params.site_id !== undefined) throw new Error('Invalid source site response')
   return data
 }
 export async function getProcurementSource(id: number): Promise<ProcurementSourceMapping> {
@@ -385,8 +519,7 @@ export async function getProcurementSource(id: number): Promise<ProcurementSourc
 }
 export async function createProcurementSource(command: CreateProcurementSourceMapping): Promise<ProcurementSourceMapping> {
   const { data } = await apiClient.post<unknown>(base, command)
-  if (!validProcurementSourceMapping(data) || data.site_code !== command.site_code || data.external_group_id !== command.external_group_id ||
-    data.local_group_id !== command.local_group_id || data.account_id !== command.account_id || data.platform !== command.platform) throw new Error('Invalid source mapping receipt')
+  if (!validProcurementSourceMapping(data) || !matchesRegistration(data, command)) throw new Error('Invalid source mapping receipt')
   return data
 }
 export async function setProcurementSourceEnabled(item: ProcurementSourceMapping): Promise<ProcurementSourceMapping> {

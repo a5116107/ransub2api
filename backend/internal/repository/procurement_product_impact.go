@@ -9,8 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	dbaccountgroup "github.com/Wei-Shaw/sub2api/ent/accountgroup"
@@ -78,7 +76,7 @@ func (r *channelRepository) PreviewProcurementProductImpact(ctx context.Context,
 }
 
 func loadProcurementProductReview(ctx context.Context, tx *sql.Tx, groupID int64) (*service.Group, []service.Account, *service.ProcurementManagementReview, error) {
-	client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+	client := entClientForSQLTx(tx)
 	entity, err := client.Group.Query().Where(dbgroup.IDEQ(groupID), dbgroup.DeletedAtIsNil()).Only(ctx)
 	if dbent.IsNotFound(err) {
 		return nil, nil, nil, service.ErrGroupNotFound
@@ -249,48 +247,14 @@ func loadProcurementManagementReview(ctx context.Context, tx sqlQueryer, group *
 		if err := rows.Scan(&rule.PlanID, &rule.AccountID, &rule.AccountName, &rule.Enabled, &autoRecover, &config, &rawState); err != nil {
 			return nil, err
 		}
-		var cfg *service.PelicanTestConfig
-		var state *qualityState
-		invalid := len(config) > 0 && json.Unmarshal(config, &cfg) != nil
-		if len(rawState) > 0 {
-			decoder := json.NewDecoder(bytes.NewReader(rawState))
-			decoder.DisallowUnknownFields()
-			invalid = decoder.Decode(&state) != nil || state == nil || invalid
-		}
-		rule.Action, rule.Risk = "connectivity", "observation"
-		if cfg != nil && cfg.Quality != nil {
-			q := cfg.Quality
-			rule.Action = q.Action
-			switch q.Action {
-			case "remove_groups", service.QualityActionIsolateModels:
-				rule.WritesProduct = rule.Enabled && slices.Contains(q.RemoveGroupIDs, groupID)
-			case "disable_scheduling", service.QualityActionRemoveModel, service.QualityActionEnableBPS, service.QualityActionObserveOnly, service.QualityActionOpenAITwoFAAdmission:
-			default:
-				invalid = true
-			}
-			rule.JudgeDependsOnProduct = rule.Enabled && q.Judge != nil && (q.Judge.Kind == "" || q.Judge.Kind == "llm") && q.Judge.GroupID == groupID
-		}
-		if state != nil {
-			rule.RetainedOwnership = state.Action != "" || len(state.Removed) > 0 || len(state.IsolationGroupIDs) > 0 || len(state.IsolationModels) > 0 ||
-				state.PersistentModels || len(state.BPSPrevious) > 0 || len(state.BPSApplied) > 0 || state.Models != nil || state.Groups != nil || hasQualityCooldownOwnership(state)
-			switch state.Action {
-			case "", "remove_groups", "disable_scheduling", service.QualityActionIsolateModels, service.QualityActionRemoveModel, service.QualityActionEnableBPS:
-			default:
-				invalid = true
-			}
-			rule.SavedProductOwnership = slices.Contains(state.IsolationGroupIDs, groupID) || slices.ContainsFunc(state.Removed, func(g qualityGroup) bool { return g.GroupID == groupID }) ||
-				state.Groups != nil && slices.ContainsFunc(state.Groups.Removed, func(g qualityGroup) bool { return g.GroupID == groupID })
-		}
-		switch {
-		case invalid:
-			rule.Risk = "unknown"
-			rule.Action = "unknown"
+		cfg, state, invalid := decodeProcurementRule(config, rawState)
+		classifyProcurementRule(groupID, &rule, autoRecover, cfg, state, invalid)
+		switch rule.Risk {
+		case "unknown":
 			out.UnknownRules++
-		case rule.WritesProduct || rule.SavedProductOwnership:
-			rule.Risk = "membership_conflict"
+		case "membership_conflict":
 			out.ConflictingRules++
-		case rule.RetainedOwnership || rule.Enabled && (autoRecover || rule.Action != "connectivity" && rule.Action != service.QualityActionObserveOnly):
-			rule.Risk = "account_protection"
+		case "account_protection":
 			out.ProtectionRules++
 		}
 		if rule.JudgeDependsOnProduct {
@@ -329,4 +293,53 @@ func loadProcurementManagementReview(ctx context.Context, tx sqlQueryer, group *
 	}
 	out.Budget = budget
 	return out, nil
+}
+
+// Shared with the sales overview: a paused plan may still own an earlier removal.
+func decodeProcurementRule(config, rawState []byte) (*service.PelicanTestConfig, *qualityState, bool) {
+	var cfg *service.PelicanTestConfig
+	var state *qualityState
+	invalid := len(config) > 0 && json.Unmarshal(config, &cfg) != nil
+	if len(rawState) > 0 {
+		decoder := json.NewDecoder(bytes.NewReader(rawState))
+		decoder.DisallowUnknownFields()
+		invalid = decoder.Decode(&state) != nil || state == nil || invalid
+	}
+	return cfg, state, invalid
+}
+
+func classifyProcurementRule(groupID int64, rule *service.ProcurementManagementRule, autoRecover bool, cfg *service.PelicanTestConfig, state *qualityState, invalid bool) {
+	rule.Action, rule.Risk = "connectivity", "observation"
+	if cfg != nil && cfg.Quality != nil {
+		q := cfg.Quality
+		rule.Action = q.Action
+		switch q.Action {
+		case "remove_groups", service.QualityActionIsolateModels:
+			rule.WritesProduct = rule.Enabled && slices.Contains(q.RemoveGroupIDs, groupID)
+		case "disable_scheduling", service.QualityActionRemoveModel, service.QualityActionEnableBPS, service.QualityActionObserveOnly, service.QualityActionOpenAITwoFAAdmission:
+		default:
+			invalid = true
+		}
+		rule.JudgeDependsOnProduct = rule.Enabled && q.Judge != nil && (q.Judge.Kind == "" || q.Judge.Kind == "llm") && q.Judge.GroupID == groupID
+	}
+	if state != nil {
+		rule.RetainedOwnership = state.Action != "" || len(state.Removed) > 0 || len(state.IsolationGroupIDs) > 0 || len(state.IsolationModels) > 0 ||
+			state.PersistentModels || len(state.BPSPrevious) > 0 || len(state.BPSApplied) > 0 || state.Models != nil || state.Groups != nil || hasQualityCooldownOwnership(state)
+		switch state.Action {
+		case "", "remove_groups", "disable_scheduling", service.QualityActionIsolateModels, service.QualityActionRemoveModel, service.QualityActionEnableBPS:
+		default:
+			invalid = true
+		}
+		rule.SavedProductOwnership = slices.Contains(state.IsolationGroupIDs, groupID) || slices.ContainsFunc(state.Removed, func(g qualityGroup) bool { return g.GroupID == groupID }) ||
+			state.Groups != nil && slices.ContainsFunc(state.Groups.Removed, func(g qualityGroup) bool { return g.GroupID == groupID })
+	}
+	switch {
+	case invalid:
+		rule.Risk = "unknown"
+		rule.Action = "unknown"
+	case rule.WritesProduct || rule.SavedProductOwnership:
+		rule.Risk = "membership_conflict"
+	case rule.RetainedOwnership || rule.Enabled && (autoRecover || rule.Action != "connectivity" && rule.Action != service.QualityActionObserveOnly):
+		rule.Risk = "account_protection"
+	}
 }

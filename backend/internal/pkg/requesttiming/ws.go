@@ -8,6 +8,9 @@ import (
 	"time"
 )
 
+// WSHTTPBridgeMode has a real HTTP egress but no downstream HTTP status.
+const WSHTTPBridgeMode = "ws_http_bridge"
+
 // WSTurnCapture owns exactly one physical generation, not a socket session.
 // It reuses typed Responses content and the existing bounded attempt aggregate;
 // HTTP statuses, socket bytes, DNS and handshake timings remain unobserved.

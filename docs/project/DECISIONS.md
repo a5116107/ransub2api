@@ -8586,3 +8586,229 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - `ff89dccb90ed51a487bef38be0b512a5999024a3` 构建 Linux amd64 `.10`，保留 `H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.10-r3-ff89dccb9-20261220`。归档 SHA256 `825270cd06360c61ee96eabf902c1a01680b5faf80f7f03b25ba6d3886b17f9d`，实际程序 `dc65aebdba877c5732fef36e0ceb8b9e3152e781c3ac35ac11b9657f79b9bb18`，LF 回退 SQL `330b743653219a0c1dc6f749028463b161dda70ba70ec3bc9ab778d6e4756292`。再次 verify 并从包内算摘要，与双史实跑逐一相同。SOL 静态复核未见阻断，提出自动比对和正向回归缺口。
 - `.9` 基线、PG18.1/Redis8.4 隔离串行排空，标准 520→559、混批 524→563。旧校验和保留，PATCH、过租 DELETE、双过期 DELETE 均拦截，终态 `[]`；旧程序读写、幂等复升和管理重启通过。各四窗 7/7，复升账单/去重/报价 47/46/46，各回收 17/17，临时镜像上下文已消失。证据 `H:/Root/DevCache/evidence/sub2api-r3-bundle-{standard,mixed}-ff89dccb9-20261220.json` SHA256 依次 `a601a3c51564ad96bc1deb1b13e693282021805f4732b6c95e85304fec6b52e6`、`2280e2db42ef27f2e93a073189c807d3fbe13ae9d3efc8b63ea297204b49de0d`。两次 `production_changed=false`，不等于生产副本或完整混版。
 - PR19 正式 review 及其他写协作者均为 0。自有发行仍为 `.9`。`upstream/stable` 的 `23f92920f` 跟踪 v2.30.3；另核实官方 v2.30.4 `4464e45f9`，#1392 广场与 #1393/435 转入估值未合入。保留自研别名/价格语义及真实资金保护，不将预估当成已证明上界。
+
+
+## 2026-12-21 — 上游经营方案、账号联动与文档交付
+
+- 本轮按用户要求将上游站点 × 厂商 × 固定采购组 × 账号/模型能力，收敛为“销售产品 + 合格来源集合”的产品模型；不新建第二套池、账号、调度器或计费器。日常入口固定为经营概览、产品管理、上游站点、账号管理、待处理；15 个现有智能运维工具按对象关联进入，保留权限、旧深链和独有能力。
+- 将监测、主动检测、模型/能力验真、成本保护、缓存与速度、故障接替、账号操作影响分开呈现。登记不等于合格，合格不等于已接单；缺证、过期、未知、人工停用、供应商余额和 503 不互相冒认。健康会话保持原来源；只有确认未提交、可安全重试、范围兼容、预算足够且替代来源合格时才切换。
+- 源码核对补充两项产品风险：来源登记界面当前可能先写账号成员再写来源映射，存在半成功边界；账号立即开/关调度会取消该账号的待执行一次性与循环开关计划；OpenAI 响应头超时的现有路径在成功后按 `1 + HeaderTimeoutRetries` 计费，不能直接把“无感切号”写成客户零成本。
+- 交付物仅为规划文档与离线图册，不改业务代码、数据库、生产配置或生产服务。脱敏生产观察仍按 2026-12-21 只读摘要记录；`STATE.md` 保留原 28 项分母（20 完成、8 进行中），U01–U20 是实施索引，不改变分母。
+- 验证：Markdown/HTML 链接与锚点 300 个无缺失；Mermaid 23 张图（主设计 12 张、生产观察 11 张）可解析并重渲染；离线图册 Edge 1440/390/320 三种宽度无横向溢出、无重复 ID、无断 marker、foreignObject 文字边界 0 越界、9 张新图 148 个有文字节点；无 JS 仍可读图和清单；相关本地 Go 服务测试 24 项通过（`go test -mod=readonly -tags=unit -p 2 ./internal/service -run ... -count=1 -timeout=3m`，1.700s）。
+- 交付边界：当前工作树 `production` 与自有 `origin/production` 同步于 `dab52f50e`，上游 remote 不作为推送目标；本轮文档待提交后按既有自有仓库同步约定交付。
+
+## 2026-12-21 — 从销售产品查到账号，再核对操作结果（U01–U06）
+
+- 基线 `366938791`。延用销售分组和管理接口，不另建池或复制调度。概览按当前客户关系或管理配置取产品，单有采购来源或历史用量不算在售。按产品合并问题，近期模型、已安排答题、移组、价格和复核范围分开。最后一次用量先按时间和记录号确定，再核回执；最新缺证或冲突不借更早记录。数值超过 JS 安全范围的供货组编号保持字符串。复核过期或读取失败保留清单、撤下通过结论。
+- 概览、产品、站点、账号、待处理保留原权限、旧入口及工具偏好。账号往返记住原页和焦点，核账号与分组，不因删除、错号或拒权选中别人。原编辑前重读；只读页不自动触发检测。性能、AI 运维、到期、限流、过载和临时暂停分别列出。手动开关、性能解除及待执行计划分开核对，不把调度开启称作能接单。
+- 账号影响只认明确选择，单次最多 100 个，按整批预演直接产品的开关数，绝不把分批结果相加推测最后来源。手动开关仍由原事务取消待执行计划，写后独立重读，失败和不一致逐个显示；只重查不重写。性能解除按同账号、原代次、修订恰增一及暂停/评估均关闭读回，不顺手解除其他暂停。新增开关 8 项、性能 7 项先复现再通过。
+- 隔离 PG 扩测暴露应用时钟与数据库时钟不一致，导致复核偶发空值。改用同库 `clock_timestamp()` 做截止核对，时钟读取失败保留产品、撤下复核；补时钟偏差和失败用例。性能测试实例补齐配置并在退出时停止。真实管理 HTTP 及原事务覆盖 3→2、联合 3→0、同值写取消两项计划、过期旧代次、保留手动关闭和 AI 暂停；默认价 0.20 的成本上限 0.17、客户价 0.10 的上限 0.085 分开验证。
+- `backend`：`go test -mod=readonly -tags=integration -p 2 ./internal/repository -run '^Test(SupplyOverviewCurrentSalesPostgresHTTP|AccountPerformancePostgres.*|ProcurementManagementSourceScopePostgresLifecycle|ProcurementProductImpactPostgresAdminHTTP|UpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup|UpstreamOperationsSourceUsage.*)$' -count=1 -timeout=5m` → `ok 33.526s`（本机隔离 PostgreSQL 18.1 / Redis 8.4）；`go test -mod=readonly -tags=unit -p 2` 专项 service / handler/admin / accounttimer / handler/admin/accounttimerapi / server/routes / repository 六包分别 `ok 4.015s / 0.826s / 0.305s / 0.887s / 1.482s / 2.099s`；`go vet -mod=readonly -tags=unit ./internal/service ./internal/handler/admin ./internal/repository ./internal/server/routes` 通过。
+- `frontend`：`pnpm exec vitest run` 经营、账号、导航、定时、性能及文案等专项 `Test Files 42 passed (42)`、`Tests 1630 passed (1630)`；`pnpm run typecheck`、`pnpm exec eslint`（46 个改动文件）均退出 0。Edge 本地应用、隔离响应和模拟写入：45 产品第 2 页→账号→指定计划→返回原焦点，中英、刷新、键盘、缺失账号、503 恢复、批量写入差异只 GET、解除性能保留 AI 暂停通过；1440/390/320 无横向溢出，`page errors [] writes [] blocked []`（无意外写入）。不等同于生产登录或真实上游联调。
+- U06 尚有普通编辑、移出、逐模型最后合格来源和独立备用；U07 恢复并发与 U08 跨页另验。父项仍 20/28，R3 单列。仅同步自有仓库，不发布或改生产。回退同步恢复前后端原版本，无迁移；已经确认执行的开关、解除和取消的计划不随程序回退而撤销。
+
+## 2026-12-22 — U08 站点双层分页和跨页问题（本地）
+
+- 基线 `769fb195b`。原页先按登记取 20 行再分站、筛选，站点会被拆开，其他页的阻塞或线路变化在当前页不可见。先加管理 HTTP 用例，旧结果为 `total:43` 且无 `site_count:22`；新视图按站点编号汇总再分页，保持原产品内分组限定和旧版按行读取。相同地址、同名站点不合并。按当前搜索和厂商统计站点、厂商、固定组、登记、待核、暂停、问题，空组只占一条登记。站内只取所点站点与所选问题，页面已变 409，超过 10,000 行 422 而非截断计数。
+- 沿用原登记判定、线路身份与只读快照。常规账号随查询核线路，含父账号的复用原完整链，失效代理保留未知。摘要不返回账号明细，展开才核本页的选组、模型、报价，不根据登记发放供货资格。旧响应只提示本页，不接受错站、错误筛选或不自洽计数。日常站点标签沿用服务商面板的只读余额模式，减少打开时的自动请求，原手动刷新和完整工具视图保留。原登记表单可能先加本地成员，修正中英文说明；尚未合并写事务。
+- `backend`：`go test -mod=readonly -tags=integration -p 2 ./internal/repository -run '^TestProcurementSourceMapping' -count=1 -timeout=5m -v` → `ok 72.346s`。隔离库 100 站点 200 条登记，5 页去重及跨页总数共 52.4072ms（非生产性能承诺）；22 站点 43 条登记覆盖站内第 21 行变更、末站空组、暂停、移页、同址同名、受限身份；另验父线路、代理变化、上限和缩小范围恢复。`go test -mod=readonly -tags=unit -p 2` 采购来源/概览/管理路由专项 service、handler/admin、repository、server/routes `ok 2.007s / 1.204s / 1.610s / 1.665s`；同四包 `go vet` 退出 0。
+- 首轮前端 4 项新用例失败，接入后单页不出现多余翻页按钮，测试改核按钮隐藏。最终 `pnpm exec vitest run ProcurementSourceInventory procurementSources UpstreamWorkbenchNavigation UpstreamChannelOperationsView MatureProviders ProcurementProductImpact localeKeyCompleteness UpstreamAnalyticsSupply upstream-workbench ChannelConfiguration --maxWorkers=3 --minWorkers=1` → `Test Files 10 passed (10)`、`Tests 789 passed (789)`；`pnpm run typecheck`、改动 10 文件 `pnpm exec eslint` 退出 0。
+- Edge 本地应用与模拟接口：首次新用户引导覆盖目标按钮，改用已读引导的隔离测试账号复测。中英、1440/390/320，21 站点 41 条登记，站点第 2 页 → 站内第 2 页 → 原账号 → 返回同一焦点，键盘展开，0.05/0.1/0.2 与未知分开，筛出问题、查看报价详情、503 恢复。4 轮合计 `requests 36 page errors [] writes [] blocked []`（36 是清册读取次数），未访问真实服务商。不是生产登录、真实报价或自动调度验收。
+- U08 导入后认领与跨页选择、U09 登记一致性及 U06/U07 其余项仍开放。原任务 20/28，R3 单列。仅同步自有仓库，不发布；前后端一起回退至本批之前即可，无持久化变更或迁移。
+
+## 2026-12-22 — U06 账号编辑移组预览（本地）
+
+- 基线 `d178e8937`。原编辑器在账号管理与上游经营共用。变更分组、启用状态或适用的线路字段后，保存旁提供「查看影响」，点击才以账号编号读取原影响接口，不发草稿、密钥或拟选分组。优先显示将失去最后一个正常且已开调度账号的产品，其他关联按保留与移出分别计算；不将普通编辑说成立即开关或取消计划。单账号在同一快照附原分组，未分组返回空数组；批量不附。缺字段、成员或启用状态不符只报待核，换对象、关闭或继续改动撤下旧预览。
+- `backend`：隔离 PostgreSQL `go test -mod=readonly -tags=integration -p 2 ./internal/repository -run '^Test(SupplyOverviewCurrentSalesPostgresHTTP|AccountGroupBindings.*)$' -count=1 -timeout=4m -v` → `ok 18.798s`，原绑定移除一个产品后管理 HTTP 独立读取，其他产品、开关和两个计划保留，另验空组、批量与权限。`go test -mod=readonly -tags=unit -p 2` 专项 service、handler/admin、repository、server/routes `ok 1.610s / 0.770s / 0.772s / 1.477s`；四包 `go vet` 退出 0。
+- 扩大回归 78 项失败，单测复现 Grok 初始化时预览提前求值 `buildModelRestrictionMapping`；把预览监听移至表单初始化后，单测与 25 文件 1033 项通过。补测末位风险优先与保存旁入口后，`pnpm exec vitest run EditAccountModal CreateAccountModal PR899Independent AccountPerformanceDialog AccountsView. ProcurementSourceInventory UpstreamAnalyticsSupply UpstreamWorkbenchNavigation UpstreamChannelOperationsView localeKeyCompleteness --maxWorkers=3 --minWorkers=1` → `Test Files 28 passed (28)`、`Tests 1179 passed (1179)`；`pnpm run typecheck`、8 文件 `pnpm exec eslint` 退出 0。
+- 本地 Edge 与隔离模拟响应：原 WS 模式行固定宽度导致编辑表单 390/320 中文分别溢出 85/155px，320 英文溢出 138px。新建和编辑改为窄屏纵排，编辑 1440/390/320 中文及 320 英文、创建 320 中英复测溢出 0。原账号→编辑→移出 A 1→0、保留 B 3→3，焦点、成员变化、503 后重读和取消均过，`impact GET 20 page errors [] writes [] blocked []`。非真实供应商、生产或实际供货资格验收。
+- 仅只读快照，不改变保存、并发或调度。逐模型最后合格来源、独立备用、固定组选路变化及 U07 另验。父项 20/28，R3 单列。回退前后端至本批前，无迁移，不发布。
+
+## 2026-12-22 — U09 单账号登记与本地加组（本地）
+
+- 基线 `d17c1da8c`。原站点表单在登记前单独更新账号，第二次写入失败就留下多余成员。改为按明确厂商、账号、本地组读取影响，原创建接口一次写入。已有成员不改优先级、加入时间和模型限制；新增时锁站点、目标组、账号与线路，复核版本、混合确认、销售引用、渠道授权、组限制和质量移组记录。新增关系、原调度通知与登记同事务提交。旧请求只认已有成员；新界面不降级为两次写。版本值用于比较，非授权或供货资格。原接口审计附账号、本地组及是否新增，不含密钥和线路。
+- 原管理界面区分只登记、同时加入、已登记、销售保护、待核质量和组限制。已登记按编号再取站点/固定组；站点内继续添加保留站点和厂商，不带入账号、组或确认。重复提交不覆盖，读回核编号、版本、厂商、原组、当前线路、成员。网络中断只重读，找回匹配关系不归因于某次写入。身份切换撤下草稿。与账号编辑的差异已补入主设计 §12.2、原离线图册和操作手册。
+- 新 HTTP 用例先得 400，加入只读视图后单项 `ok 14.553s`。补质量移组、未删除密钥、额外授权、受限身份和锁顺序后：`go test -mod=readonly -tags=integration -p 2 ./internal/repository -run '^Test(ProcurementSourceMapping|SupplyOverviewCurrentSalesPostgresHTTP|AccountGroupBindings|ProcurementManagementSourceScopePostgresLifecycle|ProcurementProductImpactPostgresAdminHTTP)' -count=1 -timeout=5m -v` → `ok 102.909s`。其中 `TestProcurementSourceMappingHTTPAtomicRegistration (4.21s)`：两个站点并发登记同账号得到 200/409，重复 409，通知和映射分别注入失败均全回滚，跨厂商、换线路、混合风险、保留手工关系和独立读取通过。100 站 200 行五页 41.042ms 仅隔离样本。`go test -mod=readonly -tags=unit -p 2` 采购/渠道/账号专项 domain、service、handler/admin、repository、server/routes `ok 0.504s / 1.813s / 1.064s / 0.969s / 1.470s`，五包 `go vet` 退出 0。
+- 前端新用例先报缺核对接口和控件；替换两个原本断言先改账号的旧实现用例，另验错误对象不展示、换身份、不同站点和版本、断网、再次登记。`pnpm exec vitest run ProcurementSourceInventory procurementSources UpstreamWorkbenchNavigation UpstreamChannelOperationsView MatureProviders ProcurementProductImpact localeKeyCompleteness UpstreamAnalyticsSupply upstream-workbench ChannelConfiguration ProcurementSourceModelMonitoring AccountsView. --maxWorkers=3 --minWorkers=1` → `Test Files 22 passed (22)`、`Tests 1015 passed (1015)`；`pnpm run typecheck`、8 文件 `pnpm exec eslint` 均退出 0。
+- 本地 Vite 长时类型检查工作进程内存不足，增大本次进程内存重启，独立类型检查通过。Edge 初测异常定位为模拟服务商接口缺分页，原余额面板访问未定义列表。按原分页合同拒绝异常回包并本区报错，正常/缺分页各复测。Edge 中英、1440/390/320，选择原目录 `00042`、销售及移组拦截、单次提交、断网重查、继续登记本站与原账号入口：`Simulated POST 4 GET by ID 8 page errors [] other writes [] external []`。离线图册键盘展开两分支、三宽溢出均 0，288 处本地链接目标存在。模拟接口不是生产联调。
+- U08 仍待批量认领、跨页选择；U09 仍待批量部分成功、跨版本、关联政策并发及完整变更撤证。U06 逐模型/独立备用与 U07 恢复权限另验。原 20/28、R3 单列。回退前后端不撤销已提交成员；旧前端存在分步写风险，混版不启用登记。无迁移、不发布、不改生产。
+
+## 2026-12-22 — U08 站点认领闭环、U09 批量回读与 U19 清册规模（本地）
+
+- 基线 `370dc1870`。导入原来只给数量，失败重试时难以区分同名账号。现在只把服务端确实创建的账号编号交给完整管理员；旧回执、重复或数量不对不猜测。导入入口与表格批量操作隔离。跨页勾选、只选本页、全选筛选结果使用明确编号，页数/数量/编号异常保持旧选择；手动收窄、筛选或身份变化拒绝迟到响应。移除旧的“把本页追加到原选择”捷径和重复报价读取、提交及回读逻辑。单个与批量共用核对、原子登记与独立 GET；站点、账号、组、版本及当前线路逐个核实。已登记显示原处，结果不明只重查，不用同名同址补全。一个站点一个固定组一批至多 100 个，不触碰产品授权上限。无新表或依赖。
+- `view=claims` 只给指定顺序的账号和已登记摘要，删除只回编号；限制身份拒绝。只读已存报价，历史报价留作历史，到期撤出候选。目录多个固定组不预猜；调用账号全都只有同一明确且有效的组才预填。缺本人价不采信公开价，无观测时允许按原编号手动声明，不授予供货资格。销售、质量移组、跨厂商和混合渠道保护沿用原接口。未通过和未保存项仍选中，身份变化终止后续写入。无正式供应商请求、生产修改或业务数据删除。
+- 导入测试先缺 `account_ids`，管理 HTTP 先返 400；修复后 handler/admin 与隔离库 `ok 1.599s / 16.707s`。前端先 13 项失败；补齐范围校验及接口后 298 项通过。账号页管理员测试补原公告角标桩后通过。最终 `pnpm exec vitest run` 账号/导入、采购、站点、导航、翻译等 `Test Files 27 passed (27)`、`Tests 1070 passed (1070)`；22 文件 ESLint 与 `pnpm run typecheck` 退出 0。Edge 首轮模拟初始化脚本未执行导致落到登录页，改正脚本后中英导入两账号、同名站选第二个、第二项断网重查、23 个全选中 21 个可登记和 2 个需核对；`imports [2, 2] writes [101, 102, 101, 102] readbacks [101, 102, 101, 102] other set() errors [] external set()`。1440/390/320 预览和批次、离线图册键盘展开溢出均 0，289 个本地链接可达。Edge 使用模拟接口，非部署联调。
+- `go test -mod=readonly -tags=integration -p 2 ./internal/repository` 登记/站点/账号分组/销售/报价/产品影响通过 `104.095s`，五包单测与 vet 通过。扩展至来源授权发现 `TestProcurementSourceGroupsPostgresHTTPAuthority` 在 :814 两次等待超时：原查询改成逐关系返回，单组的阻塞观测未命中。保留原测试及旧快照断言；单组只读账号，多组按账号汇总所有有序来源组，数据库最多给 10,001 个不同账号，超限整份拒绝。100 站 × 3 厂商 × 3 固定组 × 2 个账号 × 2 模型 × 2 档的合成清册，45 个产品各关联 200 个账号。5 页汇总、18 批反序精确选择、跨组共享账号计一次仍保留两个来源、0.05/0.1/0.2 各两号、末站 18 项失效只归为一站。原测试与矩阵 `ok 24.823s`。7,200 为保存的报价组合，非有效资格数、生产容量或真实请求；U19 预算、多节点与混版仍分开验。
+- 最后一轮 `go test -mod=readonly -tags=integration -p 2 ./internal/repository` 站点/登记/政策/授权并发/销售和产品影响 `ok 120.366s`，矩阵五页 173.7199ms、18 批 96.2292ms；repository/service 专项单测 `ok 6.549s / 47.107s`，repository vet 退出 0。U08 本地完成，U09 的并发、混版、撤证继续，原 20/28 和 R3 不变。回退仅恢复原入口和读写版本，已确认的成员和登记保留，混版不开放新登记；未发布。
+
+## 2026-12-22 — U09 登记与销售授权并发、撤证与双版互查（本地）
+
+- 产品来源是 JSON，不受外键锁保护。原先登记已锁住来源时新建、复制和编辑产品仍成功，外层回滚后残留两项，未提交的策略提前可见。复用创建/更新事务与通知，锁定显式授权的来源组。登记先行时重叠授权返回冲突，授权先行时登记等提交后重新检查；无关来源、缺版本的普通编辑、OAuth 限制、原手工成员及失效来源的待核规则保留。通知失败整笔回滚。以 `pg_blocking_pids` 证实等待双方。原位清除重复事务分支。
+- 账号或本地组改名未改时间戳时原请求返回 200 而非 409。现行核对同时绑定两个名称；页面用编号区分同名，名称变化撤下确认。多份报价同编号不同组名原先预选首项，现显示各名称并要求分开勾选，手填也不跳过。隔离库用实际已保存观测变更第二账号、邻组、站名、暂停、重启及重建，旧选择不再沿用质量、可用、流量、工具、缓存和追踪证据；重读按原证据核对，原成员不变，未发新请求。
+- `go test -mod=readonly -tags=integration -p 2 ./internal/repository` 来源并发、组增改复制/回滚、旧客户端、管理、销售、原生证据与 Gemini 读取等十组 `ok 40.191s`，核心三组双轮 `ok 31.970s`。`pnpm exec vitest run AccountSourceClaims ProcurementSourceInventory procurementSources AccountsView.selectAllResults localeKeyCompleteness`：5 文件 377 通过，6 文件 lint 和 typecheck 通过。Edge 模拟接口中英文、键盘、同名、勾回撤旧确认及 1440/390/320 均无横向溢出，`writes [] errors [] external set()`。本地 Vite 已退出。
+- 隔离库两进程，Go overlay 构建 f5b613c81 与当前真实管理处理器。修正临时测试把布尔值传给 NoError 的编译错误后，`go test -tags=integration -overlay … ./internal/repository -run ^TestU09ActualWriters$`：双向交叉提交 409、四表零写；写入端重查再保存 200，对端读回 200，重放 409，仅一份成员、站点、登记和通知，未获调度资格。`--- PASS: TestU09ActualWriters (4.20s)`，`ok 13.572s`。这不是完整集群混版验证。旧旧组合缺并发互斥、更早界面先改账号；混版关闭加组。无迁移，回退不删除已确认关系。U09 直接合同本地通过，U06 依赖未清，U19 另验。进程已退出，宿主两次拦截 Remove-Item；仅本次 `%TEMP%\sub2api-u09-mixed-f5b613c81` 下两个临时程序和八个构建/测试文件待宿主清理，不含连接信息。
+
+## 2026-12-22 — D4 原生 Messages 查询没有价格范围时停止发送（本地）
+
+- 扩大回归时 `TestGatewayFinalBillingTargetAndGroup/query` 暴露 `beta=true` 没有适用范围也放行。构造器标准参数通过地址比对不等于同价。利润保护下，自动同步只有基础倍率时最终拦截；首次返回原因与 `TestGatewayFinalAdmissionBeforeNetwork/target` 不同，已复用原缺上游倍率原因，不误标故障。纯手工倍率、无附加查询的旧请求、明确覆盖的声明与人工补录沿用旧路径。最新账号撤价→恢复→撤价，本地真实 HTTP 服务只收到中间 1 次。无迁移；回退先隔离缺证线路。
+- `TestBillingApplicabilityGeminiExactContract` 五个内部断言与后来的原生缓存及答题读取合同相反：同一 Gemini 请求形状共用解析器应识别，旧答题读取仍须拒绝（本文件 7042–7045 行）。保留全部价格正反例，原位改验实际旧读取 scope_unconfirmed、无规则 not_configured、联合与身份 unknown 且无有效期；未改原缓存、质量和网关验收。计价不授权验真。
+- `go test -mod=readonly -tags=unit -p 2` service/repository/handler/admin/domain 专项分别 `ok 48.905s / 6.673s / 1.473s / 0.508s`；`go test -race -tags=unit ./internal/service` Messages、Gemini、最终发出与同源切换专项 `ok 1.733s`，service 与 repository 的 `go vet -mod=readonly -tags=unit` 通过。未调用正式供应商；实际响应价、工具及媒体费用和 WS 账号桥接仍待验证。
+
+## 2026-12-22 — U06 关闭、停用或移组时提示具体的模型损失（本地）
+
+- 原账号影响 HTTP 只返回开关人数，真实双产品用例缺 models，界面 10 个新用例先失败。现在在原有开关、计划和独立移组冲突读取完成后，以同一只读快照和已有管理核对、计价、成员资格核对直接关联产品。复用同一 SQL 事务的 Ent 客户端构造及产品总览的有效性检查，清掉四处重复构造。仅管理员预览显式请求在组核对，不查 Redis、不占槽、不影响自动维护、确认指纹或调度。无表变更、额外请求、日志或后台任务。
+- 同模型同用法按账号去重后分别看移出和保留，任一用法失去最后合格成员就优先提示。缺证、未评估、其他档和未入产品不充当备用；独立性、固定组实际出站与在途会话另验。附加核对共限 2 秒，受阻不隐藏已读的开关和计划；显示期限按数据库时差扣除请求用时。旧响应、重复模型、时间倒退、策略或账号不符均不报安全。普通编辑不套全局关号，只有停用才把保留的产品一起算。回退还原原预览，不撤销关系与计划。
+- `go test -mod=readonly -tags=integration -p 2 ./internal/repository` 隔离 PostgreSQL + Redis 管理 HTTP 两组 `ok 15.747s`，补同组双号、单关少一个/两号都关失去最后一个、强制预算用尽、恢复、人工成员及其他启用未核账号，七组 `ok 38.412s`；原管理、并发、规模、价格及产品扩展回归 `ok 252.515s`。service、handler/admin 专项 `ok 1.594s / 0.883s`，首次 repository 单测筛选无匹配，扩到 GroupRepo/Procurement/Quality 后 `ok 6.412s`。service 专项 race `ok 2.957s`，三包 vet 退出 0。读回不增加原夹具的 3 次本机合成检测。
+- `pnpm exec vitest run` 账号、开关、编辑、性能、供货与翻译等最终 12 文件 561 通过，ESLint 与 typecheck 退出 0。Edge 模拟接口中文 1440/320、英文 390：风险置顶、键盘展开、过期撤下、旧版及刷新恢复，`overflow 0 reads [['42'], ['42'], ['42']] writes [] errors [] external set()`；未访问线上。Vite 已退出，43217 监听为 0。U06 本项为受影响模型预览，不授权供货。U09 临时目录复核 10 个文件共 254418757 字节，清理被宿主拦截，未绕行。
+
+## 2026-12-22 — U07 质量暂停后保留人工和已执行计划的选择（本地）
+
+- 基线 3f39b7c52。隔离 PG 先复现六处：管理员同值关闭、先开后关、关停取消计划、定时实际关闭、批量先拿锁均在复检后重开，切换到模型隔离也错误成功。手工开关在原账号锁与事务内，以取消计划的人工覆盖或原审计表中单个人工操作记录为准，不让它占用定时历史。质量规则关停时记下最后操作编号，复检与改隔离规则共用重读和过期保护；不按普通更新时间猜测。冲突保留原操作及状态，失败不多发通知。无迁移、依赖、新日志渠道或外部调用。旧无编号状态有开关证据就提示核对；旧节点未记录的人工选择不追补。升级、回退先停旧质量写入者，核查未恢复记录并避免混跑，保留原开关和审计。
+- `go test -mod=readonly -tags=integration -p 2 ./internal/repository` 质量、定时、受限账号、产品影响及性能回归 `ok 19.800s`；四包 unit 账号计时、规则、守护及维护 `ok 0.588s / 1.618s / 1.578s / 11.463s`。隔离库 `go test -race -tags=integration ./internal/accounttimer` 101 过 0 跳 `ok 5.705s`，容器已退出。最终补未执行、跳过、旧状态仅有早先操作，`go test -race -mod=readonly -tags=integration -p 2 ./internal/repository` 5 组 `ok 15.952s`，含两种真实锁等待，`go vet` 两包退出 0。
+- 质量详情原来对所有冲突均尝试打开按模型核对。现仅受支持者请求一次，其他不发起，开关冲突显示保留原因及原账号入口。缺分组列表的历史也能看。`pnpm exec vitest run` 6 文件 355 过，ESLint、typecheck 退出 0。本地 Edge 模拟接口中文 1440/320、英文 390，键盘进详情，均 `href /admin/accounts?account_id=17 overflow 0 detail overflow 0 writes [] errors [] external set()`；Vite 已停，43217 监听为 0。守护、首次配置、性能、产品及旧独立移组另验，未发布。
+
+## 2026-12-22 — U07 旧凭证守护开关的可见性与修复结果（本地）
+
+- 基线 7df3854e0。旧异常自愈在「修复后恢复调度」关闭时也报告恢复；先复现五种回执失败、原账号影响缺提示和三个界面失败。移除配置键重复定义、仓储两项未用写能力、重复归并及按配置假设成功的逻辑。自愈和手动/自动修复共用已有清错和开关操作，以同账号实际读回更新记录及通知，失败保留最后有效值。未改开关权、调用顺序、登录协议、自动策略和存量数据。
+- 沿原只读事务复用配置读取、校验和账号筛选，只有可能受影响的账号附提示，不返回配置内容。异常、组外、空范围、凭证运营暂停仍排除、配置损坏、无额外探测、部分失败、错号和写后已变覆盖。真实隔离管理服务和原巡检对同一手工关闭账号仅各一次本机模拟健康检查，`guard restore=false switch=false observed=已清除错误，调度开关已关`、`guard restore=true switch=true observed=已清除错误，调度开关已开`；独立 HTTP、状态和事件一致。按§12首版只提示，旧策略确有重开风险，防越权仍待，不等同质量规则的保护。无迁移；回退丢失提示与准确回执，保留已执行记录。
+- `go test -race -mod=readonly -tags=integration -p 2 ./internal/repository` 8 组 `ok 22.155s`，`-race -tags=unit` service、handler/admin、repository `ok 2.673s / 1.371s / 2.138s`，两包 vet 退出 0。`pnpm exec vitest run` 账号、性能、开关、守护、导航、翻译 14 文件 572 过，补隐藏运营入口后守护 5 过；ESLint 与 typecheck 退出 0。Edge 模拟接口：默认隐藏旧入口仍有风险提示；显式展示后中文 1440/320、英文 390 键盘进原设置并定位，重查撤旧，0 写入、0 外部。窄屏内卡片原多出 15/5px，修正后各宽 `gaps [0, 0, 0, 0, 0, 0, 0, 0] focus restore-scheduling visible True managed 1 links 0 writes [] errors [] external set()`。本机端口 43217 监听为 0，未部署。
+
+## 2026-12-22 — U07/U18 账号连接测试结果与输入隔离（本地）
+
+- 基线 840740654。账号列表挂载的管理弹窗原先缺已有的上游回执，组件库入口还能连续发两次。沿两处原入口共享模型加载、认证提示、读取和取消、回执、输出及预览；保留原有模式、请求头、通知和管理媒体差异。只认第一次业务终态，之后可读计时。默认先报测试结果，再报最近上游响应，详情折叠，不能当验真、供货或利润证明。凭证运营入口按菜单显示；换号、模式、取消、超限、读取乱序及卸载不再带入旧文件。无后端行为、依赖、迁移或配置变化；回退前端即可，不能撤销已发测试。
+- `go test -race -mod=readonly -tags=unit` 专项：accountconnectiontiming `ok 1.313s`、service `ok 1.639s`，真实处理器、本机模拟上游捕获 11 份 SSE。双击和最终结果等 6 项先失败，扩测发现单独处理 test_start 缺默认文案两项，恢复默认。带全部夹具的 `pnpm exec vitest run AccountConnectionTiming AccountTestModal OpenAITwoFAImport localeKeyCompleteness AccountsView` 最终 `Test Files 18 passed (18) / Tests 300 passed (300)`，ESLint、typecheck 退出 0。
+- Edge 两入口键盘测试与重试：原 320px 把长编号标签挤至 12px 宽，修复后中英 1440/390/320 分别回放成功计时和 HTTP 200 后失败再迟到成功；显示“账号测试失败 · 最近一次上游响应 · HTTP 200”，时区 UTC+09:00，展开不重发，重开清空。`gaps [0, 0, 0, 0, 0, 0, 0] titles [1, 1, 1] posts 2 errors [] reopened clear`。本机 4191 监听 0，本轮 11 份模拟响应已清。无付费或线上调用；非 U07 权限或 U18 全旅程验收。
+
+## 2026-12-22 — U06 查看影响：共用密钥和单站风险（本地）
+
+- 基线 d851b7898。关停、停用或移出时复用原只读事务、已核映射和原生固定密钥的本轮分组；每个模型按同一请求条件比较，先报失去最后合格账号，再报剩余多个合格账号共用一把上游密钥、只剩单一登记站点或普通减少。不以站点数、不同密钥、账号数承诺独立备用或实际选组。仅增加 `reduced` 的两个可选公开模型子集，互斥且同期限；矛盾、过期或旧响应不报安全。撤下多余的只读开关分支，合并切号顺序重复注释。未改调度、成本、审核指纹、持久化、登录或探测，无新依赖；前后端可独立回退到原提示。
+- 首轮隔离库缺 `single_site`，前端 7 项先失败。最终 `go test -race -mod=readonly -tags=integration` PostgreSQL 17 / Redis 7 八组通过，`--- PASS: TestSupplyAccountImpactSharedKeyAndSite (2.57s)`、repository `ok 37.376s`。三个账号三条本机模拟链路分别关一/二/三号预演；结果依次为共用密钥、一个登记站点、最后合格账号，开关仍 3，原三次测试/账号未增加。覆盖预演超时、双产品、撤价和恢复、读回不改成员/槽及旧确认稳定性。
+- `go test -race -tags=unit` service、handler/admin `ok 4.227s / 1.413s`。系统 Redis 3.0.504 的独立容量测试报 `upstream key concurrency policy unavailable or revision conflict`；仅进程 PATH 前置已有 H:/Root/tools/redis/5.0.14.1，`--- PASS: TestUpstreamKeyCapacityRealRedisReadOnlyAndRoutingHTTP (0.40s)`，扩大 repository 专项 `ok 6.712s`。三包 `go vet -tags "unit integration"` 及最后的仓储 vet 退出 0，系统设置未动。
+- `pnpm exec vitest run` 15 文件 860 过，精简文案后账号、翻译 72 过；ESLint、typecheck 退出 0。Edge 中文 1440/320、英文 390/320，实际影响面板、模拟只读接口：键盘展开、风险排序、过长模型名、矛盾退回普通提示、到期撤下。原浏览器断言漏计客户端时区参数，按实际参数重验 `gaps [0, 0, 0, 0, 0, 0] reads [['42'], ['42'], ['42']] errors []`，不写入。离线图册 320px 键盘展开 `gaps [0, 0, 0, 0]`，按文件、锚点与源码行号检查 259 条本地引用。43217 监听 0；U06 独立备用与真实选组、U09 依赖仍待，非生产证据。
+
+## 2026-12-22 — U07 独立移组核对、首次准入及恢复权限（本地）
+
+- 基线 5f3d24494。复用质量计划、账号冲突和当轮详情；只在管理员点击「核对分组现状」时，原管理路由下 GET group-review。复用账号影响的移出范围和时间识别；同一只读快照核对已重新加入、原组不存在和仍在组外。旧目标或保存时间不代替当前成员，不发确认凭证或改旧状态。原复合隔离确认继续拒绝此类移组。缺记录和未核清分开，切账号、关面板、身份改变撤旧。无新菜单、表、定时任务与外部调用。
+- 首次准入和延迟隔离实测 6 项先失败。沿原计划→账号锁读取实际开关审计，首次通过不覆盖手动/定时；待隔离首次暂停记原操作编号，重试不刷新，完成移组不重放旧开关。原重复回执判断在待隔离重试之后，现先核轮次再重试。准入通过不宣称已开放调度。旧记录未有标记按零比较，旧节点漏记的意图无法追补。仅原 JSON 可选字段；回退或上线前停旧写入、核待准入及待隔离，不混写，不回滚已生效的操作。旧凭证守护仍只提示，不擅改策略。
+- `go test -race -mod=readonly -p 2 -tags=integration ./internal/repository`：时钟不同的两套测试领取混用导致 4 项返回 observed，统一沿原准入夹具时钟；中途一次编译撞到测试导入变更，写完后重跑。隔离 PostgreSQL 17 / Redis 7 首轮 `ok 28.303s`，扩至质量隔离、归属、性能与自动维护 `ok 73.079s`。实测开关两序、通知失败回滚、旧轮重放、同值再关、未来计划、移组 GET 和拒权，手动关→解除性能暂停仍不加回，重开但有新暂停仍不加回，解除后仅恢复原授权范围；其他组、计划和本机模拟上游计数核对通过。`-tags=unit` service、handler/admin、server/routes、repository `ok 5.869s / 6.509s / 2.485s / 7.733s`；四包 vet 退出 0。
+- 前端先缺入口 2 项失败，`pnpm exec vitest run` 14 文件 518 过；加改策略后仍可从账号冲突定位，3 文件 366 过。ESLint、typecheck 退出 0。Edge 本机真实质量视图配模拟接口，首轮浏览器默认资源报 404，补齐模拟预设列表和图标路径后，中英 320/390/1440 键盘、长名称、错号重查、原详情及返回均 `gaps [0, 0, 0, 0, 0, 0, 0] reads 4 errors [] blocked []`，变更动作后原账号链接只读 1 次。无生产操作、付费调用或部署。U07 防重开仍受旧守护策略边界限制。
+
+## 2026-12-22 — U11 单账号检查频率、判题组和预算（本地）
+
+- 基线 bafe1e069。前端漏读缓存检查有效期，已有的预演结论被错判为未核对。仍由原后端算计划起点与最短有效期，页面显示两者正差而非把间隔当断供。原预演的同一快照识别启用的同账号同模型同周期同配置，排除本号、模板和停用项，提醒而不合并。复用普通判题分组校验和已有成员清册，排除自己，提示看得见的阻碍，缺提示不是独立可用的保证。合并账号读取与编辑身份检查，未新增查询往返。仅可选字段，无迁移、外部请求或新入口；回退失去提示，不改保存或扣费。
+- 缓存前端先失败 2 项，判题前端先失败 5 项、管理 HTTP 缺 no_other_account。隔离库增加成员会由 333 触发器推进账号版本，先完成测试分组再冻结账号整行，保留原只读断言。`go test -race -mod=readonly -p 2 -tags=integration ./internal/repository` 预演、预算、判题、限额、重启和取消专项 PG17/Redis7 `ok 519.256s`，`TestMonitoringProbePlanDraftHTTPPostgres (3.03s)`；30 分钟/300 秒得 1500 秒，96 次可容纳、144 次超 100 仍提醒；相似计数快照内外 1→2、空组/仅自己/模型受限/停用组/恢复与其他审核通道、503 恢复均过。原生定时恢复 34 条到期计划、35 次物理调用，6 次中性延期，无活动租约和下游用量。`-tags=unit` service、handler/admin `ok 13.813s / 1.420s`，repository 该过滤无 unit 匹配，三包 vet 退出 0。
+- `pnpm exec vitest run` 8 文件 552 过，ESLint、typecheck 退出 0。Edge 首轮外壳使用运行时模板未挂载，改用渲染函数，补齐图标及归属响应，等待按钮启用。真实账号定时表单与质量规则编辑器、模拟管理 API；320/390/1440 中英键盘，正常、超限、旧版，展开无新请求，改周期或判题模型撤旧；`reads 18 previews 18 maxOverflow 0 errors [] blocked []`，43217 已停。按承诺和近期流量核缺、排队影响和告警等仍待验，非生产效果。
+
+## 2026-12-22 — U11/U12 共用判题组、移组复测与质量结果（本地）
+
+- 基线 f3b531f96。17 个账号各有一条启用的答题规则，移出的销售组同时用于判题。隔离 PostgreSQL 17 / Redis 7、本机模拟答题与判题，沿现有计划领取、执行、预算和管理历史 HTTP 重演。无候选时只答题，不移组、不延长有效期；402 发一次，503 按原策略共三次，各算一轮。明确不符移组后复测不依赖销售关系；判题停调时保持移出，通过后只恢复原优先级 7 和模型。外部已加回优先级 99 时报告冲突且不改写。规则停用和账号删除后旧领取不再发出请求。不是把调度关等同撤销检测授权，也未验证独立身份或真实付费。
+- 初版把 25 轮误算成 25 次答题，核对原生重试并逐项断言，不改次数。上轮扩测会话丢失，`go test -race -mod=readonly -p 2 -tags=integration ./internal/repository` 判题、恢复、共享、预算、概览专项重跑 `ok 43.821s`，强化管理 HTTP 后判题专项 `ok 25.356s`。`rounds=25 answers=27 grades=5 budget=32 unknown=5 tokens=135 active=0 downstream=0`，无候选 18、402/503/判题失败各 1、移组 2、恢复及恢复冲突各 1。`-tags=unit` service `ok 6.787s`，repository vet 退出 0。
+- 质量运维四类提示复用判题依赖校验，只对完整单样本上提原因。已修复未读取样本继承别条的限流/预算，以及旧模型汇总只读到一条就显示通过。先红 5 项和 1 项；项目编译目标不支持 Object.hasOwn，沿用原类型目标。`pnpm exec vitest run` 4 文件 414 过，ESLint、typecheck 退出 0。Edge 真实页面、模拟管理 API，320/390/1440 中英键盘 `maxOverflow 0 clipped [] reads 36 unexpected [] errors []`，旧汇总 6 场 12 次按需读取、0 错误。离线图册 320 无溢出、289 引用有效，43217 已停。无生产操作、无迁移；回退前端只影响展示。
+
+## 2026-12-22 — U11 按产品查漏与低频用量（本地）
+
+- 基线 11beb7a7d。管理 HTTP 原查流量前 20，服务层再补承诺，排名 21 实测 `expected: int(3) actual: int64(0)`。改为原批量查询按产品和公开模型合并，含第 21 项截断信号、前 20 之外的精确承诺、零用量和第 100 项以后的热门承诺标记。移除旧补零路径。沿原价格预演核对组内支持和映射答题，不把价格否决等同不支持。只投影每模型前 3 个缺计划账号，超限或未知规则不列漏检。原页面按缺口和用量排序，保留账号往返及混版降级。不加计划、不改价、不改调度，无迁移；回退旧版仅影响只读结果，旧版不完整零值待核。
+- 首次超限夹具触发同账号观察范围唯一约束；改为 1 万个独立账号、被查账号的真实计划在截断后，未松动约束。隔离 PG17/Redis7，`go test -race -mod=readonly -p 2 -tags=integration ./internal/repository` 概览、来源回执、判题 `ok 26.994s`，`traffic: rows=23 rank21=3 rank23=1 unused=0`；`-tags=unit` service 供给、利润 `ok 1.397s`，两包 vet 退出 0。前端 3 项先红，`pnpm exec vitest run UpstreamWorkbenchNavigation UpstreamAnalyticsSupply localeKeyCompleteness` 3 文件 27 过，ESLint、typecheck 退出 0。
+- Edge 真实工作台、模拟 API 和账号落点：中英 320/390/1440，45 产品跨页键盘查漏 → #212（产品 21）→ 返回同一筛选/页码及账号焦点，`maxOverflow 0 clipped [] reads 12 unexpected [] errors []`。离线图册 320 无溢出、289 引用有效，43217 监听 0。未触生产和付费供应商。排队、告警与生产验收分列。
+
+## 2026-12-22 — U11 检测延期、排队窗口与页内告警（本地）
+
+- 基线 26066588f。17 条启用规则共用判题组，隔离 PG17/Redis7：日限额 150 时答出 21 后判题延期，重建执行器与预算仓库后答题延期。原管理 HTTP 分清两者；保留回答，不更新旧证据、不移组。两次 `answers=29 grades=6 budget=35 tokens=150 unknown=5 active=0 pending=0 downstream=0`；恢复后 30/7/37/160。`go test -race -mod=readonly -p 2 -tags=integration ./internal/repository` 判题专项 `ok 17.024s`。取消/重启等 4 项 `ok 20.597s`，`17 sent, 7 deferred; no leaked SQL/Redis leases or downstream usage`；service unit 预算与取消专项分别 `ok 5.924s`、`ok 1.295s`，两包 vet 退出 0。
+- 扩测 727.595s 中独立判题恢复、100 Key 多进程重启、共享队列 HTTP 和暂停恢复均过（6 次延期、34 个原计划恢复、35 次物理调用），仅跳过受限队首的 key_tokens 失败。隔离同窗过，跨 UTC 分钟原队首恢复资格，重现 concurrency_limit。固定原测试同窗，另验跨窗保序，等待不计费。首版读取汇总触发只读事务禁用 nextval，改只读原计数表；最终 `TestMonitoringProbeBudgetSharedWaitSkipsIneligibleHead` 13 场 `ok 44.187s`，新窗 2 次、累计 14 Token。未改生产排队策略，不把分项复验记为整套重跑。
+- 质量、账号、队列统一核对原因、范围和时间；旧版或冲突不猜时间，单样本才上提延期。预算页按同次已保存配置显示达限，读失败、版本冲突撤下旧用量，不丢草稿。`pnpm exec vitest run` 16 文件 767 过，ESLint 14 文件、typecheck 退出 0。Edge 真实页面模拟 GET，中英 320/390/1440 共 12 场，`maxOverflow 0 clipped [] reads 60 unexpected [] errors [] missing []`。图册 320 无溢出、289 引用有效。U11 本地验收完成，U19 全通道与混版另验。无新通知通道、迁移、生产或付费请求；回退仅影响展示。
+
+## 2026-12-22 — U14 缓存读数与独立等待（本地）
+
+- 基线 086fa607b。原页面分别格式化比例，可能把计数冲突或覆盖 9999/10000 显示成完整；尝试失败仍可沿用旧成功率和分页。复用同一校核：区分最终请求、每次发送与本人筛选，按各自分母算报告、命中与读取；不同等待阶段另核。旧版纯比例标缺明细，不造次数；明确零覆盖不因残留命中计数或时间消失。首次回归误抹零覆盖，已纠正；补测过期分区与半套旧明细先 3 失败，后两文件 194 过。折叠解释，线路一次按账号归集，去重复时间校验。
+- 隔离 `go test -race -mod=readonly -p 2`：PG17/Redis7 repository（integration）18 项 `ok 29.253s`，handler（unit）本人统计 3 项 `ok 1.221s`。`pnpm exec vitest run` 17 文件 1278 过，ESLint 19 文件与 `pnpm run typecheck` 退出 0。Edge 真实组件、简化布局、模拟只读 API，Enter 展开、冲突、失败与重读，中英 320/390/1440 共 12 场。首轮英文 320 线路筛选全宽加左距溢出 8px，改用上下间距；原断言复测快照和本人统计各 24 次，`maxOverflow 0 clipped [] errors [] unexpected [] missing []`。图册 3 屏无溢出、113 链接检查无缺失，预览 43217 监听 0。
+- 原接口、权限、统计 SQL、计费和调度不变，回退只影响显示。未访问生产或付费供应商；工具往返、真实供货组、缓存共享域、冷热与存活仍需独立证据，不授权高缓存承诺。
+
+## 2026-12-22 — U13 超时与响应价的扣款核对（本地）
+
+- 基线 25edc677f，复用原手工分组、HTTP 入口和结算。三条改价回归原来在 `StageUsageBilling` 等待已改走 `ApplyUsage` 的单事务，观察器一直为空；改跟当前入口，保留原断言，旧请求 0.4 新请求 0.7 均一份结算。PR612 成功用例原本漏装计费和延迟服务，返回 200 却捕获记账异常；补齐装配，另验最终账号与用量，失败不记账。复用隔离 Redis 测试客户端。
+- 真实网关通过三台本地 HTTP 接收方独立计数。PG17/Redis7 普通与流式各 12 场：基准、等响应头超时 1/2 次再成功，均 1 行用量，钱包、Key 额度和本人回执分别 0.0004/0.0008/0.0012 美元，利润页最终账号测算 0.0001/0.0002/0.0003。429 不加倍，超时再 429 后成功收 0.0008；全超时 502、零结算。按响应计价且账号统计沿用渠道价，半价 0.0002，叠一次超时 0.0004；关闭、提价、零价、未列价保留原价。另验严格文本保护切换响应价时发出 0 次，恢复后成功。未绑定逐次对账记录；估算不代表已付，上游自报模型不证明身份。
+- `go test -race -mod=readonly -p 2`：repository integration 11 项 `ok 70.407s`（含上述 24 场、粘性/改价/工具/利润），service、handler unit 超时 9 项 `ok 1.234s/28.761s`，service 三平台文本和响应计费 40 项 `ok 5.742s`，捕获异常与竞态 0。相应 `go vet` 均 0，gofmt 无输出。图册 Edge 320/390/1440，键盘展开、窄屏横移、6 行数字与原文匹配，114 链接有效、溢出 0。仅测试和说明，可独立回退；不改收费与重放，未请求生产或付费供应商。U13 保留实际支出、其他协议/价源与工具媒体核对。
+
+## 2026-12-22 — U13 / U15 从产品的关联账号核价（本地）
+
+- 基线 db28dbd54。产品管理只带入读回的产品；批准来源及成本明细的已关联 OpenAI 账号可直达核价，不代填其他协议参数。切产品中止旧核价，清除带入账号、用户、候选与旧报价，保留手填模型、选项和目录草稿。查账号新标签仅带账号编号；入口隐藏或账号不可用时不展示链接。按原档位与销售规则只读核价，不调用上游、不改成员关系、调度、保护线或结算。
+- 先看价格依据、缺价、超限、同价和双零，再分开看完整供货与已检查的要求。合并预演与逐项检查中的重复校验。专属价原误显默认价说明，旧版有价格期限但缺汇总时过期仍显示 0.025，分别红测复现；修复后过期撤下金额，仍有效的账号检查保留。账号列表的两份静态模拟改为固定异步返回，避免重置后 4 场读取开关异常；不改原测试断言。
+- `go test -race -tags=integration` 的 `TestProcurementComponentPricePostgresHTTPReadOnly` 隔离 PG17/Redis7 通过（13.488s）。Edge 挂载实际工作台和路由，列表与账号落点隔离，首场回放原 HTTP 回执（用户价 0.7、输入采购 0.5、保护线 0.56），其余 6 场改造回执：同价、超限、缺价、重复原因、错范围、只查档位。中英各 320/390/1440，键盘从产品到账号、展开精确阈值、账号链接和新窗口隔离、31 秒过期、换产品保留草稿；每组 overflow/writes/errors/warnings 均 0。未用生产账号或实际供应商回执，未检验生产登录。
+- `pnpm exec vitest run` 经营、分组、账号、采购、导航、双语共 52 文件 1682 项通过；`pnpm run typecheck` 和 12 个变更文件 ESLint 零警告通过。仅前端与说明，可单独回退。U13 逐次支出、WS 账号桥接等，U15 三步组合与 U16 接管另验；不是上线结论。
+
+## 2026-12-23 — U13 / D4 长连接改模在选号时排除未报价的桥接（本地）
+
+- 基线 4ae337778。此前仅在实际发送时识别长连接转 HTTP，选号把改模后的桥接当成普通 HTTP。两种调度器的红测均应选 902 却选 901。开启文本分项保护时，候选按原入口和每种可能出站核价，已确定桥接且改模的路径在占位前排除，若可能原生则保留合格候选。实际发送仍按当轮凭证、模型、报价与协议终检；不修改收费、绑定或重试规则。
+- 两调度器 × 健康、桥接、全拒、大小、智能、仅观察、无存储、恢复共 16 场，另验占位后配置变更。合格备用入选、无候选零占位、原绑定不改、占位逐次释放。三种传输 × 60 场检查原生及复合产品的接收模型、发送次数和成功回调，含第二轮改模、报价过期和降价。严格保护下桥接改模或账号再次改模未获放行；原生透传忽略未应用的账号映射。未启用分项保护的处理器以三传输 × 三价源核两轮实际出站、公开名和用量金额（测试仓库，非真实扣款）。
+- `go test -race -mod=readonly -p 2 -tags=unit` 相关 service / handler 分别 `ok 66.009s / 14.535s`，184 主测，含子项 1592 个 pass、0 跳过。`go vet -mod=readonly -tags=unit ./internal/service ./internal/handler` 退出 0，gofmt 无输出。仅本地接收端，无生产、付费请求或迁移。可独立还原候选过滤，发送前保护保留。桥接改模的正向计价证明、工具媒体和供应商逐次支出仍待核。
+## 2026-12-23 — U17 拒绝后的固定来源接替与利润账本（本地）
+
+- 在现有 `TestProfitOperationsHTTPSubmittedRetries` 中补充固定来源产品夹具，未改网关、收费规则、数据库结构或生产配置。每个场景建立本地 PG/Redis、真实 Responses 网关和本地 `httptest` 接收端；接收端按账号凭证、站点和 `X-Sub2API-Group-ID` 记录实际落点。
+- 普通与流式各验证 6 场：同一固定组换账号、同站不同固定组、跨站合格备用、没有合格备用、首发拒绝前备用涨价、首发拒绝前备用撤销。成功场景确认 `[首发, 接替]`、无备用仅 `[首发]` 的真实发送序列；资格变化后未继续使用已涨价/撤销账号。
+- 成功接替均只有 1 条 usage、1 条 quote、1 条 dedup 和 1 次客户扣款（本夹具 `$0.0004`）；最终固定来源账号的采购账本为 `account_debit`（标准用量 `$0.002` × 账号费率 `.1` = `$0.0002`）。无合格备用为 1 次首发、0 条结算、0 次扣款。普通与流式的利润视图、本人回执和最终账号一致。
+- 原有基准、超时、429、响应价和全超时场景未改变，完整定向回归包含 36 个普通/流式子场景；`TestProfitOperationsHTTPPostgresWithoutModelChannelBinding`、U15 固定组范围/混合差量测试也通过。调度夹具使用完整节点的 DB fallback 以读取隔离库账号，不代表线上开启新配置。
+- 真实结果：固定场景定向 `go test -race -count=1 -mod=readonly -p 2 -tags=integration ./internal/repository -run '^TestProfitOperationsHTTPSubmittedRetries$/^fixed_'` 通过（12/12）；关联集成回归 `ok 64.938s`；`go vet -mod=readonly -tags=integration ./internal/repository` 退出 0；两份变更测试 `gofmt -l` 无输出。
+- U17 仍为 `partial`：尚未覆盖 WS、工具/媒体、部分输出、取消、未知执行、真实供应商逐次支出和生产链路；本地拒绝接替证据不外推到提交后超时或已输出重放。无生产请求、真实付费供应商、发布或部署。
+
+## 2026-12-23 — U15 / U18 供货审核、付费范围与四条本地操作路径
+
+- 选产品看当时倍率、开关和状态，筛来源看明细，最后核对整个产品已保存的供货项。通过数只计本次合格、已入池且有容量的项，不是备用数。站点、账号与核价入口遵循原工具可见性。只维护已保存账号、允许新账号加入分别预览；按版本、固定组、账号、模型和请求条件核对预览、写回及独立读回。一次调整与两种自动维护均覆盖移走最后一个账号的提示（3 个正例、5 个反例及过期撤回）。资料不全不等于明确移出。
+- 首次检测覆盖全部批准账号，含暂停和未入池账号，不能把当前筛选误当计费范围。改选即撤回付费确认，保存成员或固定组时旧预演失效，写入失败或结果未知也须新预演。相关 5 例先失败后通过。固定模型、成员、首次下发、跨产品计划与持续维护原先可保留多份确认（3 例复现）；改为每个面板只认最后一次确认，旧项退出只释放自己。再补 3 例先失败后通过的跨产品写入、过期等保护及在途读取消：提交时用单调时钟复核 30 秒，写共享计划或改维护方式先撤单产品预演，读回前不交叉写入。
+- Edge 加载实际组件和客户端，接本地 Gin 管理路由、鉴权、PG/Redis；Go overlay 仅提供隔离数据和入口。① 24 次管理请求：审核写入 1 次，跨窗旧预览 409，观察者 403，确认前 0 计划，确认后 2 个账号各一条，刷新不恢复草稿或勾选。② 29 次：容量满与资料不足均不算通过；停指纹计划只得待核，隔离倍率 `.5 → .01` 后三种预览才都提示将清空；实际只授权维护已保存账号，移出 1、恢复 1，回手动不再移出。人工关联保留，原本地探测 3、新增 0。
+- ③ 19 次：同站 42、43 共用本地组，仅确认 42。联调发现 43 旧预览仍有 1 个；改为同产品开始写入即撤其他模型预览及在途读，写入者独立核实不受影响。复测旧预览 0，重看 43 包含已保存的 42，PG 只写 42，保留 2 个人工成员。④ 19 次：共享计划确认 1 次，开启维护再回手动，刷新仍为 2 条，未提交单产品计划、未写成员。计划场景未生成结果、租约、预算计数或用量。四条路径 `ok 118.712s`，无横向溢出。此前中英三宽 42 场与终稿固定响应 6 场（360/768/1440）另计，非生产浏览器验收。
+- 终稿 Vitest 18 文件 1437 项、12 文件 ESLint、typecheck 通过。回退前端只撤销界面保护；后端仍须复核每笔申请，已保存计划不会自动删除。真实供货组合和公网运营操作仍待核。
+
+## 2026-12-23 — U16 共用账号的自动维护与在途结算
+
+- 合格的原生 Responses HTTP 请求曾返回 503：候选误用账号默认 WS 协议；没有 Key 或复合改名时，核价也未取到已保存的客户选型。向候选传递实际入口；仅限同产品、已捕获渠道映射、无 Key 改名且一致的原生模型，按已确认选型恢复公开名。错误选型、桥接、复合产品及变更后的映射不由此放行。
+- `TestProcurementAutomaticMembershipInFlightSettlement` 通过原鉴权、v10 九项资格、本地接收端与真实账本复核：返回首段后停计划，自动移出并调价 `.5 → .75`，移出前后新请求均被拒；原流按 `.5` 结算，恢复后新请求按 `.75`，本人旧回执不变。`sends=2 blocked=503/503 first_debit=0.00203000 estimated=0.00008120 total=0.00507500`。采购值为估算。
+- 并发回归两次应有 1 次恢复、实为 0。修正夹具遗留第二产品和吞错后，两个独立仓库同时维护共用账号的不同产品，两次复现 PostgreSQL `40001`。仅明确序列化回滚且未取消，才在原单产品 5 秒或 45 秒期限内另起完整事务重核一次，不重用授权、报价和资格。再次冲突报失败，第二次失价保持待核；两者都不新增成员或通知。其他错误、取消和未知提交不重试。混合回归 2 轮及独立双产品 16 轮通过，各恢复 1 次、各 1 条调度通知，仍只有原 3 次本地探测。
+- `TestProcurementAutomaticMembershipModelLocalRetention` 早先有一次非预期错误、一次计数 5 而非 3，原因未证。加强接收端路径、方法与固定组断言后，分批复验与最终组合均通过，不归因于已证实的并发冲突。回退前暂停新接单、等旧流结清；撤销冲突重核后由下轮维护处理，不改历史账。
+
+## 2026-12-23 — U17 固定来源接替、执行不明与旧回复续接
+
+- 在上面的 12 场基础上扩到普通 HTTP、SSE、WS 池、透传和转 HTTP。仅对当轮已开利润保护且指定来源组的 OpenAI 产品，完整提交后丢响应头、超时、空流或长连接断开不重发；首正文超时保留 HTTP 504，透传关闭用 1011。明确执行前 429 仍可接替。失败、取消或截断时，原长连接会将缺失或空用量写成零额记录，并非重复扣款；改为区分未报、明确双零和实际用量。核对接收端、用量、报价、去重、余额、额度、本人回执与利润，不把未知支出当作免费。
+- A/42、A/43 共用一份额度，另一 Redis 连接占满时两组均无生成请求；B/42 获批可接替，否则 HTTP 503 或 WS 1013，零发送零结算。释放后 A/42 明确拒绝，A/43 可接替。15 场分开数握手与 `response.create`，验证其他持有者的额度不被提前释放。新会话曾在完整成功前写入 Redis（14 场复现），现延后到成功后沿用原并发校验，不新增覆盖已有绑定的许可。
+- 同站换组和同组换号的 10 场续接，首发被拒后由 1 完成，下一轮沿用 1。旧回复所属账号暂停时返回 409、无额外发送或扣款，旧归属不变。恢复后 HTTP、SSE、原生 WS 保留原编号。转 HTTP 跨连接没有本地历史时默认拒绝；只在隔离库显式开启原 409 兼容功能，普通文字按本次可读输入重建、移除旧指针，不视为保留历史。函数实际查本人回执，原编号、`call_lookup` 与 `0.00040000` 的结果仅传一次。发送顺序 `[0,1,1,1]`，含一次拒绝，3 笔共 `0.00120000`。删除桥接首发前多余计时赋值，`TestOpenAIWSHTTPBridgeUnsentHistoryRefusal` 从失败到通过：构建请求移除旧指针时按发送前拒绝处理，零发送、零客户写出，不授权重放。
+- 本地默认 Redis 3.0.504 不支持所需 Lua，出现恢复存储不可用的 409；仅测试进程改用已有 Redis 5.0.14.1。`go test -race -p 2` 定向单测 service `ok 109.179s`、handler `ok 148.013s`，597 主测、含子项 3302 通过，0 跳过。PG 集成 repository `ok 368.500s`，31 主测、含子项 236 通过，0 跳过；其中固定来源 88（含共享 15、续接 10），旧产品另 24。共享计划持久化另验 15 场 `10.37s`。unit 与 integration 对应包 `go vet` 退出 0；27 份 Go 文件 `gofmt -l` 无输出。接替图离线渲染 13 节点、14 边、0 错误。
+- 无迁移、部署、生产操作或真实供应商调用。其他历史、工具媒体与供应商逐次支出未由本地证据证明。回退前停止受影响产品自动接替，避免恢复已提交重放风险；见[接替与账单流程](monitor-driven-scheduling-design.md#fixed-source-failover)。
+
+## 2026-12-23 — U13 / U14 / U17 接替之后的缓存、价格与本人扣款（本地）
+
+- 基线 `17c8ebb30`。原五种传输另加上游事件流转普通响应。固定来源 A/42 明确限流、A/43 接替，在已开倍率保护、未要求严格文本分项的产品上验证 30 场。只有渠道启用按响应计价且声明唯一、半价有效时，客户扣 0.00020000、账号估算 0.00010000；关闭、提价、零价、未列价和流内前后矛盾均保留原价 0.00040000、估算 0.00020000。矛盾保留末次声明供核对，非身份凭证。独立接收端计两次，报价、去重、结算、本人回执与利润各一份。未修改收费规则或放宽分项保护。
+- 另 12 场同站换组文字、同组换号本地查回执函数。原扣款正确但普通 JSON 读取计为 0、桥接记录 0/0、透传有终帧仍被记作中断；补测流转普通响应两场均三次 `not_collected`。现整包读取只采信改写前完整原包或唯一成功终帧，拒绝多终态、无效计数和跨尝试借用，不生成流式速度。长连接转 HTTP 独立记录每轮物理发送，原连接首帧模型不下放，未获准不发送；不进入主动探测或迁移测算。透传初修按写完判断，快速关窗复跑 16 场仍有 1 次覆盖率从 2/3 降到 1/3；桥接写入前已断开但缓冲写成功也曾被记成正常。现核写入前的断开与实际写错、取消，不把写后关闭倒推到交付前。透传和流转普通响应 8 轮共 32 场通过，真断开、取消和失败不计完整交付。
+- 原请求计时中间件、PG/Redis 和本地 HTTP/WS 接收端，异步写入真实记录。发送 `[0,1,1,1]`，拒绝账号 1 次无报告，接替账号 3 笔依次未报、明确零、读取 60；暂停时无重发。尝试覆盖 2/4，最终与本人覆盖 2/3，命中 1/2，读取 60/200；本人查询不带内部信息，其他用户查该 Key 为 403。第三笔 40 普通输入、60 半价读取、50 输出，扣 0.00034000。三笔原价 0.00570000，钱包与额度各 0.00114000，利润页预计成本和预计毛利各 0.00057000。已对账覆盖金额为 0 表示没有供应商回执，不是支出为零。实际供货组仍是 `not_observed`，不证明共享域、冷热、真实工具和速度。
+- `go test -race -mod=readonly`：requesttiming/middleware 单测 418 主测含子项 1768，service/handler/admin 351 主测含子项 2001。repository 集成 27 主测含子项 520（234.087s），补三笔合计与利润页核对后重跑受影响矩阵和 HTTP 到管理端，2 主测含子项 161（146.394s）。固定来源 130、旧产品 24，12 组账单及估算逐组一致。以上各批零跳过，重复覆盖不叠加。相关 unit/integration `go vet` 退出 0。仅测试进程使用本机 Redis 5；未访问生产或付费供应商，无新表、开关和历史回填。回退本次采集会恢复上述缺报与断开误判，不改变原账单与调度。
+
+## 2026-12-23 — U13 / U17 从账号报价到发送前再核价（本地）
+
+- 基线 `34ed62b3b`。账号手动查价走原处理器、预算和账号存储，独立接收端按站点、账号、固定组分别数倍率和余额查询。预览和客户请求不主动查价。分项保护下 A/43 输入、输出、缓存读写的每百万采购上限为 0.2/0.4/0.05/0.2。撤掉函数报价时来源未声明；只涨函数输出至 10 时仅输出超限，其余三项仍通过，文字不受影响。返回 A/42 错组时，余额可读但报价失败，文字和函数都不再使用旧价。只有响应后才能定价、上游搜索和图片输入各五路均无生成、无扣款。
+- 旧编号在六路中均止于 `[0,1,1]`。查原分类器确认历史不可见时不放行；透传拒绝还会出现正常关闭帧。接收端只把未收到任何业务帧的相应关闭记作握手，不混入生成。换为客户明确带齐问题、函数调用和本人回执结果后独立核价；缺价、涨价和错组均不发送、不新增账单，归属不变。恢复后 `[0,1,1,1]`，三笔共 0.00114000，缓存读 60/200。没有自动改写历史或重复查询。
+- A/42 收到请求，在返回明确 429 前通过账号管理把 A/43 函数输出成本上调，倍率不变。已批准 B/42 时走 `[0,2]`，函数仍在，客户只扣 0.00040000，预计成本 0.00020000（HTTP）或 0.00016000（WS 入口）。未批准时止于 `[0]`，零扣款、不改绑。仅本地原网关鉴权、管理处理器、PG/Redis 和合成报价；不证明公网登录、供应商实际分组、收费工具或逐次支出。
+- `go test -race -mod=readonly -p 2 -tags=integration ./internal/repository` 定向账号预算、分项核价、在途结算、来源登记、账单与接替，6 主测含子项 202 通过（199.467s），固定 161（含严格 31）、旧 24；严格专项 31（60.174s），其中动态涨价另跑 3 轮 30 场（53.066s），各批 0 跳过。`go vet -mod=readonly -p 2 -tags=integration ./internal/repository` 退出 0。仅测试和说明，可独立撤回；未改线上开关、价格和重试策略。
+
+## 2026-12-23 — U06 / U18 账号报价刷新、异常保护与余额独立展示子验收（本地）
+
+- 基线 `146b41aa0`，只在唯一 `production` 工作树修改，未推送、未部署、未访问生产或付费供应商。账号手动/批量探测统一核对账号回执，缺失、重复和错号不计成功；有效报价按严格 `received_at` / `fresh_until` 窗口使用，过期或不完整快照不覆盖现价。`group_selection_unconfirmed` 与 `applicability_declaration_replayed` 只投影为“分组未确认/报价待核”，历史倍率仅供复核；线路、账号详情、产品定位复用同一结果。余额失败和预算延期独立展示，明确错组后余额延期按原事务同时保留拒绝快照与延期时钟。
+- 前端清除从未启动的五分钟报价读回定时器和无效 ETag 状态；手动重查仍显式传 `{ etag: null, signal }`，避免旧紧凑读回契约回归。编辑期间保留完整草稿，晚到回执只在连接、来源和原观测未变化时合并纯延期，不覆盖新账号配置。测试夹具补齐当前后端成功响应的有效观察窗口，未放宽生产过期价保护。
+- 后端真实隔离回归：`go test -json -race -mod=readonly -p 2 -tags=integration ./internal/repository -run '^Test(UpstreamBillingQuoteRecoveryHTTPPostgres|AccountRepoSuite|UpstreamOperations.*|NewAPIIntegrationGroupRateSortReadsOnlyValidatedGroupSnapshot|ListDueUpstreamBillingProbe.*|AccountRepositoryListDueUpstreamBillingProbe.*|MonitoringProbeBudgetPhysicalBillingDeferralAndRecovery|UpstreamBillingProbeReviewPriorityHTTPPostgresBudgetRecovery|UpstreamBillingProbeLifecycleHTTPPostgresHistoryAndRecovery)$' -count=1 -timeout=8m` 通过，含 `TestUpstreamBillingQuoteRecoveryHTTPPostgres` 10.17s；service/handler/admin 定向 race 通过（1308 个子项，0 skipped）；unit/integration `go vet` 均退出 0。
+- 前端回归：`AccountsView.bulkEdit.spec.ts` 38/38；扩展矩阵 38 文件、1245/1245；`pnpm run typecheck` 退出 0；15 个受影响文件 ESLint 退出 0。当前源码 Edge/Playwright 中英 × 320/390/1440 六场通过：`journeys 6 overflow [] errors [] warnings [] unhandled []`，批量、单账号重查、线路投影和余额延期均实走。
+- 本地回退为还原本次提交即可，无迁移、无新配置键。U06/U18 仍是 `partial`：供应商真实分组/模型/成本证实、产品实际消费、公网全旅程和运营试用仍由对应外部负责人完成；本地证据不替代这些验收。
+
+
+## 2026-12-24 — 单模型表现历史与定向计划表单（本地）
+
+- 在原供应商清册只读预览内，按具体销售模型映射、账号线路、协议/流式/推理用法及当前登记版本筛出原糖果、动画和模型指纹历史；变化、旧结果、判题阻塞及无归属分别呈现，不合成分数，也不触发上游请求。模型切换清空旧结论和草稿。
+- 检测入口嵌入该模型行，复用账号原计划、原检测器和费用预算；锁定单账号/单模型/单类型，默认暂停、管理员保存后读回核验。页面的首字等待、速度、尝试成功、缓存Token和采购成本保持真实业务记录/报价推算的边界；缺字段不按零，倍率不冒充供应商实扣。
+- 覆盖 Gemini 缺精确范围报价时出站前拒绝、错误详情白名单投影及历史线路绑定。定向 Go 单测、`TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound`（真实 PostgreSQL，含零上游外发）、Redis 5.0.14.1专项用例和 repository/service `go vet` 均通过。工作区系统 Redis 3.0.504 下三个专项不通过，属于测试服务版本差异；未更改系统 Redis。
+- 前端 Vitest 14 文件/1054 项通过，类型检查与 ESLint 通过；真实 Vue 组件通过本地模拟管理 API 在中/英文、320/390/1440px 交互验证；离线流程图桌面/窄屏及 76 个本地链接/锚点检查通过。上述只证明本地实现，不证明生产部署或供应商身份/实扣/缓存共享。
+- `go test -json -mod=readonly ./internal/repository ./internal/service -count=1`（Redis PATH 临时指向 `H:/Root/tools/redis/5.0.14.1`）会话 70014：repository `pass 88.448s`；service `fail 298.309s`，仅 `TestWSSemanticFirstTokenNetwork/ctx_pool` 失败。根因是既有清理断言要求错误链必为 `context.Canceled`，而客户端先关闭可让 EOF 先返回；这个用例测量的请求结果已通过。仅将收尾验收改为等待转发器退出、不绑定传输错误；`go test -v -mod=readonly ./internal/service -run '^TestWSSemanticFirstTokenNetwork$' -count=5` 通过（`ok ... 1.575s`）。修复后进程 PATH 使用 `H:/Root/tools/redis/5.0.14.1`，`go test -json -mod=readonly ./internal/service -count=1` 输出 `PACKAGE pass github.com/Wei-Shaw/sub2api/internal/service 299.131s`、退出 0。原 28 项维持 20 完成/8 进行中，R3 单列；U08/U11 本地完成，U12/U14/U18 外部验收仍开。未推送、未部署。
+
+- 本轮剩余清理：`%TEMP%\sub2api-model-performance-flow-{320,1440}.png`、`%TEMP%\sub2api-ops-{charts,atlas}-dab52.jpg`、`%TEMP%\sub2api-ops-{atlas,atlascheck}-dab52.py`。删除调用被宿主拦截，文件保留，未触碰其他浏览器或工作区文件；清理负责人为本地宿主，条件为可对这六个精确路径执行删除。
+## 2026-12-24 — R3 / PR #19 · 生产定制合入候选，关闭本地合流回归
+
+- 在唯一 `integration/upstream-stable` 上以 `eb6e06370` 接收 `origin/production` 的 `d89860475`；共同祖先 `dab52f50e`。九处冲突保留双方业务约束；本记录前的文件逐字节等于候选历史加生产独有的 219 行。`upstream/stable` 跟踪 `31bc64361`（v2.32.2 / `c83140953`），不在本候选历史；也未混入 `d1b62aba2`。当前生产同步脚本仍可能覆盖 PR 文案，候选的新脚本才会维护标记区。
+- D4/U13：严格文本核价沿本轮销售快照；固定 HTTP 桥接需有独立 HTTP 采购证据。槽位等待中切换原生/固定协议且改模时核新旧两份映射及全局默认模式，撤去映射也必须重选，不借另一协议价格。未开启 V2 路由时 WS 入口不建立候选范围，不按账号的新字段假判跨线。定向 Go race 1746 通过，vet unit=0；最终四个专项含 `TestProcurementTextCostWSBridgeSelection`、`TestBillingWSCandidateDeferredPaths/mode_router_off` 复验 `ok 6.071s`。隔离 PG 迁移与回退 136、预算集成 44 通过。相对 .9 仅新增 39 条 SQL，旧文件未更名，独立复核撤回旧 runner 重放疑虑。
+- U18：先复现 5 个预算失败。分开已保存预算、实时观测与草稿预演；409 后预览及保存均等更高版本。保留仅本地修改，同项冲突按服务端更新并提示，不自动重发。预演缺字段、错版或零时间不写入；保存成功而观测读回失败只需刷新。侧栏与工具导航统一标记配置页，修复订单子路由重复高亮并去掉挂载时的重复设置读取。保留 17 项菜单、默认隐藏 8 项、授权、简易模式及功能开关。
+- 本地 Vitest 21 文件 1130 通过；补预览禁用红→绿后预算 159 通过。`vue-tsc --noEmit`、ESLint、gofmt、Ruff 通过。Edge 真实 Vue 组件＋本地模拟管理接口中英 × 320/390/1440 复验均通过，配置跳转单一当前项、键盘与权限、409→旧版→新版→重复刷新，9→5 且单独编辑的 7000 保留，每次主动保存仅一次 PUT；无外发或意外错误。发行工具 unittest 发现 182 项，退出 0。Sol/Astra 代码复核不代替独立维护者审批。
+- 旧 `ff89dccb9` 双历史是历史证据，新候选须从干净提交重新构建、核对归档/程序/回退 SQL 后重演。未发布、未操作生产或供应商。候选回退保留两个父历史，由维护者按第一父反向撤销合流；应用回退仍需停写排空、执行新版只读检查并确认无阻断。

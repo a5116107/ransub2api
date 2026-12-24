@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -152,6 +153,22 @@ func loadMonitoringProbeCoverageInventory(ctx context.Context, tx sqlQueryer, ov
 	return &monitoringProbeCoverageInventory{billing: *billing, accounts: accounts, complete: complete, plans: plans, plansComplete: plansComplete, candy: candy, candyComplete: candyComplete, active: active, activeComplete: activeComplete, observedAt: now}, nil
 }
 
+// A different label or retention setting doesn't change the scheduled probe.
+// Use the full typed configuration, not just model and cadence: checks may
+// target different capabilities, judges, tiers, or channels.
+func matchingMonitoringSchedule(plan *service.ScheduledTestPlan, existing *service.MonitoringProbeCoveragePlan) bool {
+	saved := &existing.Plan
+	if existing.Group || !plan.Enabled || !saved.Enabled || plan.AccountID != saved.AccountID || plan.ModelID != saved.ModelID || plan.CronExpression != saved.CronExpression {
+		return false
+	}
+	if plan.PelicanConfig == nil || saved.PelicanConfig == nil {
+		return plan.PelicanConfig == saved.PelicanConfig
+	}
+	a, b := *plan.PelicanConfig, *saved.PelicanConfig
+	a.RuleName, b.RuleName = "", ""
+	return reflect.DeepEqual(a, b)
+}
+
 func compileMonitoringProbeCoverage(ctx context.Context, tx sqlQueryer, settings service.MonitoringProbeBudgetSettings, override *service.UpstreamBillingProbeSettings, drafts ...*service.MonitoringProbePlanDraft) (*service.MonitoringProbeCoverage, error) {
 	inventory, err := loadMonitoringProbeCoverageInventory(ctx, tx, override)
 	if err != nil {
@@ -171,55 +188,74 @@ func compileMonitoringProbeCoverage(ctx context.Context, tx sqlQueryer, settings
 	if err != nil {
 		return nil, err
 	}
-	var exists bool
-	if err := scanSingleRow(ctx, tx, `SELECT EXISTS(SELECT 1 FROM accounts WHERE id=$1 AND deleted_at IS NULL)`, []any{draft.AccountID}, &exists); err != nil {
-		return nil, err
+	var judgeGroupID int64
+	if cfg := plan.PelicanConfig; plan.Enabled && cfg != nil && cfg.Quality != nil && cfg.Quality.Judge != nil {
+		judgeGroupID = cfg.Quality.Judge.GroupID
 	}
-	if !exists {
+	// Read the account and the optional grader's group once in this snapshot.
+	// Do not load credentials for a disabled plan or repeat the group's model
+	// list for every member of the shared coverage inventory.
+	var raw, allowlist []byte
+	var group service.Group
+	err = scanSingleRow(ctx, tx, `SELECT CASE WHEN $2 THEN jsonb_build_object('ID',a.id,'Platform',a.platform,'Type',a.type,
+ 'Credentials',a.credentials,'Extra',a.extra,'ParentAccountID',a.parent_account_id) END,
+ COALESCE(g.status,''),COALESCE(g.model_allowlist,'{}')
+ FROM accounts a LEFT JOIN groups g ON g.id=$3 AND g.deleted_at IS NULL
+ WHERE a.id=$1 AND a.deleted_at IS NULL`, []any{draft.AccountID, plan.Enabled, judgeGroupID}, &raw, &group.Status, &allowlist)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrAccountNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
 	if draft.PlanID != 0 {
-		if err := scanSingleRow(ctx, tx, `SELECT EXISTS(SELECT 1 FROM scheduled_test_plans WHERE id=$1 AND account_id=$2)`, []any{draft.PlanID, draft.AccountID}, &exists); err != nil {
-			return nil, err
-		}
-		if !exists {
-			return nil, service.ErrMonitoringProbePlanDraft
-		}
 		var imported bool
-		if err := scanSingleRow(ctx, tx, `SELECT COALESCE(pelican_config#>>'{quality,action}','')=$2 FROM scheduled_test_plans WHERE id=$1`, []any{draft.PlanID, service.QualityActionOpenAITwoFAAdmission}, &imported); err != nil {
-			return nil, err
-		}
-		if imported {
+		err := scanSingleRow(ctx, tx, `SELECT COALESCE(pelican_config#>>'{quality,action}','')=$3
+ FROM scheduled_test_plans WHERE id=$1 AND account_id=$2`, []any{draft.PlanID, draft.AccountID, service.QualityActionOpenAITwoFAAdmission}, &imported)
+		if errors.Is(err, sql.ErrNoRows) || imported {
 			return nil, service.ErrMonitoringProbePlanDraft
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
 	// Replace only this account plan. Numeric group-plan IDs use a different
 	// namespace; paused originals may not be present in the enabled inventory.
 	proposed := make([]service.MonitoringProbeCoveragePlan, 0, len(plans)+1)
-	for _, existing := range plans {
-		if draft.PlanID == 0 || existing.Group || existing.Plan.ID != draft.PlanID {
-			proposed = append(proposed, existing)
+	matches := 0
+	for i := range plans {
+		existing := &plans[i]
+		if draft.PlanID != 0 && !existing.Group && existing.Plan.ID == draft.PlanID {
+			continue
 		}
+		if matchingMonitoringSchedule(plan, existing) {
+			matches++
+		}
+		proposed = append(proposed, *existing)
 	}
+	var judgeWarning string
 	if plan.Enabled {
-		var raw []byte
-		if err := scanSingleRow(ctx, tx, `SELECT jsonb_build_object('ID',id,'Platform',platform,'Type',type,
- 'Credentials',credentials,'Extra',extra,'ParentAccountID',parent_account_id)
- FROM accounts WHERE id=$1 AND deleted_at IS NULL`, []any{draft.AccountID}, &raw); err != nil {
-			return nil, err
-		}
 		var account service.Account
 		if err := json.Unmarshal(raw, &account); err != nil {
 			return nil, err
 		}
 		proposed = append(proposed, service.MonitoringProbeCoveragePlan{Plan: *plan, Account: &account})
-		if err := loadMonitoringCoverageJudges(ctx, tx, proposed[len(proposed)-1:]); err != nil {
+		target := proposed[len(proposed)-1:]
+		if err := loadMonitoringCoverageJudges(ctx, tx, target); err != nil {
 			return nil, err
 		}
+		if pool := target[0].JudgeGroup; pool != nil {
+			group.ID = judgeGroupID
+			if err := json.Unmarshal(allowlist, &group.ModelAllowlist); err != nil {
+				return nil, err
+			}
+			pool.Group = &group
+		}
+		judgeWarning = target[0].DraftJudgeWarning()
 	}
 	result := compile(proposed, plansComplete && len(proposed) <= monitoringCoverageInventoryLimit)
 	result.PlanChange = &service.MonitoringProbePlanChange{Version: 1, PlanID: draft.PlanID, AccountID: draft.AccountID, Enabled: draft.Enabled,
-		EvidenceCadence:              service.AssessMonitoringProbeEvidenceCadence(plan, now),
+		MatchingSchedules: matches, JudgeWarning: judgeWarning, EvidenceCadence: service.AssessMonitoringProbeEvidenceCadence(plan, now),
 		CurrentMinimumRequestsPerDay: baseline.MinimumTotalRequestsPerDay, ProposedMinimumRequestsPerDay: result.MinimumTotalRequestsPerDay,
 		DeltaMinimumRequestsPerDay: result.MinimumTotalRequestsPerDay - baseline.MinimumTotalRequestsPerDay}
 	return result, nil

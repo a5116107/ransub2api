@@ -2015,7 +2015,7 @@ func propagateAccountProxyToShadows(ctx context.Context, repo AccountRepository,
 // 如果存在混合，返回错误提示用户确认
 func (s *adminServiceImpl) checkMixedChannelRisk(ctx context.Context, currentAccountID int64, currentAccountPlatform string, groupIDs []int64) error {
 	// 判断当前账号的渠道类型（基于 platform 字段，而不是 type 字段）
-	currentPlatform := getAccountPlatform(currentAccountPlatform)
+	currentPlatform := MixedChannelPlatform(currentAccountPlatform)
 	if currentPlatform == "" {
 		// 不是 Antigravity 或 Anthropic，无需检查
 		return nil
@@ -2034,7 +2034,7 @@ func (s *adminServiceImpl) checkMixedChannelRisk(ctx context.Context, currentAcc
 				continue // 跳过当前账号
 			}
 
-			otherPlatform := getAccountPlatform(account.Platform)
+			otherPlatform := MixedChannelPlatform(account.Platform)
 			if otherPlatform == "" {
 				continue // 不是 Antigravity 或 Anthropic，跳过
 			}
@@ -2126,8 +2126,8 @@ func (s *adminServiceImpl) CheckMixedChannelRisk(ctx context.Context, currentAcc
 	return s.checkMixedChannelRisk(ctx, currentAccountID, currentAccountPlatform, groupIDs)
 }
 
-// getAccountPlatform 根据账号 platform 判断混合渠道检查用的平台标识
-func getAccountPlatform(accountPlatform string) string {
+// MixedChannelPlatform 根据账号 platform 判断混合渠道检查用的平台标识
+func MixedChannelPlatform(accountPlatform string) string {
 	switch strings.ToLower(strings.TrimSpace(accountPlatform)) {
 	case PlatformAntigravity:
 		return "Antigravity"

@@ -2231,6 +2231,11 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 		failoverErr.preserveOpenAIOAuthBinding()
 	}
 	failoverErr = failoverErr.WithGrokForbiddenPolicy(account)
+	// No provider frame: this is a local read/staging failure, not a rejection.
+	if len(payload) == 0 && c != nil && c.Request != nil && openAIFixedSourceGate(c.Request.Context()) != nil {
+		failoverErr.NextAccountAction = NextAccountStop
+		failoverErr.RetryableOnSameAccount = false
+	}
 	if len(payload) > 0 && account != nil {
 		failoverErr.StreamFailedFrame = &OpenAIStreamFailedFrame{Platform: account.Platform, Payload: payload, Message: message}
 	}
@@ -3029,15 +3034,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		}
 		return nil, err
 	}
-	observer := upstreamResponseModelObserverFromContext(c)
-	if observer == nil {
-		observer = beginUpstreamResponseModelObservation(c)
-	}
-	if bodyHasSSEFraming(body) {
-		observeOpenAISSEBody(observer, string(body))
-	} else {
-		observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
-	}
+	bodyLooksLikeSSE := observeOpenAIBufferedResponse(ctx, resp, c, body)
 
 	// Detect SSE responses from upstream and convert to JSON.
 	// Some upstreams (e.g. other sub2api instances) may return SSE even when
@@ -3046,7 +3043,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	// Codex upstreams may omit Content-Type while still sending SSE. Include
 	// OpenAI SetupToken credentials and preserve legacy OAuth accounts whose
 	// platform is implicit (same rule as handleNonStreamingResponse).
-	if isEventStreamResponse(resp.Header) || (account != nil && (account.Type == AccountTypeOAuth || account.IsOpenAIOAuthLike()) && bodyHasSSEFraming(body)) {
+	if isEventStreamResponse(resp.Header) || (account != nil && (account.Type == AccountTypeOAuth || account.IsOpenAIOAuthLike()) && bodyLooksLikeSSE) {
 		return s.handlePassthroughSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 	}
 

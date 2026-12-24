@@ -43,7 +43,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import PelicanPromptMode from './PelicanPromptMode.vue'
-import { questionPrompt, STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, UPSTREAM_CACHE_QUESTION, MODELTRACE_QUESTION, validToolCallEvidenceLifetime } from '@/utils/intelligenceTest'
+import { modelTracePlanDefaults, questionPrompt, STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, UPSTREAM_CACHE_QUESTION, MODELTRACE_QUESTION, validToolCallEvidenceLifetime } from '@/utils/intelligenceTest'
 import { useI18n } from 'vue-i18n'
 import Input from '@/components/common/Input.vue'
 import Select from '@/components/common/Select.vue'
@@ -86,7 +86,7 @@ function selectQuestion(value: string | number | boolean | null) {
   delete config.messages_speed
   if (value === MODELTRACE_QUESTION) {
     if (!props.allowModelTrace) return
-    emit('update:modelValue', { question_kind: MODELTRACE_QUESTION, prompt: '', reasoning_effort: 'low', parallel_count: 1, test_channel: 'account', modeltrace: { version: 2, evidence_valid_for_seconds: 3600 }, ...(config.rule_name ? { rule_name: config.rule_name } : {}) })
+    emit('update:modelValue', { ...modelTracePlanDefaults(), ...(config.rule_name ? { rule_name: config.rule_name } : {}) })
     return
   }
   if (value === UPSTREAM_CACHE_QUESTION) {

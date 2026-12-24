@@ -40,7 +40,8 @@ func operationsAccounts(ctx context.Context, tx *sql.Tx, f service.UpstreamOpera
  jsonb_build_object('base_url',a.credentials->'base_url','api_base_urls',a.credentials->'api_base_urls','account_mode',a.credentials->'account_mode','api_protocol',a.credentials->'api_protocol','provider_profile',a.credentials->'provider_profile','client_id',a.credentials->'client_id','auth_mode',a.credentials->'auth_mode','openai_auth_mode',a.credentials->'openai_auth_mode'),
  jsonb_build_object('custom_base_url_enabled',a.extra->'custom_base_url_enabled','custom_base_url',a.extra->'custom_base_url','openai_siwc',a.extra->'openai_siwc','openai_prism_browser',a.extra->'openai_prism_browser','openai_excel_bps',a.extra->'openai_excel_bps','upstream_billing_probe_enabled',a.extra->'upstream_billing_probe_enabled','new_api_apply_usd_rate',a.extra->'new_api_apply_usd_rate'),
  a.updated_at,a.deleted_at IS NOT NULL,a.parent_account_id,a.schedulable,a.concurrency,a.status,a.rate_multiplier,a.extra->'cost_multiplier',
- CASE WHEN jsonb_array_length(CASE WHEN jsonb_typeof(a.extra->'upstream_billing_probe'->'data'->'groups')='array' THEN a.extra->'upstream_billing_probe'->'data'->'groups' ELSE '[]'::jsonb END)>100 THEN jsonb_build_object('status','unsupported') WHEN jsonb_typeof(a.extra->'upstream_billing_probe')='object' THEN jsonb_build_object(
+ CASE WHEN jsonb_array_length(CASE WHEN jsonb_typeof(a.extra->'upstream_billing_probe'->'data'->'groups')='array' THEN a.extra->'upstream_billing_probe'->'data'->'groups' ELSE '[]'::jsonb END)>100 THEN jsonb_build_object('status','unsupported') WHEN jsonb_typeof(a.extra->'upstream_billing_probe')='object' THEN
+ jsonb_strip_nulls(jsonb_build_object('quote_block',`+upstreamQuoteBlockSQL("a.extra")+`)) || jsonb_build_object(
  'status',a.extra->'upstream_billing_probe'->'status','received_at',a.extra->'upstream_billing_probe'->'received_at','fresh_until',a.extra->'upstream_billing_probe'->'fresh_until',
  'last_attempt_at',a.extra->'upstream_billing_probe'->'last_attempt_at','next_probe_at',a.extra->'upstream_billing_probe'->'next_probe_at',
  'data',(SELECT COALESCE(jsonb_object_agg(key,value),'{}'::jsonb) FROM jsonb_each(CASE WHEN jsonb_typeof(a.extra->'upstream_billing_probe'->'data')='object' THEN a.extra->'upstream_billing_probe'->'data' ELSE '{}'::jsonb END)
@@ -137,12 +138,7 @@ var upstreamOperationsAggregate = `count(*) AS requests,
 
 // Only a reconciled receipt can identify a supplier's request-time group.
 // The current provider name is a label, not evidence of historical identity.
-var upstreamOperationsSourceUsage = `/* operations:source_usage */ ` + upstreamOperationsBase + `, sources AS (
- SELECT u.*, verdict.status AS supplier_group_status,
-   CASE WHEN verdict.status='verified' THEN c.origin_hash END AS supplier_site_ref,
-   CASE WHEN verdict.status='verified' THEN c.provider_id END AS supplier_provider_id,
-   CASE WHEN verdict.status='verified' THEN c.upstream_group_id END AS supplier_group_id
- FROM priced u LEFT JOIN provider_profit_charges c
+var upstreamSourceReceiptJoin = ` LEFT JOIN provider_profit_charges c
  ON c.usage_log_id=u.id AND c.account_id=u.account_id AND c.local_created_at=u.created_at
  LEFT JOIN LATERAL (` + providerProfitUsageTraceSQL(`c.upstream_group_id IS NOT NULL AND NOT c.upstream_group_conflict`) + `
  ) wire ON true
@@ -154,7 +150,14 @@ var upstreamOperationsSourceUsage = `/* operations:source_usage */ ` + upstreamO
                 AND wire.value->>'request_hash'=c.upstream_request_id_hash
                 AND wire.value->>'model_hash'=c.upstream_group_model_hash THEN 'verified'
                ELSE 'pending' END AS status
- ) verdict
+ ) verdict`
+
+var upstreamOperationsSourceUsage = `/* operations:source_usage */ ` + upstreamOperationsBase + `, sources AS (
+ SELECT u.*, verdict.status AS supplier_group_status,
+   CASE WHEN verdict.status='verified' THEN c.origin_hash END AS supplier_site_ref,
+   CASE WHEN verdict.status='verified' THEN c.provider_id END AS supplier_provider_id,
+   CASE WHEN verdict.status='verified' THEN c.upstream_group_id END AS supplier_group_id
+ FROM priced u` + upstreamSourceReceiptJoin + `
 ), buckets AS (
  SELECT account_id,account_name AS account_current_name,
   NULLIF(BTRIM(requested_model),'') AS requested_model,NULLIF(BTRIM(upstream_model),'') AS upstream_model,

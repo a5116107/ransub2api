@@ -371,3 +371,34 @@ describe('shared scheduled test plans for Pelican', () => {
     wrapper.unmount()
   })
 })
+
+
+describe('source targeted test plan', () => {
+  beforeEach(() => vi.resetAllMocks())
+  it.each(['paused', 'enabled', 'changed', 'denied', 'unknown', 'other-question'])('saves only the pinned model and checks read-back: %s', async mode => {
+    const preset = { question_kind: 'candy', test_channel: 'account', prompt: 'fixed', parallel_count: 1, reasoning_effort: 'high' } as const
+    const saved = { ...plan, cron_expression: '0 * * * *', auto_recover: false, enabled: mode === 'enabled', pelican_config: preset }
+    const w = mount(ScheduledTestsPanel, { props: { show: true, embedded: true, targeted: true, accountId: 42, accountType: 'apikey', accountPlatform: 'openai', modelOptions: [], defaultModel: plan.model_id, pelicanConfig: preset }, global: { stubs: { ConfirmDialog: true, MonitoringProbePlanBudget: true, Icon: true } } })
+    await flushPromises()
+    expect(w.find('textarea').exists()).toBe(false)
+    expect(scheduledTestsAPI.listByAccount).not.toHaveBeenCalled()
+    expect(scheduledTestsAPI.create).not.toHaveBeenCalled()
+    await w.get('[data-testid="target-plan-frequency"]').setValue('0 * * * *')
+    if (mode === 'enabled') await w.getComponent({ name: 'Toggle' }).vm.$emit('update:modelValue', true)
+    if (mode === 'denied') vi.mocked(scheduledTestsAPI.create).mockRejectedValueOnce({ status: 403 })
+    else vi.mocked(scheduledTestsAPI.create).mockResolvedValueOnce(saved as any)
+    vi.mocked(scheduledTestsAPI.listByAccount).mockResolvedValueOnce(mode === 'unknown' ? [] : [{ ...saved, model_id: mode === 'changed' ? 'other' : saved.model_id, pelican_config: mode === 'other-question' ? { ...preset, prompt: 'different' } : preset } as any])
+    await w.get('[data-testid="scheduled-plan-save"]').trigger('click'); await flushPromises()
+    expect(scheduledTestsAPI.create).toHaveBeenCalledWith({ account_id: 42, model_id: plan.model_id, cron_expression: '0 * * * *', enabled: saved.enabled, max_results: 100, auto_recover: false, pelican_config: preset })
+    expect(scheduledTestsAPI.create).toHaveBeenCalledTimes(1)
+    expect(scheduledTestsAPI.update).not.toHaveBeenCalled()
+    expect(scheduledTestsAPI.listResults).not.toHaveBeenCalled()
+    if (mode === 'enabled' || mode === 'paused') expect(w.emitted('created')?.[0]?.[0]).toEqual(saved)
+    else {
+      expect(w.emitted('created')).toBeUndefined()
+      expect(w.get('[role="alert"]').text()).toContain(mode === 'denied' ? 'forbidden' : 'planUnverified')
+      expect(w.get('[data-testid="scheduled-plan-save"]').attributes('disabled')).toBeDefined()
+    }
+    w.unmount()
+  })
+})

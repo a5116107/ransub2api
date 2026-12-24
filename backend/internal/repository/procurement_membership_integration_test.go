@@ -3,19 +3,21 @@
 package repository_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -23,6 +25,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,7 +43,16 @@ type automaticMembershipFixture struct {
 func newAutomaticMembershipFixture(t *testing.T) automaticMembershipFixture {
 	t.Helper()
 	db, client, command, channels, sends, fingerprintPlan := repository.ProcurementQualificationTestFixture(t)
-	f := automaticMembershipFixture{db: db, client: client, command: command, channels: channels, sends: sends, fingerprintPlan: fingerprintPlan, repo: assertions.Type[service.ProcurementManagementRepository](t, repository.NewChannelRepository(db)), group: *command.ProductGroupID, account: command.Requests[0].AccountID}
+	repo, err := channels.ProcurementManagementRepository()
+	require.NoError(t, err)
+	f := automaticMembershipFixture{db: db, client: client, command: command, channels: channels, sends: sends, fingerprintPlan: fingerprintPlan, repo: repo, group: *command.ProductGroupID, account: command.Requests[0].AccountID}
+	f.approval = f.activate(t)
+	return f
+}
+
+func (f automaticMembershipFixture) activate(t *testing.T) *service.ProcurementManagementPreview {
+	t.Helper()
+	db, command, channels := f.db, f.command, f.channels
 	_, err := db.ExecContext(t.Context(), `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, f.account, f.group)
 	require.NoError(t, err)
 	input := service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{{SourceMapping: *command.SourceMapping, Request: command.Requests[0]}}, Pricing: channels.ProcurementComponentPrice}
@@ -54,8 +66,26 @@ func newAutomaticMembershipFixture(t *testing.T) automaticMembershipFixture {
 	require.NoError(t, err)
 	_, err = f.repo.SaveProcurementManagement(t.Context(), f.group, &service.ProcurementManagementCommand{Version: 4, Mode: "auto", ExpectedRevision: state.Revision, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint}, channels.ProcurementComponentPrice)
 	require.NoError(t, err)
-	f.approval = p
-	return f
+	return p
+}
+
+func newSharedSupplyProducts(t *testing.T) (automaticMembershipFixture, *service.Group, *service.Group) {
+	t.Helper()
+	f := newAutomaticMembershipFixture(t)
+	groups := repository.NewGroupRepository(f.client, f.db)
+	first, err := groups.GetByID(t.Context(), f.group)
+	require.NoError(t, err)
+	second := &service.Group{Name: "Shared supply product", Platform: first.Platform, Status: service.StatusActive, RateMultiplier: first.RateMultiplier,
+		ProfitControlEnabled: true, ProcurementPolicy: first.ProcurementPolicy}
+	require.NoError(t, groups.Create(t.Context(), second))
+	t.Cleanup(func() {
+		_, err := f.db.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, second.ID)
+		require.NoError(t, err)
+	})
+	sibling := f
+	sibling.group = second.ID
+	sibling.activate(t)
+	return f, first, second
 }
 
 func (f automaticMembershipFixture) state(t *testing.T) *service.ProcurementManagementState {
@@ -65,8 +95,57 @@ func (f automaticMembershipFixture) state(t *testing.T) *service.ProcurementMana
 	return s
 }
 
+func (f automaticMembershipFixture) concurrentTicks(t *testing.T, price service.ProcurementComponentPriceEvaluator) {
+	t.Helper()
+	errs := make(chan error, 2)
+	for range 2 {
+		worker := assertions.Type[service.ProcurementMembershipMaintainer](t, repository.NewChannelRepository(f.db))
+		go func() { errs <- worker.ReconcileProcurementMemberships(t.Context(), price) }()
+	}
+	a, b := <-errs, <-errs
+	require.NoError(t, a)
+	require.NoError(t, b)
+}
+
+func TestProcurementAutomaticMembershipConcurrentProducts(t *testing.T) {
+	f, first, second := newSharedSupplyProducts(t)
+	ctx := t.Context()
+	_, err := f.db.ExecContext(ctx, `DELETE FROM account_groups WHERE account_id=$1 AND group_id IN ($2,$3)`, f.account, first.ID, second.ID)
+	require.NoError(t, err)
+	var before int64
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT COALESCE(max(id),0) FROM scheduler_outbox`).Scan(&before))
+	// Each worker has locked a different product before pricing the shared
+	// account. Neither may publish a partial update or miss its restoration.
+	ready := make(chan struct{})
+	var calls atomic.Int32
+	price := func(ctx context.Context, in service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+		if calls.Add(1) == 2 {
+			close(ready)
+		}
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return nil
+		}
+		return f.channels.ProcurementComponentPrice(ctx, in)
+	}
+	f.concurrentTicks(t, price)
+	require.GreaterOrEqual(t, calls.Load(), int32(2))
+	for _, id := range []int64{first.ID, second.ID} {
+		state, err := f.repo.ReadProcurementManagement(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, 1, state.CurrentOwned)
+		require.NotNil(t, state.LastRun)
+		require.Equal(t, "applied", state.LastRun.State)
+		var notices int
+		require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox WHERE id>$1 AND payload->'group_ids'=jsonb_build_array($2::bigint) AND payload->'account_ids'=jsonb_build_array($3::bigint)`, before, id, f.account).Scan(&notices))
+		require.Equal(t, 1, notices)
+	}
+	require.EqualValues(t, 3, f.sends.Load(), "maintenance must not start a new probe")
+}
+
 func TestProcurementAutomaticMembershipRollbackAndConcurrency(t *testing.T) {
-	for _, scenario := range []string{"outbox_failure", "concurrent_ticks", "cancel", "deadline", "other_revision", "source_withdrawn", "invalid_report_recovery"} {
+	for _, scenario := range []string{"outbox_failure", "concurrent_ticks", "cancel", "deadline", "conflict_twice", "conflict_price_lost", "other_revision", "source_withdrawn", "invalid_report_recovery"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newAutomaticMembershipFixture(t)
 			ctx := t.Context()
@@ -110,49 +189,62 @@ func TestProcurementAutomaticMembershipRollbackAndConcurrency(t *testing.T) {
 				require.Equal(t, 1, s.LastRun.Removed)
 			case "concurrent_ticks":
 				exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, f.account, f.group)
-				var wg sync.WaitGroup
-				errs := make(chan error, 2)
-				for i := 0; i < 2; i++ {
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
-						errs <- maintainer.ReconcileProcurementMemberships(ctx, f.channels.ProcurementComponentPrice)
-					}()
-				}
-				wg.Wait()
-				close(errs)
-				// Serializable losers may retry on the next original tick; only
-				// one transaction may publish this link and its outbox event.
-				for range errs {
-				}
-				require.Equal(t, 1, f.state(t).CurrentOwned)
+				f.concurrentTicks(t, f.channels.ProcurementComponentPrice)
+				state := f.state(t)
+				require.Equal(t, 1, state.CurrentOwned, "last run: %+v", state.LastRun)
 				var after int
 				require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox`).Scan(&after))
 				require.Equal(t, events+1, after)
-			case "outbox_failure", "deadline":
+			case "outbox_failure", "deadline", "conflict_twice", "conflict_price_lost":
 				exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, f.account, f.group)
 				statement := `RAISE EXCEPTION 'fixture outbox failure';`
 				if scenario == "deadline" {
 					statement = `PERFORM pg_sleep(0.4); RETURN NEW;`
+				} else if strings.HasPrefix(scenario, "conflict_") {
+					statement = `RAISE serialization_failure;`
 				}
 				exec(`CREATE FUNCTION membership_outbox_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + statement + ` END $$`)
 				exec(`CREATE TRIGGER membership_outbox_fault BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION membership_outbox_fault()`)
 				t.Cleanup(func() {
 					_, _ = f.db.ExecContext(context.Background(), `DROP TRIGGER IF EXISTS membership_outbox_fault ON scheduler_outbox; DROP FUNCTION IF EXISTS membership_outbox_fault()`)
 				})
-				price := f.channels.ProcurementComponentPrice
-				if scenario == "deadline" {
-					price = func(ctx context.Context, in service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
-						out := f.channels.ProcurementComponentPrice(ctx, in)
+				var calls int
+				var deadline time.Time
+				price := func(ctx context.Context, in service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+					calls++
+					if calls == 1 {
+						deadline, _ = ctx.Deadline()
+					} else {
+						next, ok := ctx.Deadline()
+						require.True(t, ok)
+						require.False(t, next.After(deadline))
+						if scenario == "conflict_price_lost" {
+							in.Product = nil
+						}
+					}
+					out := f.channels.ProcurementComponentPrice(ctx, in)
+					if scenario == "deadline" {
 						until := in.EvaluatedAt.Add(200 * time.Millisecond)
 						out.ValidUntil = &until
-						return out
 					}
+					return out
 				}
-				require.Error(t, maintainer.ReconcileProcurementMemberships(ctx, price))
+				err := maintainer.ReconcileProcurementMemberships(ctx, price)
 				s := f.state(t)
+				if scenario == "conflict_price_lost" {
+					require.NoError(t, err)
+					require.Equal(t, "applied", s.LastRun.State)
+					require.Equal(t, 1, s.LastRun.Pending)
+				} else {
+					require.Error(t, err)
+					require.Equal(t, "failed", s.LastRun.State)
+				}
+				if strings.HasPrefix(scenario, "conflict_") {
+					require.Equal(t, 2, calls)
+				} else {
+					require.Equal(t, 1, calls)
+				}
 				require.Zero(t, s.CurrentOwned)
-				require.Equal(t, "failed", s.LastRun.State)
 				require.Zero(t, s.LastRun.Added)
 				var after int
 				require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox`).Scan(&after))
@@ -298,6 +390,137 @@ func TestProcurementAutomaticMembershipLifecycle(t *testing.T) {
 	require.Equal(t, "manual", state.Mode)
 	require.Equal(t, 1, state.ManualMemberships)
 	require.Nil(t, state.LastRun)
+}
+
+// Pause delivery at a real SSE frame boundary, not a sleep or a mocked billing
+// callback. The first delta and the terminal may arrive in the same write.
+type membershipStream struct {
+	http.ResponseWriter
+	onText func()
+}
+
+func (w *membershipStream) Flush() { w.ResponseWriter.(http.Flusher).Flush() }
+
+func (w *membershipStream) Write(p []byte) (int, error) {
+	i := bytes.Index(p, []byte("CACHE_OK"))
+	if w.onText == nil || i < 0 {
+		return w.ResponseWriter.Write(p)
+	}
+	_, tail, ok := bytes.Cut(p[i:], []byte("\n\n"))
+	if !ok {
+		return w.ResponseWriter.Write(p)
+	}
+	n, err := w.ResponseWriter.Write(p[:len(p)-len(tail)])
+	if err != nil {
+		return n, err
+	}
+	w.Flush()
+	w.onText()
+	w.onText = nil
+	if len(tail) == 0 {
+		return n, nil
+	}
+	m, err := w.ResponseWriter.Write(tail)
+	return n + m, err
+}
+
+func TestProcurementAutomaticMembershipInFlightSettlement(t *testing.T) {
+	f := newAutomaticMembershipFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	g := newProfitGatewayFixture(t, f.db, f.client, f.channels, "")
+	product, err := g.groups.GetByID(ctx, f.group)
+	require.NoError(t, err)
+	// Admission and billing must see the same card, distinct from both the
+	// probe catalog and the gateway fallback. Only new sales use the new rate.
+	in, out, read, write := 8e-6, 30e-6, .5e-6, 10e-6
+	product.ModelPricing = []service.ChannelModelPricing{{Platform: product.Platform, Models: []string{"gpt-6-astra"},
+		BillingMode: service.BillingModeToken, InputPrice: &in, OutputPrice: &out, CacheReadPrice: &read, CacheWritePrice: &write}}
+	require.NoError(t, g.groups.Update(ctx, product))
+	require.NoError(t, f.channels.ReconcileProcurementMemberships(ctx))
+	require.Equal(t, 1, f.state(t).CurrentOwned)
+	user, err := f.client.User.Create().SetEmail(uuid.NewString() + "@test.invalid").SetPasswordHash("fixture").SetRole(service.RoleUser).SetStatus(service.StatusActive).SetBalance(1).SetConcurrency(8).Save(ctx)
+	require.NoError(t, err)
+	key := &service.APIKey{UserID: user.ID, GroupID: &f.group, Key: uuid.NewString(), Name: "auto settlement", Status: service.StatusActive, Quota: 1, AllowLongContext: true}
+	t.Cleanup(func() {
+		for _, table := range []string{"usage_billing_quotes", "usage_billing_dedup", "usage_logs"} {
+			_, err := f.db.Exec(`DELETE FROM `+table+` WHERE api_key_id=$1`, key.ID)
+			require.NoError(t, err)
+		}
+		_, err := f.db.Exec(`DELETE FROM users WHERE id=$1`, user.ID)
+		require.NoError(t, err)
+	})
+	require.NoError(t, g.keys.Create(ctx, key))
+	const body = `{"model":"gpt-6-astra","stream":true,"input":"synthetic"}`
+	send := func(w http.ResponseWriter) {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key.Key)
+		req.Header.Set("Content-Type", "application/json")
+		g.router.ServeHTTP(w, req)
+	}
+	probes := f.sends.Load()
+	checkBlocked := func() {
+		t.Helper()
+		blocked := httptest.NewRecorder()
+		send(blocked)
+		require.Equal(t, http.StatusServiceUnavailable, blocked.Code, blocked.Body.String())
+		require.Equal(t, probes+1, f.sends.Load(), "a new request must not reach an unqualified account")
+		checkProfitSettlement(t, ctx, f.db, key.ID, 0, 0)
+	}
+	setPlan := func(enabled bool) *service.ProcurementManagementState {
+		t.Helper()
+		_, err := f.db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=$2 WHERE id=$1`, f.fingerprintPlan, enabled)
+		require.NoError(t, err)
+		if !enabled {
+			checkBlocked() // The stale membership must not confer admission.
+		}
+		require.NoError(t, f.channels.ReconcileProcurementMemberships(ctx))
+		return f.state(t)
+	}
+	first := httptest.NewRecorder()
+	stream := &membershipStream{ResponseWriter: first, onText: func() {
+		require.Contains(t, first.Body.String(), "CACHE_OK")
+		require.NotContains(t, first.Body.String(), "response.completed")
+		require.Equal(t, probes+1, f.sends.Load())
+		state := setPlan(false)
+		require.Equal(t, 1, state.LastRun.Removed)
+		require.Zero(t, state.CurrentOwned)
+		product.RateMultiplier = .75
+		require.NoError(t, g.groups.Update(ctx, product))
+		checkBlocked()
+	}}
+	send(stream)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	require.Nil(t, stream.onText, first.Body.String())
+	require.Equal(t, 1, strings.Count(first.Body.String(), `"response.completed"`))
+	require.Equal(t, probes+1, f.sends.Load())
+	// 400 uncached + 1,600 cached input, 2 output, original product 0.5x.
+	standard := 400*in + 1600*read + 2*out
+	debit := checkProfitSettlement(t, ctx, f.db, key.ID, 1, standard*.5)
+	var usageID int64
+	var requestID string
+	var purchase float64
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT l.id,l.request_id,p.procurement_amount FROM usage_logs l
+        JOIN account_profit_events p USING(account_id,group_id,created_at)
+        WHERE l.api_key_id=$1 AND l.account_id=$2 AND l.group_id=$3 AND l.account_rate_multiplier=0.02
+          AND l.input_tokens=400 AND l.cache_read_tokens=1600 AND l.output_tokens=2`, key.ID, f.account, f.group).Scan(&usageID, &requestID, &purchase))
+	require.InDelta(t, standard*.02, purchase, 1e-10)
+	receipt := []service.UsageSettledDebit{{UsageID: usageID, APIKeyID: key.ID, UserID: user.ID, RequestID: requestID, Amount: debit, Currency: "USD"}}
+	require.Equal(t, receipt, g.receipts(t, ctx, user.ID, usageID))
+	state := setPlan(true)
+	require.Equal(t, 1, state.LastRun.Added)
+	require.Equal(t, 1, state.CurrentOwned)
+	restored := httptest.NewRecorder()
+	send(restored)
+	require.Equal(t, http.StatusOK, restored.Code, restored.Body.String())
+	require.Equal(t, 1, strings.Count(restored.Body.String(), `"response.completed"`))
+	require.Equal(t, probes+2, f.sends.Load())
+	total := checkProfitSettlement(t, ctx, f.db, key.ID, 2, standard*(.5+.75))
+	require.Equal(t, receipt, g.receipts(t, ctx, user.ID, usageID))
+	used, err := g.slots.GetAccountConcurrency(ctx, f.account)
+	require.NoError(t, err)
+	require.Zero(t, used)
+	t.Logf("removed while streaming: sends=%d blocked=503/503 first_debit=%s estimated=%.8f total=%s; restored receipt unchanged", f.sends.Load()-probes, debit, purchase, total)
 }
 
 func TestProcurementAutomaticMembershipNativeStartExpiry(t *testing.T) {
@@ -500,4 +723,60 @@ func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover, partial
 		require.NoError(t, os.WriteFile(path, raw, 0600))
 	}
 	require.EqualValues(t, 3, sends.Load())
+}
+
+func TestProcurementAutomaticMembershipRespectsPerformanceAndManualClose(t *testing.T) {
+	f := newAutomaticMembershipFixture(t)
+	ctx := t.Context()
+	maintenance := assertions.Type[service.ProcurementMembershipMaintainer](t, f.repo)
+	performance := repository.NewAccountPerformanceRepository(f.db, nil, &config.Config{})
+	accounts := repository.NewAccountRepository(f.client, f.db, nil)
+	manual := accounttimer.WithManualIntent(ctx, 9)
+	exec := func(q string) { t.Helper(); _, err := f.db.ExecContext(ctx, q, f.account); require.NoError(t, err) }
+	t.Cleanup(func() {
+		for _, table := range []string{"account_schedulable_timer_audit", "account_schedulable_timers", "account_performance_events", "account_performance_monitors"} {
+			_, _ = f.db.Exec(`DELETE FROM `+table+` WHERE account_id=$1`, f.account)
+		}
+	})
+	otherGroups := func() string {
+		t.Helper()
+		var raw string
+		require.NoError(t, f.db.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(m) ORDER BY group_id),'[]')::text FROM account_groups m WHERE account_id=$1 AND group_id<>$2`, f.account, f.group).Scan(&raw))
+		return raw
+	}
+	others := otherGroups()
+	require.NotEqual(t, "[]", others)
+	check := func(on, paused, pending, owned bool) {
+		t.Helper()
+		require.NoError(t, maintenance.ReconcileProcurementMemberships(ctx, f.channels.ProcurementComponentPrice))
+		var current, held, scheduled, member bool
+		require.NoError(t, f.db.QueryRowContext(ctx, `SELECT a.schedulable,COALESCE(m.paused,false),
+ EXISTS(SELECT FROM account_schedulable_timers WHERE account_id=a.id AND status='pending'),
+ EXISTS(SELECT FROM account_groups WHERE account_id=a.id AND group_id=$2)
+ FROM accounts a LEFT JOIN account_performance_monitors m ON m.account_id=a.id WHERE a.id=$1`, f.account, f.group).Scan(&current, &held, &scheduled, &member))
+		require.Equal(t, []bool{on, paused, pending, owned}, []bool{current, held, scheduled, member}, "switch, performance, timer, membership")
+		require.Equal(t, others, otherGroups())
+		require.EqualValues(t, 3, f.sends.Load())
+	}
+	check(true, false, false, true)
+	exec(`INSERT INTO account_performance_monitors(account_id,config,revision,paused,pause_generation) VALUES($1,'{"enabled":true}',1,true,1)`)
+	check(true, true, false, false)
+	require.NoError(t, accounts.SetSchedulable(manual, f.account, false))
+	exec(`INSERT INTO account_schedulable_timers(account_id,action,version,execute_at,timezone,requested_by,status,next_attempt_at) VALUES($1,'open',1,now()+interval '1 day','UTC',9,'pending',now()+interval '1 day')`)
+	require.NoError(t, performance.Release(ctx, f.account, 1, 1, 9))
+	require.ErrorIs(t, performance.Release(ctx, f.account, 1, 1, 9), service.ErrPerformanceConflict)
+	check(false, false, true, false)
+	exec(`UPDATE account_performance_monitors SET paused=true, config='{"enabled":true}',revision=3,pause_generation=2 WHERE account_id=$1`)
+	require.ErrorIs(t, performance.Release(ctx, f.account, 3, 1, 9), service.ErrPerformanceConflict)
+	check(false, true, true, false)
+	require.NoError(t, accounts.SetSchedulable(manual, f.account, true))
+	check(true, true, false, false)
+	require.NoError(t, performance.Release(ctx, f.account, 3, 2, 9))
+	check(true, false, false, true)
+	var scope string
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT allowed_models::text FROM account_groups WHERE account_id=$1 AND group_id=$2 AND ownership->>'kind'='procurement'`, f.account, f.group).Scan(&scope))
+	require.JSONEq(t, `["gpt-6-astra"]`, scope)
+	events, err := performance.Events(ctx, f.account)
+	require.NoError(t, err)
+	require.Len(t, events, 2)
 }

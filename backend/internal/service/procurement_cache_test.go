@@ -646,6 +646,56 @@ func TestProcurementSessionBindingScope(t *testing.T) {
 	}
 }
 
+func TestProcurementFixedSourceSessionBinding(t *testing.T) {
+	const session = "fixed-source"
+	const key = "openai:" + session
+	for _, scenario := range []string{"new", "existing", "newer-success", "canceled", "other-group", "cache-takeover", "encrypted-history"} {
+		t.Run(scenario, func(t *testing.T) {
+			groupID := int64(7)
+			cache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{}}
+			svc := &OpenAIGatewayService{cache: cache}
+			group := profitControlTestGroup(groupID, 0, 0)
+			group.ProcurementPolicy = procurementCachePolicy()
+			group.ProcurementPolicy.SourceGroupIDs = []int64{9}
+			if scenario != "cache-takeover" && scenario != "encrypted-history" {
+				group.ProcurementPolicy.Cache = &domain.ProcurementCacheRequirement{Mode: "not_required"}
+			}
+			if scenario == "existing" || scenario == "cache-takeover" || scenario == "encrypted-history" {
+				cache.sessionBindings[key] = 1
+			}
+			ctx := billingCandidateContext(t, svc, group, `{"model":"gpt-fixture","stream":true,"input":"fixture"}`)
+			if scenario == "other-group" {
+				other := groupID + 1
+				ctx = svc.WithOpenAISessionBinding(ctx, &other, session)
+				require.False(t, openAISessionBindingDeferred(ctx, &other, session))
+				return
+			}
+			if scenario == "encrypted-history" {
+				ctx = WithOpenAIEncryptedReasoningAffinity(ctx, []byte(`{"input":[{"type":"reasoning","encrypted_content":"fixture"}]}`))
+			}
+			original := cache.sessionBindings[key]
+			ctx = svc.WithOpenAISessionBinding(ctx, &groupID, session)
+			require.True(t, openAISessionBindingDeferred(ctx, &groupID, session))
+			require.NoError(t, svc.BindStickySessionAfterProfitAdmission(ctx, &groupID, session, 2))
+			require.Equal(t, original, cache.sessionBindings[key])
+			want := int64(2)
+			switch scenario {
+			case "existing", "encrypted-history":
+				want = original // Source approval alone does not permit takeover.
+			case "newer-success":
+				cache.sessionBindings[key], want = 3, 3
+			case "canceled":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+				want = 0
+			}
+			require.NoError(t, svc.BindOpenAISessionAfterSuccess(ctx, &groupID, session, 2))
+			require.Equal(t, want, cache.sessionBindings[key])
+		})
+	}
+}
+
 func TestProcurementSessionBindingSuccessAndRaces(t *testing.T) {
 	for _, scenario := range []string{"new", "takeover", "failed", "canceled", "newer-success", "no-longer-cache", "wrong-group", "unknown-owner"} {
 		t.Run(scenario, func(t *testing.T) {

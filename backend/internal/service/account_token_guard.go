@@ -21,9 +21,8 @@ import (
 // 智能运维 → 凭证守护：账号令牌巡检 / 自动重登 / 错误态自愈。
 //
 // 巡检：用账号当前 access_token 调测活接口，区分「令牌失效 / 正常 / 临时异常」。
-// 修复：令牌失效 → 用配置里的邮箱+密码+2FA 重新登录，写回新凭据并恢复调度；
-// 探活正常但账号仍处于 error 态 → 清除错误态并恢复调度（避免禁用死锁）。
-const accountTokenGuardSettingsKey = "account_token_guard_config_v1"
+// 修复：按配置重登或清除错误，是否打开调度由单独的开关决定。
+const legacyTokenGuardSettingsKey = "account_token_guard_config_v1"
 
 const (
 	AccountTokenGuardProbeOK        = "ok"
@@ -165,8 +164,6 @@ type AccountTokenGuardRepository interface {
 type accountTokenGuardAccounts interface {
 	GetByID(ctx context.Context, id int64) (*Account, error)
 	ListAllWithFilters(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]Account, error)
-	ClearError(ctx context.Context, id int64) error
-	SetSchedulable(ctx context.Context, id int64, schedulable bool) error
 }
 
 type accountTokenGuardOperationsAccounts interface {
@@ -364,8 +361,17 @@ func (s *AccountTokenGuardService) GetConfig(ctx context.Context) (AccountTokenG
 }
 
 func (s *AccountTokenGuardService) getConfigLocked(ctx context.Context) (AccountTokenGuardConfig, error) {
+	cfg, err := loadAccountTokenGuardConfig(ctx, s.settings)
+	if err == nil {
+		s.config.Store(cfg)
+	}
+	return cfg, err
+}
+
+// A saved-settings review must not update a running guard's configuration.
+func loadAccountTokenGuardConfig(ctx context.Context, settings SettingRepository) (AccountTokenGuardConfig, error) {
 	cfg := defaultAccountTokenGuardConfig()
-	raw, err := s.settings.GetValue(ctx, accountTokenGuardSettingsKey)
+	raw, err := settings.GetValue(ctx, legacyTokenGuardSettingsKey)
 	if err != nil && !errors.Is(err, ErrSettingNotFound) {
 		return cfg, err
 	}
@@ -375,11 +381,21 @@ func (s *AccountTokenGuardService) getConfigLocked(ctx context.Context) (Account
 		}
 	}
 	cfg = normalizeAccountTokenGuardConfig(cfg)
-	if err := ValidateAccountTokenGuardConfig(cfg); err != nil {
-		return cfg, err
+	return cfg, ValidateAccountTokenGuardConfig(cfg)
+}
+
+// GuardRestoreScope returns only the risk and scope of automatic recovery.
+// Even without auto-login, a healthy probe can clear an error and reopen a
+// switch. Do not expose the config or its validation error in account reviews.
+func (s *SettingService) GuardRestoreScope(ctx context.Context) (groups []int64, warning string) {
+	cfg, err := loadAccountTokenGuardConfig(ctx, s.settingRepo)
+	if err != nil {
+		return nil, "unknown"
 	}
-	s.config.Store(cfg)
-	return cfg, nil
+	if !cfg.Enabled || !cfg.RestoreSchedulable {
+		return nil, ""
+	}
+	return cfg.GroupIDs, "possible"
 }
 
 func (s *AccountTokenGuardService) SaveConfig(ctx context.Context, cfg AccountTokenGuardConfig) (AccountTokenGuardConfig, error) {
@@ -397,7 +413,7 @@ func (s *AccountTokenGuardService) saveConfigLocked(ctx context.Context, cfg Acc
 	if err != nil {
 		return cfg, err
 	}
-	if err := s.settings.Set(ctx, accountTokenGuardSettingsKey, string(raw)); err != nil {
+	if err := s.settings.Set(ctx, legacyTokenGuardSettingsKey, string(raw)); err != nil {
 		return cfg, err
 	}
 	s.config.Store(cfg)
@@ -712,10 +728,8 @@ func (s *AccountTokenGuardService) runCycle(ctx context.Context, manual bool, jo
 		}
 		account := &accounts[index]
 		result := results[index]
-		state := AccountTokenGuardState{AccountID: account.ID, AccountName: account.Name, AccountStatus: account.Status, Schedulable: account.Schedulable}
-		if previous, ok := existing[account.ID]; ok {
-			state = previous
-		}
+		state := existing[account.ID]
+		state.AccountID = account.ID
 		state.ProbeState = result.State
 		state.ProbeDetail = result.Detail
 		state.LatencyMS = result.LatencyMS
@@ -732,20 +746,18 @@ func (s *AccountTokenGuardService) runCycle(ctx context.Context, manual bool, jo
 			state.FailStreak = 0
 			if account.Status == StatusError {
 				fixCtx, cancelFix := context.WithTimeout(runParent, time.Minute)
-				recovered := s.recoverState(fixCtx, account, cfg)
+				observed, fixErr := s.recoverState(fixCtx, account, cfg.RestoreSchedulable)
 				cancelFix()
-				if recovered {
+				resultText := state.repairResult(observed, "已清除错误")
+				state.LastFixAt = &now
+				state.LastFixAction = "状态自愈"
+				if fixErr == nil {
 					stats.StateFixed++
-					state.LastFixAt = &now
-					state.LastFixAction = "状态自愈"
-					state.LastFixResult = "清除错误态并恢复调度"
-					markGuardStateRecovered(&state, cfg)
-					s.recordEvent(cycleCtx, account, AccountTokenGuardEventStateFixed, "探活正常但账号处于 error 态，已清除错误并恢复调度", result.LatencyMS)
-					s.notify(cfg, "凭证守护：已恢复账号调度", fmt.Sprintf("%s(#%d) 令牌有效但被禁用，已自动恢复调度", account.Name, account.ID), cfg.NotifyOnFix)
+					state.LastFixResult = resultText
+					s.recordEvent(cycleCtx, account, AccountTokenGuardEventStateFixed, resultText, result.LatencyMS)
+					s.notify(cfg, "凭证守护：账号修复结果", fmt.Sprintf("%s(#%d) %s", account.Name, account.ID, resultText), cfg.NotifyOnFix)
 				} else {
 					stats.Failed++
-					state.LastFixAt = &now
-					state.LastFixAction = "状态自愈"
 					state.LastFixResult = "恢复失败"
 					s.recordEvent(cycleCtx, account, AccountTokenGuardEventStateFail, "探活正常但账号 error 态恢复失败", result.LatencyMS)
 					s.notify(cfg, "凭证守护：状态恢复失败", fmt.Sprintf("%s(#%d) 错误态恢复失败，请检查日志", account.Name, account.ID), cfg.NotifyOnFail)
@@ -759,8 +771,9 @@ func (s *AccountTokenGuardService) runCycle(ctx context.Context, manual bool, jo
 				// Login may take much longer than probing. Give each repair its
 				// own budget, while retaining job cancellation and service Stop.
 				fixCtx, cancelFix := context.WithTimeout(runParent, 25*time.Minute)
-				action, fixErr := s.reloginAccount(fixCtx, cfg, account)
+				observed, fixErr := s.reloginAccount(fixCtx, cfg, account)
 				cancelFix()
+				action := state.repairResult(observed, "已重登")
 				if fixErr != nil {
 					stats.Failed++
 					state.LastFixAt = &now
@@ -776,9 +789,8 @@ func (s *AccountTokenGuardService) runCycle(ctx context.Context, manual bool, jo
 					state.LastFixResult = action
 					state.ProbeState = AccountTokenGuardProbeOK
 					state.ProbeDetail = `{"code":"relogin_ok"}`
-					markGuardStateRecovered(&state, cfg)
 					s.recordEvent(cycleCtx, account, AccountTokenGuardEventReloginOK, action, 0)
-					s.notify(cfg, "凭证守护：已自动重登", fmt.Sprintf("%s(#%d) 已重登并恢复调度", account.Name, account.ID), cfg.NotifyOnFix)
+					s.notify(cfg, "凭证守护：已自动重登", fmt.Sprintf("%s(#%d) %s", account.Name, account.ID, action), cfg.NotifyOnFix)
 				}
 			}
 		default:
@@ -848,6 +860,13 @@ func (s *AccountTokenGuardService) finishCycle(started time.Time, stats AccountT
 	s.stateMu.Unlock()
 }
 
+// LegacyGuardEligible is shared by the rotation and account-impact review.
+// Credential Operations owns every enrolled account, even while paused.
+func (a *Account) LegacyGuardEligible(managed bool) bool {
+	return !managed && a.IsOAuth() && a.Platform == PlatformOpenAI && !a.IsShadow() &&
+		(a.Status == StatusActive || a.Status == StatusError)
+}
+
 func (s *AccountTokenGuardService) listAccounts(ctx context.Context, cfg AccountTokenGuardConfig) ([]Account, error) {
 	managed, err := s.credentialOperationsAccounts(ctx)
 	if err != nil {
@@ -856,8 +875,7 @@ func (s *AccountTokenGuardService) listAccounts(ctx context.Context, cfg Account
 	seen := map[int64]bool{}
 	out := make([]Account, 0, 32)
 	appendAccount := func(account Account) {
-		if seen[account.ID] || managed[account.ID] || !account.IsOAuth() || account.Platform != PlatformOpenAI || account.IsShadow() ||
-			(account.Status != StatusActive && account.Status != StatusError) {
+		if seen[account.ID] || !account.LegacyGuardEligible(managed[account.ID]) {
 			return
 		}
 		seen[account.ID] = true
@@ -986,13 +1004,10 @@ func (s *AccountTokenGuardService) ReloginAccount(ctx context.Context, accountID
 	if err != nil || account == nil {
 		return "", errors.New("账号不存在")
 	}
-	action, fixErr := s.reloginAccount(ctx, cfg, account)
+	observed, fixErr := s.reloginAccount(ctx, cfg, account)
 	now := time.Now()
 	state := s.loadState(ctx, account)
-	state.AccountID = account.ID
-	state.AccountName = account.Name
-	state.AccountStatus = account.Status
-	state.Schedulable = account.Schedulable
+	action := state.repairResult(observed, "已重登")
 	state.LastFixAt = &now
 	state.LastFixAction = "手动重登"
 	if fixErr != nil {
@@ -1005,7 +1020,6 @@ func (s *AccountTokenGuardService) ReloginAccount(ctx context.Context, accountID
 	state.ProbeState = AccountTokenGuardProbeOK
 	state.ProbeDetail = "手动重登成功"
 	state.LastFixResult = action
-	markGuardStateRecovered(&state, cfg)
 	_ = s.repo.UpsertState(ctx, state)
 	s.recordEvent(ctx, account, AccountTokenGuardEventReloginOK, "手动重登: "+action, 0)
 	return action, nil
@@ -1027,40 +1041,53 @@ func (s *AccountTokenGuardService) credentialOperationsAccounts(ctx context.Cont
 	return managed, nil
 }
 
-func markGuardStateRecovered(state *AccountTokenGuardState, cfg AccountTokenGuardConfig) {
-	state.AccountStatus = StatusActive
-	if cfg.RestoreSchedulable {
-		state.Schedulable = true
+// Preserve the last confirmed account values even when the subsequent switch
+// fails. A requested switch is not a receipt or a promise of availability.
+func (state *AccountTokenGuardState) repairResult(observed *Account, action string) string {
+	if observed == nil {
+		return ""
 	}
+	state.AccountStatus, state.Schedulable = observed.Status, observed.Schedulable
+	if observed.Schedulable {
+		return action + "，调度开关已开"
+	}
+	return action + "，调度开关已关"
 }
 
-func (s *AccountTokenGuardService) recoverState(ctx context.Context, account *Account, cfg AccountTokenGuardConfig) bool {
-	if _, err := s.admin.ClearAccountError(ctx, account.ID); err != nil {
-		slog.Warn("account_token_guard_clear_error_failed", "account_id", account.ID, "error", err)
-		return false
+func (s *AccountTokenGuardService) recoverState(ctx context.Context, account *Account, restore bool) (*Account, error) {
+	current, err := s.admin.ClearAccountError(ctx, account.ID)
+	if err != nil {
+		return nil, fmt.Errorf("清除错误态失败: %w", err)
 	}
-	if cfg.RestoreSchedulable {
-		if _, err := s.admin.SetAccountSchedulable(ctx, account.ID, true); err != nil {
-			slog.Warn("account_token_guard_set_schedulable_failed", "account_id", account.ID, "error", err)
-			return false
+	if current == nil || current.ID != account.ID {
+		return nil, errors.New("账号状态待核")
+	}
+	if restore {
+		updated, err := s.admin.SetAccountSchedulable(ctx, account.ID, true)
+		if err != nil {
+			return current, fmt.Errorf("恢复调度失败: %w", err)
 		}
+		if updated == nil || updated.ID != account.ID {
+			return current, errors.New("调度开关待核")
+		}
+		current = updated
 	}
 	if s.invalidator != nil {
 		if err := s.invalidator.InvalidateToken(ctx, account); err != nil {
 			slog.Warn("account_token_guard_invalidate_token_failed", "account_id", account.ID, "error", err)
 		}
 	}
-	return true
+	return current, nil
 }
 
-func (s *AccountTokenGuardService) reloginAccount(ctx context.Context, cfg AccountTokenGuardConfig, account *Account) (string, error) {
+func (s *AccountTokenGuardService) reloginAccount(ctx context.Context, cfg AccountTokenGuardConfig, account *Account) (*Account, error) {
 	entry, ok := findGuardReloginAccount(cfg, account.Name)
 	if !ok {
-		return "自动重登", errors.New("缺少该账号的重登凭据，请在凭证守护页面补充")
+		return nil, errors.New("缺少该账号的重登凭据，请在凭证守护页面补充")
 	}
 	credential, err := s.relogin(ctx, cfg, entry)
 	if err != nil {
-		return "自动重登", err
+		return nil, err
 	}
 	payload := make(map[string]any, len(account.Credentials)+len(credential))
 	for key, value := range account.Credentials {
@@ -1077,28 +1104,13 @@ func (s *AccountTokenGuardService) reloginAccount(ctx context.Context, cfg Accou
 		input.Extra["openai_excel_bps"] = false
 	}
 	if _, err := s.admin.UpdateAccount(ctx, account.ID, input); err != nil {
-		return "自动重登", fmt.Errorf("写回凭据失败: %w", err)
+		return nil, fmt.Errorf("写回凭据失败: %w", err)
 	}
-	action := "重登并写回新凭据"
 	refreshed, err := s.accounts.GetByID(ctx, account.ID)
-	if err != nil || refreshed == nil {
+	if err != nil || refreshed == nil || refreshed.ID != account.ID {
 		refreshed = account
 	}
-	if _, err := s.admin.ClearAccountError(ctx, account.ID); err != nil {
-		return action, fmt.Errorf("清除错误态失败: %w", err)
-	}
-	if cfg.RestoreSchedulable {
-		if _, err := s.admin.SetAccountSchedulable(ctx, account.ID, true); err != nil {
-			return action, fmt.Errorf("恢复调度失败: %w", err)
-		}
-		action += "、恢复调度"
-	}
-	if s.invalidator != nil {
-		if err := s.invalidator.InvalidateToken(ctx, refreshed); err != nil {
-			slog.Warn("account_token_guard_relogin_invalidate_failed", "account_id", account.ID, "error", err)
-		}
-	}
-	return action, nil
+	return s.recoverState(ctx, refreshed, cfg.RestoreSchedulable)
 }
 
 func findGuardReloginAccount(cfg AccountTokenGuardConfig, accountName string) (AccountTokenGuardReloginAccount, bool) {

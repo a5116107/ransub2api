@@ -56,3 +56,14 @@ func TestProcurementSourceMappingStateCommandsRequireRevisionAndConfirmation(t *
 	require.Error(t, json.Unmarshal([]byte(`{"version":1,"expected_revision":9007199254740991,"name":"Supplier","confirm":true}`), &rename))
 	require.NoError(t, json.Unmarshal([]byte(`{"version":1,"expected_revision":2,"name":"Supplier","confirm":true}`), &rename))
 }
+
+func TestProcurementSourceMappingRequiresExplicitJoinReview(t *testing.T) {
+	base := `{"version":1,"site_code":"site-a","site_name":"Site A","platform":"openai","external_group_id":"fixed","local_group_id":42,"account_id":7,"confirm":true,`
+	review := `"expected_registration":"` + strings.Repeat("a", 64) + `"`
+	var c ProcurementSourceMappingCommand
+	require.NoError(t, json.Unmarshal([]byte(base+review+`,"join_local_group":true,"confirm_mixed_channel_risk":true}`), &c))
+	require.True(t, c.JoinLocalGroup && c.ConfirmMixedChannelRisk)
+	for _, extra := range []string{`"join_local_group":true`, `"expected_registration":""`, `"expected_registration":null`, `"expected_registration":"1"`, review + `,"join_local_group":null`, review + `,"join_local_group":true,"enabled":false`, review + `,"confirm_mixed_channel_risk":true`, review + `,` + review} {
+		require.Error(t, json.Unmarshal([]byte(base+extra+`}`), &c), extra)
+	}
+}

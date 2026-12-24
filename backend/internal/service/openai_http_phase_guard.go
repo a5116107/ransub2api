@@ -97,6 +97,8 @@ func (e *openAIHTTPPhaseTimeout) Unwrap() error {
 	return context.DeadlineExceeded
 }
 
+var errOpenAISubmissionUncertain = errors.New("upstream execution unknown after submission; request not replayed")
+
 // ResponseHeaderTimeout starts after upload. A timeout at that point cannot
 // prove upstream stopped executing. Track writes without adding another timer,
 // and reuse the terminal phase-error path across every HTTP gateway adapter.
@@ -124,7 +126,14 @@ func guardOpenAIResponseHeaderTimeout(req *http.Request, account *Account) (*htt
 		var timeout net.Error
 		if errors.As(err, &timeout) && timeout.Timeout() &&
 			(submitted.Load() || strings.Contains(err.Error(), "timeout awaiting response headers")) {
-			return &openAIHTTPPhaseTimeout{phase: "response_header_timeout", cause: err}
+			err = &openAIHTTPPhaseTimeout{phase: "response_header_timeout", cause: err}
+		} else if !submitted.Load() {
+			return err
+		}
+		// A lost connection before headers is just as ambiguous as a timeout.
+		// Preserve the original cause for reset detection and health reporting.
+		if openAIFixedSourceGate(req.Context()) != nil {
+			return errors.Join(errOpenAISubmissionUncertain, err)
 		}
 		return err
 	}
@@ -315,7 +324,7 @@ func handleOpenAIHTTPPhaseError(c *gin.Context, account *Account, err error) err
 		return err
 	}
 	StopOpenAICompactSSEKeepaliveCommitted(c)
-	if phaseErr.phase == "response_header_timeout" && !IsResponseCommitted(c) {
+	if phaseErr.phase == "response_header_timeout" && !errors.Is(err, errOpenAISubmissionUncertain) && !IsResponseCommitted(c) {
 		written := c.Writer.Written()
 		// A heartbeat commits the wire status, not the request outcome. Retain
 		// this attempt above; only exhaustion or a terminal stream failure may

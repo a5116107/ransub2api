@@ -9,6 +9,7 @@ import type { AccountListItem, UpstreamBillingProbeSnapshot } from '@/types'
 import DataTable from '@/components/common/DataTable.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
 import { useNewFeatureNoticeStore } from '@/stores/newFeatureNotices'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import type { User } from '@/types'
@@ -232,19 +233,194 @@ describe('AccountsView automatic declaration refresh', () => {
     expect(requests.some(request => /probe$|upstream-billing-rates|\/accounts\/\d+$/.test(request.url ?? ''))).toBe(false)
   })
 
-  it('does not start the dormant five-minute reader while an automatic list is pending', async () => {
+  it('does not start an independent compact billing read while an automatic list is pending', async () => {
     const view = await mountView()
     const pending = holdNext('/admin/accounts', pageData())
     await tick()
     await vi.advanceTimersByTimeAsync(300_000)
     await flushPromises()
-    // useIntervalFn(..., { immediate: false }) is never resumed for this reader.
-    // Do not fabricate an unreachable five-minute response race in the test.
+    // The account list owns the automatic refresh cadence; there is no separate
+    // compact billing reader to race with the pending list response.
     expect(requests.filter(request => request.url === '/admin/accounts')).toHaveLength(2)
     expect(requests.filter(request => request.url === '/admin/accounts/upstream-billing-rates')).toHaveLength(0)
     expect(view.findAll('[data-row-id]')).toHaveLength(2)
     pending.complete()
     await flushPromises()
+  })
+
+  it('keeps a new group rejection when the prior compact read arrives late, and clears it on recovery', async () => {
+    rows = rows.map(row => ({ ...row, extra: { upstream_billing_probe: snapshot(0.5) } }))
+    const view = await mountView(true)
+    const read = (second: UpstreamBillingProbeSnapshot) => ({
+      items: [{ account_id: 41, snapshot: snapshot(0.7) }, { account_id: 42, snapshot: second }], total, page: 1, page_size: 20
+    })
+    const probe = async (id: number, value: UpstreamBillingProbeSnapshot) => {
+      overrides.set(`/admin/accounts/${id}/upstream-billing-probe`, async config => reply(config, { account_id: id, snapshot: value }))
+      await view.get(`[data-row-id="${id}"] [data-testid="upstream-billing-probe"]`).trigger('click')
+      await flushPromises()
+    }
+    const old = holdNext('/admin/accounts/upstream-billing-rates', read(snapshot(0.5)))
+    await probe(41, snapshot(0.7))
+    const failed = { ...snapshot(0.5), status: 'failed' as const, last_error: 'group_selection_unconfirmed' }
+    overrides.set('/admin/accounts/upstream-billing-rates', async config => reply(config, read(failed)))
+    await probe(42, failed)
+    old.complete()
+    await flushPromises()
+    const rates = () => view.findAll('[data-testid="upstream-billing-rate"]').map(cell => cell.text())
+    expect(rates()).toEqual(['0.70x', '分组未确认'])
+    expect(old.config().signal?.aborted).toBe(true)
+    expect(useAppStore().toasts.at(-1)?.message).toContain('分组')
+    overrides.set('/admin/accounts/upstream-billing-rates', async config => reply(config, read(snapshot(0.8))))
+    await probe(42, snapshot(0.8))
+    expect(rates()).toEqual(['0.70x', '0.80x'])
+    expect(requests.filter(r => r.url?.endsWith('upstream-billing-rates'))).toHaveLength(3)
+  })
+
+  it('counts each selected account once and preserves a delayed quote without repeating the batch', async () => {
+    rows = rows.map(row => ({ ...row, extra: { upstream_billing_probe: snapshot(0.5) } }))
+    const view = await mountView(true)
+    const failed = { ...snapshot(0.5), status: 'failed', last_error: 'group_selection_unconfirmed' }
+    const deferred = { reason: 'request_limit', scope: 'global_day', retry_at: '2026-11-05T00:00:00Z' }
+    const path = '/admin/accounts/upstream-billing-probe/batch'
+    const pending = holdNext(path, { results: [{ account_id: 42, deferred }, { account_id: 41, snapshot: failed }] })
+    overrides.set('/admin/accounts/upstream-billing-rates', async config => reply(config, {
+      items: [{ account_id: 41, snapshot: failed }, { account_id: 42, snapshot: snapshot(0.5), deferred }], total, page: 1, page_size: 20
+    }))
+    for (const id of [41, 42]) await view.get(`[data-row-id="${id}"] input[type="checkbox"]`).setValue(true)
+    const batch = view.findAll('button').find(b => b.text() === '探测上游倍率与余额')!
+    await batch.trigger('click'); await flushPromises()
+    expect.soft(batch.attributes('disabled')).toBeDefined()
+    pending.complete(); await flushPromises()
+    expect(batch.attributes('disabled')).toBeUndefined()
+    expect(useAppStore().toasts.at(-1)?.message).toBe('倍率：已查到 0，待核 1，延期 1')
+    expect(view.get('[data-row-id="41"] [data-testid="upstream-billing-rate"]').text()).toBe('分组未确认')
+    expect(view.get('[data-row-id="42"] [data-testid="upstream-billing-rate"]').text()).toBe('0.50x')
+    expect(view.get('[data-row-id="42"] [data-testid="upstream-billing-deferral"]').text()).toContain('检测已延期')
+    expect(requests.filter(r => r.method === 'post' && r.url === path)).toHaveLength(1)
+
+    // A missing result, duplicate or an unrequested account must never fill another row.
+    overrides.set(path, async config => reply(config, { results: [41, 41, 99].map(account_id => ({ account_id, snapshot: snapshot(1) })) }))
+    await batch.trigger('click'); await flushPromises()
+    expect(useAppStore().toasts.at(-1)?.message).toBe('倍率：已查到 0，待核 2，延期 0')
+    expect(view.get('[data-row-id="41"] [data-testid="upstream-billing-rate"]').text()).toBe('分组未确认')
+    expect(requests.filter(r => r.url?.endsWith('upstream-billing-rates'))).toHaveLength(1)
+    rows = rows.map(row => ({ ...row, extra: { upstream_billing_probe: row.id === 41 ? { ...failed, status: 'failed' as const } : snapshot(0.5) } }))
+    listRevision++
+    await vi.advanceTimersByTimeAsync(21_000); await flushPromises()
+    expect(view.find('[data-testid="upstream-billing-deferral"]').exists()).toBe(false)
+  })
+
+  it('ignores the wrong account, missing rate and late previous page; a delay alone keeps the saved rate', async () => {
+    total = 60
+    rows = rows.map(row => ({ ...row, extra: { upstream_billing_probe: snapshot(0.5) } }))
+    const view = await mountView(true)
+    const path = '/admin/accounts/41/upstream-billing-probe'
+    const click = async () => {
+      await view.get('[data-row-id="41"] [data-testid="upstream-billing-probe"]').trigger('click')
+      await flushPromises()
+    }
+    for (const result of [{ account_id: 42, snapshot: snapshot(0.1) }, { account_id: 41, snapshot: { status: 'ok' } }]) {
+      overrides.set(path, async config => reply(config, result))
+      await click()
+      expect(view.findAll('[data-testid="upstream-billing-rate"]').map(cell => cell.text())).toEqual(['0.50x', '0.50x'])
+      expect(useAppStore().toasts.at(-1)?.message).toContain('未查到上游倍率')
+    }
+    overrides.set(path, async config => reply(config, { account_id: 41, deferred: { reason: 'request_limit', scope: 'global_day' } }))
+    await click()
+    expect(view.get('[data-row-id="41"] [data-testid="upstream-billing-deferral"]').text()).toContain('检测已延期')
+    expect(view.get('[data-row-id="41"] [data-testid="upstream-billing-rate"]').text()).toBe('0.50x')
+    const pending = holdNext(path, { account_id: 41, snapshot: { ...snapshot(1), status: 'failed', last_error: 'group_selection_unconfirmed' } })
+    await click()
+    rows = [account(61)]
+    await view.get(`button[aria-label="${i18n.global.t('pagination.next')}"]`).trigger('click')
+    await flushPromises()
+    const before = useAppStore().toasts.length
+    pending.complete(); await flushPromises()
+    expect(view.findAll('[data-row-id]').map(row => row.attributes('data-row-id'))).toEqual(['61'])
+    expect(useAppStore().toasts).toHaveLength(before)
+    expect(requests.filter(r => r.url === path)).toHaveLength(4)
+    expect(requests.some(r => r.url?.endsWith('upstream-billing-rates'))).toBe(false)
+  })
+
+  it('does not count an expired quote, an empty group or conflicting success and delay as a returned rate', async () => {
+    rows[0] = { ...account(41), extra: { upstream_billing_probe: snapshot(0.5) } }
+    const view = await mountView(true)
+    const path = '/admin/accounts/41/upstream-billing-probe'
+    for (const result of [
+      { snapshot: { ...snapshot(0.1), fresh_until: '2026-11-04T00:00:30Z' } },
+      { snapshot: { ...snapshot(0.1), fresh_until: '2027-02-30T00:00:00Z' } },
+      { snapshot: { ...snapshot(0.1), data: { billing_mode: 'multi_group', groups: [null] } } },
+      { snapshot: snapshot(0.1), deferred: { reason: 'request_limit', scope: 'global_day' } }
+    ]) {
+      overrides.set(path, async config => reply(config, { account_id: 41, ...result }))
+      await view.get('[data-row-id="41"] [data-testid="upstream-billing-probe"]').trigger('click')
+      await flushPromises()
+      expect(view.get('[data-row-id="41"] [data-testid="upstream-billing-rate"]').text()).toBe('0.50x')
+      expect(useAppStore().toasts.at(-1)?.message).toContain('未查到上游倍率')
+    }
+    expect(requests.some(r => r.url?.endsWith('upstream-billing-rates'))).toBe(false)
+  })
+
+  it('separates an observed rejection from a balance-only delay, without reviving the old quote', async () => {
+    rows[0] = { ...account(41), extra: { upstream_billing_probe: snapshot(0.5) } }
+    const view = await mountView(true)
+    const deferred = { reason: 'request_limit', scope: 'global_day', retry_at: '2026-11-05T00:00:00Z' }
+    const failed = { ...snapshot(0.5), status: 'failed', last_error: 'group_selection_unconfirmed',
+      balance: { status: 'failed', last_attempt_at: '2026-11-01T00:00:00Z' } }
+    overrides.set('/admin/accounts/upstream-billing-probe/batch', async config => reply(config, {
+      results: [{ account_id: 41, snapshot: failed, deferred }, { account_id: 42, deferred }]
+    }))
+    overrides.set('/admin/accounts/upstream-billing-rates', async config => reply(config, {
+      items: [{ account_id: 41, snapshot: failed, deferred }, { account_id: 42, snapshot: null, deferred }], total, page: 1, page_size: 20
+    }))
+    for (const id of [41, 42]) await view.get(`[data-row-id="${id}"] input[type="checkbox"]`).setValue(true)
+    await view.findAll('button').find(b => b.text() === '探测上游倍率与余额')!.trigger('click')
+    await flushPromises()
+    expect(useAppStore().toasts.slice(-2).map(t => t.message)).toEqual(['倍率：已查到 0，待核 1，延期 1', '另有 1 个账号的余额查询延期'])
+    expect(view.get('[data-row-id="41"] [data-testid="upstream-billing-rate"]').text()).toBe('分组未确认')
+    expect(requests.filter(r => r.url?.endsWith('upstream-billing-rates'))).toHaveLength(1)
+  })
+
+  it('does not attach an old quote or delay to a newly configured connection during a refresh', async () => {
+    rows[0] = { ...account(41), extra: { upstream_billing_probe: snapshot(0.5) } }
+    const view = await mountView(true)
+    const path = '/admin/accounts/41/upstream-billing-probe'
+    for (const response of [{ deferred: { reason: 'request_limit', scope: 'global_day' } }, { snapshot: snapshot(0.1) }]) {
+      const pending = holdNext(path, { account_id: 41, ...response })
+      await view.get('[data-row-id="41"] [data-testid="upstream-billing-probe"]').trigger('click')
+      await flushPromises()
+      const compact = holdNext('/admin/accounts/upstream-billing-rates', {
+        items: [41, 42].map(account_id => ({ account_id, snapshot: null, deferred: null })), total, page: 1, page_size: 20
+      })
+      rows[0] = { ...account(41), credentials: { base_url: `https://fixture-${++listRevision}.invalid` } }
+      await tick()
+      pending.complete(); await flushPromises()
+      const row = view.get('[data-row-id="41"]')
+      expect(row.get('[data-testid="upstream-billing-rate"]').text()).toBe('未探测')
+      expect(row.find('[data-testid="upstream-billing-deferral"]').exists()).toBe(false)
+      compact.complete(); await flushPromises()
+    }
+  })
+
+  it('separates a missing balance from successful rates, and reloads the page on duplicate compact IDs', async () => {
+    const view = await mountView(true)
+    const success = { ...snapshot(0.2), balance: { status: 'failed' as const, last_attempt_at: '' } }
+    const unsupported = { ...snapshot(0.1), status: 'unsupported' as const }
+    rows = [{ ...account(41), extra: { upstream_billing_probe: success } }, { ...account(42), extra: { upstream_billing_probe: unsupported } }]
+    overrides.set('/admin/accounts/upstream-billing-probe/batch', async config => reply(config, {
+      results: [{ account_id: 42, snapshot: unsupported }, { account_id: 41, snapshot: success }]
+    }))
+    overrides.set('/admin/accounts/upstream-billing-rates', async config => reply(config, {
+      items: [41, 41].map(account_id => ({ account_id, snapshot: snapshot(1) })), total, page: 1, page_size: 20
+    }))
+    for (const id of [41, 42]) await view.get(`[data-row-id="${id}"] input[type="checkbox"]`).setValue(true)
+    await view.findAll('button').find(b => b.text() === '探测上游倍率与余额')!.trigger('click')
+    await flushPromises()
+    expect(useAppStore().toasts.slice(-2).map(t => t.message)).toEqual(['倍率：已查到 1，待核 1，延期 0', '另有 1 个账号的余额查询失败'])
+    expect(view.findAll('[data-row-id]').map(row => row.attributes('data-row-id'))).toEqual(['41', '42'])
+    expect(view.findAll('[data-testid="upstream-billing-rate"]').map(cell => cell.text())).toEqual(['0.20x', '不支持'])
+    expect(requests.filter(r => r.url === '/admin/accounts')).toHaveLength(2)
+    expect(requests.filter(r => r.url?.endsWith('upstream-billing-probe/batch'))).toHaveLength(1)
   })
 
   it('ignores an old automatic list after a newer forced billing snapshot has reached the DOM', async () => {
@@ -439,6 +615,31 @@ describe('AccountsView automatic declaration refresh', () => {
     expect(view.get('[data-row-id="41"] details').element).toBe(details)
     expect(details.open).toBe(true)
     expect(view.findAll('[data-testid="upstream-billing-rate"]').map(cell => cell.text())).toEqual(['0.80x', '0.80x'])
+  })
+
+  it('keeps the full editor draft while a manual quote and its compact read update the table', async () => {
+    localStorage.setItem('account-hidden-columns', JSON.stringify(['usage', 'today_stats', 'proxy', 'notes', 'scheduler_score']))
+    rows[0] = { ...account(41), extra: { upstream_billing_rate_sync_enabled: true, upstream_billing_probe: snapshot(0.5) } }
+    const view = await mountView(true, true)
+    const row = view.get('[data-row-id="41"]')
+    expect(row.find('[data-testid="account-rate-sync-indicator"]').exists()).toBe(true)
+    const failed = { ...snapshot(0.5), status: 'failed', last_error: 'http_error', quote_block: 'group_selection_unconfirmed' }
+    const pending = holdNext('/admin/accounts/41/upstream-billing-probe', { account_id: 41, snapshot: failed })
+    overrides.set('/admin/accounts/upstream-billing-rates', async config => reply(config, {
+      items: [{ account_id: 41, snapshot: failed, cost_multiplier: 0.5 }, { account_id: 42, snapshot: null }], total, page: 1, page_size: 20
+    }))
+    await row.get('[data-testid="upstream-billing-probe"]').trigger('click')
+    overrides.set('/admin/accounts/41', async config => reply(config, account(41)))
+    await row.findAll('button').find(button => button.text() === i18n.global.t('common.edit'))!.trigger('click')
+    await flushPromises()
+    const input = document.querySelector<HTMLInputElement>('[data-tour="edit-account-form-name"]')!
+    input.value = 'Draft 41'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    pending.complete(); await flushPromises()
+    expect(input.value).toBe('Draft 41')
+    expect(row.get('[data-testid="upstream-billing-rate"]').text()).toBe('分组未确认')
+    expect(row.find('[data-testid="account-rate-sync-indicator"]').exists()).toBe(false)
+    expect(requests.filter(r => r.url?.endsWith('upstream-billing-rates'))).toHaveLength(1)
   })
 
   it('preserves an open real edit draft when an automatic list was already in flight', async () => {

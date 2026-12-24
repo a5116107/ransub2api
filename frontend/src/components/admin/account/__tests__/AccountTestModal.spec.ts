@@ -187,6 +187,68 @@ describe('AccountTestModal', () => {
     })
   })
 
+  it.each(['image', 'stt'])('isolates a late %s file read and clears an oversized replacement', async mode => {
+    const readers: LocalRead[] = []
+    class LocalRead {
+      result = `data:application/octet-stream;base64,QUJ${readers.length}`
+      onload?: () => void
+      readAsDataURL() { readers.push(this) }
+      abort = vi.fn()
+    }
+    vi.stubGlobal('FileReader', LocalRead)
+    getAvailableModels.mockResolvedValue([{ id: 'grok-4.3' }, { id: 'grok-imagine' }])
+    const account = { id: 42, name: 'Grok', platform: 'grok', type: 'apikey', status: 'active' }
+    const wrapper = mountModal(account)
+    const vm = wrapper.vm as any
+    const choose = async (size = 10) => {
+      const input = wrapper.get('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { configurable: true, value: [{ size, name: 'selected-file' }] })
+      await input.trigger('change'); await flushPromises()
+    }
+    try {
+      await wrapper.setProps({ show: true }); await flushPromises()
+      vm.grokTestMode = mode; await flushPromises()
+      await choose()
+      expect(vm.canStartTest).toBe(false)
+      await wrapper.setProps({ account: { ...account, id: 43 } } as any); await flushPromises()
+      vm.grokTestMode = mode; await flushPromises()
+      readers[0]!.onload?.(); await flushPromises()
+      expect(wrapper.find('img').exists()).toBe(false)
+      expect(vm.upload).toBeNull()
+      await choose(); readers[1]!.onload?.(); await flushPromises()
+      expect(vm.canStartTest).toBe(true)
+      await vm.startTest(); await flushPromises()
+      const payload = JSON.parse(vi.mocked(global.fetch).mock.calls[0]![1]!.body as string)
+      expect(payload[mode === 'image' ? 'image_data_url' : 'audio_data_url']).toBe(readers[1]!.result)
+      await choose(7 * 1024 * 1024)
+      await vm.startTest(); await flushPromises()
+      const retried = JSON.parse(vi.mocked(global.fetch).mock.calls[1]![1]!.body as string)
+      expect(retried.image_data_url).toBeUndefined()
+      expect(retried.audio_data_url).toBeUndefined()
+      expect(readers[0]!.abort).toHaveBeenCalledOnce()
+      await choose(); await choose()
+      readers[3]!.onload?.(); readers[2]!.onload?.(); await flushPromises()
+      expect(vm.upload.data).toBe(readers[3]!.result)
+      await wrapper.get('input[type="file"]').trigger('cancel')
+      expect(vm.upload).toBeNull()
+      await choose()
+      vm.grokTestMode = 'text'; await flushPromises()
+      readers[4]!.onload?.(); await flushPromises()
+      expect(readers[4]!.abort).toHaveBeenCalledOnce()
+      expect(vm.upload).toBeNull()
+      vm.grokTestMode = mode; await flushPromises()
+      await choose()
+      vm.handleClose()
+      readers[5]!.onload?.(); await flushPromises()
+      expect(readers[5]!.abort).toHaveBeenCalledOnce()
+      expect(vm.upload).toBeNull()
+      expect(global.fetch).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('OpenAI Compact 探测会携带 compact 测试模式', async () => {
     getAvailableModels.mockResolvedValue([
       { id: 'gpt-5.4', display_name: 'GPT-5.4' }

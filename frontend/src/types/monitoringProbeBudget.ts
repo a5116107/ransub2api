@@ -47,6 +47,8 @@ export interface MonitoringProbeBudgetSummary {
 
 export interface MonitoringProbeCoverage {
   plan_change?: {
+    matching_schedules?: number
+    judge_warning?: string
     evidence_cadence?: {
       version: number
       basis: string

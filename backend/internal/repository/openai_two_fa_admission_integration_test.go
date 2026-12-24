@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -29,6 +31,8 @@ func newAdmissionFixture(t *testing.T) *admissionFixture {
 	t.Cleanup(func() {
 		ctx := context.Background()
 		if f.account != nil {
+			_, _ = integrationDB.ExecContext(ctx, `DELETE FROM account_schedulable_timers WHERE account_id=$1`, f.account.ID)
+			_, _ = integrationDB.ExecContext(ctx, `DELETE FROM account_schedulable_timer_audit WHERE account_id=$1`, f.account.ID)
 			_, _ = integrationDB.ExecContext(ctx, `DELETE FROM scheduler_outbox WHERE account_id=$1`, f.account.ID)
 			_, _ = integrationDB.ExecContext(ctx, `DELETE FROM accounts WHERE id=$1`, f.account.ID)
 		}
@@ -69,7 +73,7 @@ func (f *admissionFixture) state() service.OpenAITwoFAAdmissionState {
 	return s
 }
 
-func (f *admissionFixture) round(outcome string) string {
+func (f *admissionFixture) claim() *qualityBPSFixture {
 	f.t.Helper()
 	ctx := f.t.Context()
 	require.NoError(f.t, f.plans.TriggerQuality(ctx, f.plan.ID))
@@ -80,6 +84,14 @@ func (f *admissionFixture) round(outcome string) string {
 	claimed, err := f.plans.ClaimPelican(ctx, plan, now, until, now.Add(time.Minute))
 	require.NoError(f.t, err)
 	require.True(f.t, claimed)
+	return &qualityBPSFixture{t: f.t, plans: f.plans, account: f.account.ID, plan: plan, until: until}
+}
+
+func (f *admissionFixture) round(outcome string) string {
+	f.t.Helper()
+	ctx := f.t.Context()
+	round := f.claim()
+	plan, until := round.plan, round.until
 	action, err := f.plans.ApplyQualityOutcome(ctx, plan, until, outcome)
 	require.NoError(f.t, err)
 	before := f.state()
@@ -228,4 +240,177 @@ func TestOpenAITwoFAAdmissionKeepsImportScheduling(t *testing.T) {
 			require.Equal(t, f.policy.PassedConcurrency, concurrency)
 		})
 	}
+}
+
+func TestAdmissionRespectsSwitchDecisions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		wantOn bool
+	}{
+		{"repeat close", false}, {"open then close", false}, {"timer executed", false}, {"future plan", true}, {"manual open", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAdmissionFixture(t)
+			ctx := accounttimer.WithManualIntent(t.Context(), 9)
+			repo := newAccountRepositoryWithSQL(integrationEntClient, integrationDB, nil)
+			for range f.policy.PassCount - 1 {
+				require.Equal(t, "observed", f.round("passed"))
+			}
+			switch tc.name {
+			case "timer executed", "future plan":
+				_, err := integrationDB.ExecContext(ctx, `INSERT INTO account_schedulable_timers(account_id,action,version,execute_at,timezone,requested_by,status,next_attempt_at)
+ SELECT $1,'close',1,due,'UTC',9,'pending',due FROM (SELECT now()+CASE WHEN $2 THEN interval '1 day' ELSE -interval '1 second' END AS due) d`, f.account.ID, tc.wantOn)
+				require.NoError(t, err)
+				require.NoError(t, repo.SchedulableTimers().(*accounttimer.Store).RunDue(ctx))
+			default:
+				if tc.name == "open then close" {
+					require.NoError(t, repo.SetSchedulable(ctx, f.account.ID, true))
+				}
+				require.NoError(t, repo.SetSchedulable(ctx, f.account.ID, tc.wantOn))
+			}
+			require.Equal(t, "admission_passed", f.round("passed"))
+			require.Equal(t, "passed", f.state().Phase)
+			var on, pending bool
+			var concurrency int
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT schedulable,concurrency, EXISTS(SELECT FROM account_schedulable_timers WHERE account_id=$1 AND status='pending') FROM accounts WHERE id=$1`, f.account.ID).Scan(&on, &concurrency, &pending))
+			require.Equal(t, tc.wantOn, on)
+			require.Equal(t, tc.name == "future plan", pending)
+			require.Equal(t, f.policy.PassedConcurrency, concurrency)
+		})
+	}
+}
+
+func TestAdmissionDelayedIsolationDoesNotReplayOldSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		wantOn bool
+	}{
+		{"no change", true}, {"earlier operation", true}, {"repeat close", false}, {"legacy pending", false}, {"update while waiting", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAdmissionFixture(t)
+			ctx := accounttimer.WithManualIntent(t.Context(), 9)
+			repo := newAccountRepositoryWithSQL(integrationEntClient, integrationDB, nil)
+			for range f.policy.PassCount {
+				f.round("passed")
+			}
+			if tc.name == "earlier operation" || tc.name == "legacy pending" {
+				require.NoError(t, repo.SetSchedulable(ctx, f.account.ID, true))
+			}
+			if tc.name == "update while waiting" {
+				require.NoError(t, repo.SetSchedulable(ctx, f.account.ID, false))
+			}
+			_, err := integrationDB.ExecContext(ctx, `UPDATE groups SET status='disabled' WHERE id=$1`, f.groups[2])
+			require.NoError(t, err)
+			for range f.policy.IsolationCount - 1 {
+				f.round("answer_29")
+			}
+			require.Equal(t, "admission_isolation_pending", f.round("answer_29"))
+			switch tc.name {
+			case "repeat close":
+				require.NoError(t, repo.SetSchedulable(ctx, f.account.ID, false))
+				require.Equal(t, "admission_isolation_pending", f.round("passed"), "retry must not refresh the saved switch decision")
+			case "update while waiting":
+				require.NoError(t, repo.SetSchedulable(ctx, f.account.ID, true))
+			case "legacy pending":
+				_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET extra=extra #- '{openai_two_fa_admission,isolation_switch_event_id}' WHERE id=$1`, f.account.ID)
+				require.NoError(t, err)
+			}
+			_, err = integrationDB.ExecContext(ctx, `UPDATE groups SET status='active' WHERE id=$1`, f.groups[2])
+			require.NoError(t, err)
+			require.Equal(t, "admission_isolated", f.round("passed"))
+			var on, moved bool
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT schedulable,(SELECT array_agg(group_id)=ARRAY[$2::bigint] FROM account_groups WHERE account_id=$1) FROM accounts WHERE id=$1`, f.account.ID, f.groups[2]).Scan(&on, &moved))
+			require.True(t, moved)
+			require.Equal(t, tc.wantOn, on)
+		})
+	}
+}
+
+func TestAdmissionSwitchLockAndRollback(t *testing.T) {
+	for _, scenario := range []string{"manual first", "admission first", "outbox rollback"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newAdmissionFixture(t)
+			for range f.policy.PassCount - 1 {
+				f.round("passed")
+			}
+			round := f.claim()
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			manual := accounttimer.WithManualIntent(ctx, 9)
+			repo := newAccountRepositoryWithSQL(integrationEntClient, integrationDB, nil)
+			var pid int
+			var commit func() error
+			done := make(chan error, 1)
+			if scenario == "manual first" {
+				tx, err := integrationEntClient.Tx(ctx)
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+				require.NoError(t, scanSingleRow(ctx, tx, `SELECT pg_backend_pid()`, nil, &pid))
+				off := false
+				n, err := repo.BulkUpdate(dbent.NewTxContext(manual, tx), []int64{f.account.ID}, service.AccountBulkUpdate{Schedulable: &off})
+				require.NoError(t, err)
+				require.EqualValues(t, 1, n)
+				commit = tx.Commit
+				go func() { _, err := f.plans.ApplyQualityOutcome(ctx, round.plan, round.until, "passed"); done <- err }()
+			} else {
+				tx, err := integrationDB.BeginTx(ctx, nil)
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+				require.NoError(t, tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
+				if scenario == "outbox rollback" {
+					_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE scheduler_outbox (LIKE public.scheduler_outbox INCLUDING ALL, CONSTRAINT reject_notice CHECK(false)) ON COMMIT DROP`)
+					require.NoError(t, err)
+				}
+				ok := false
+				action, err := applyQualityOutcomeTx(ctx, tx, round.plan, round.until, "passed", &ok)
+				if scenario == "outbox rollback" {
+					require.ErrorContains(t, err, "reject_notice")
+					require.False(t, ok)
+					require.NoError(t, tx.Rollback())
+					require.Equal(t, "pending", f.state().Phase)
+					require.Equal(t, 1, round.count(`SELECT count(*) FROM accounts WHERE id=$1 AND NOT schedulable AND concurrency=1`))
+					require.NoError(t, repo.SetSchedulable(manual, f.account.ID, false))
+					require.Equal(t, "admission_passed", round.apply("passed"))
+				} else {
+					require.NoError(t, err)
+					require.True(t, ok)
+					require.Equal(t, "admission_passed", action)
+					commit = tx.Commit
+					go func() { done <- repo.SetSchedulable(manual, f.account.ID, false) }()
+				}
+			}
+			if commit != nil {
+				require.Eventually(t, func() bool {
+					var waiting bool
+					err := integrationDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting)
+					return err == nil && waiting
+				}, 3*time.Second, 20*time.Millisecond)
+				require.NoError(t, commit())
+				require.NoError(t, <-done)
+			}
+			require.Equal(t, "passed", f.state().Phase)
+			require.Equal(t, "observed", round.apply("passed"))
+			require.Equal(t, 1, round.count(`SELECT count(*) FROM accounts WHERE id=$1 AND NOT schedulable AND concurrency=2`))
+		})
+	}
+}
+
+func TestAdmissionRepeatedLeaseCannotCompleteDelayedMove(t *testing.T) {
+	f := newAdmissionFixture(t)
+	for range f.policy.IsolationCount - 1 {
+		f.round("answer_29")
+	}
+	ctx := t.Context()
+	_, err := integrationDB.ExecContext(ctx, `UPDATE groups SET status='disabled' WHERE id=$1`, f.groups[2])
+	require.NoError(t, err)
+	round := f.claim()
+	require.Equal(t, "admission_isolation_pending", round.apply("answer_29"))
+	_, err = integrationDB.ExecContext(ctx, `UPDATE groups SET status='active' WHERE id=$1`, f.groups[2])
+	require.NoError(t, err)
+	require.Equal(t, "observed", round.apply("answer_29"))
+	require.Equal(t, "isolation_pending", f.state().Phase)
+	require.Equal(t, 2, round.count(`SELECT count(*) FROM account_groups WHERE account_id=$1`))
+	require.NoError(t, f.plans.FinishPelican(ctx, round.plan.ID, round.until, time.Now()))
+	require.Equal(t, "admission_isolated", f.round("passed"))
 }

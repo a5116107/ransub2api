@@ -7,31 +7,22 @@
   >
     <div class="space-y-4">
       <AccountTestTiming :timing="connectionTiming.timing.value" :delivery="connectionTiming.delivery.value" />
-      <div v-if="legacyBPSAuthorizationPending" role="status" class="text-sm text-amber-700 dark:text-amber-300">
-        {{ t('admin.accounts.bpsAuthorizing') }}
-        <a href="/admin/token-guard-v2" target="_blank" rel="noopener noreferrer" class="ml-2 underline">{{ t('admin.accounts.openCredentialOperations') }}</a>
-      </div>
-      <div v-if="modelLoadError" role="alert" class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200">
-        <p>{{ modelLoadError }}</p>
-        <div class="mt-2 flex gap-4">
-          <button type="button" :disabled="loadingModels" class="underline" @click="loadAvailableModels">{{ t('admin.accounts.retryModels') }}</button>
-          <a v-if="modelAuthError" href="/admin/token-guard-v2" target="_blank" rel="noopener noreferrer" class="underline">{{ t('admin.accounts.openCredentialOperations') }}</a>
-        </div>
-      </div>
+      <AccountTestEvidence v-if="connectionTiming.evidence.value" :evidence="connectionTiming.evidence.value" :status="status" />
+      <AccountTestModelNotice :account="account" :error="modelLoadError" @retry="loadAvailableModels" />
       <!-- Account Info Card -->
       <div
         v-if="account"
         class="flex items-center justify-between rounded-xl border border-gray-200 bg-gradient-to-r from-gray-50 to-gray-100 p-3 dark:border-dark-500 dark:from-dark-700 dark:to-dark-600"
       >
-        <div class="flex items-center gap-3">
+        <div class="flex min-w-0 items-center gap-3">
           <div
-            class="flex h-10 w-10 items-center justify-center rounded-lg bg-gradient-to-br from-primary-500 to-primary-600"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary-500 to-primary-600"
           >
             <Icon name="play" size="md" class="text-white" :stroke-width="2" />
           </div>
-          <div>
-            <div class="font-semibold text-gray-900 dark:text-gray-100">{{ account.name }}</div>
-            <div class="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+          <div class="min-w-0">
+            <div class="break-words font-semibold text-gray-900 dark:text-gray-100">{{ account.name }}</div>
+            <div class="flex flex-wrap items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
               <span
                 class="rounded bg-gray-200 px-1.5 py-0.5 text-[10px] font-medium uppercase dark:bg-dark-500"
               >
@@ -111,209 +102,34 @@
       </p>
 
       <!-- Optional media uploads for real generation / transcription -->
-      <div v-if="supportsImageUpload" class="space-y-1.5">
+      <div v-if="supportsImageUpload || supportsAudioUpload" class="space-y-1.5">
         <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
-          {{ imageUploadLabel }}
+          {{ supportsImageUpload ? imageUploadLabel : t('admin.accounts.grok.audioUploadLabel') }}
         </label>
         <div class="flex items-center gap-3">
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm shrink-0"
-            :disabled="status === 'connecting'"
-            @click="imageFileInput?.click()"
-          >
-            {{ t('admin.accounts.grok.chooseImageFile') }}
+          <button type="button" class="btn btn-secondary btn-sm shrink-0" :disabled="status === 'connecting'" @click="fileInput?.click()">
+            {{ t(supportsImageUpload ? 'admin.accounts.grok.chooseImageFile' : 'admin.accounts.grok.chooseAudioFile') }}
           </button>
           <span class="min-w-0 truncate text-xs text-gray-500 dark:text-gray-400">
-            {{
-              uploadImageName
-                ? t('common.selectedFile', { name: uploadImageName })
-                : t('common.noFileSelected')
-            }}
+            {{ upload ? t('common.selectedFile', { name: upload.name }) : t('common.noFileSelected') }}
           </span>
           <input
-            ref="imageFileInput"
+            ref="fileInput"
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            :accept="supportsImageUpload ? 'image/png,image/jpeg,image/webp,image/gif' : 'audio/*,.wav,.mp3,.m4a,.ogg,.webm'"
             class="hidden"
             :disabled="status === 'connecting'"
-            @change="onImageFileChange"
+            @change="onFileChange"
+            @cancel="clearMediaUploads"
           />
         </div>
-        <p class="text-xs text-gray-500 dark:text-gray-400">{{ imageUploadHint }}</p>
-        <div v-if="uploadImagePreview" class="overflow-hidden rounded-lg border border-gray-200 dark:border-dark-500">
-          <img
-            :src="uploadImagePreview"
-            :alt="t('admin.accounts.grok.uploadPreviewAlt')"
-            class="max-h-40 w-full object-contain bg-gray-50 dark:bg-dark-700"
-          />
+        <p class="text-xs text-gray-500 dark:text-gray-400">{{ supportsImageUpload ? imageUploadHint : t('admin.accounts.grok.audioUploadHint') }}</p>
+        <div v-if="supportsImageUpload && upload" class="overflow-hidden rounded-lg border border-gray-200 dark:border-dark-500">
+          <img :src="upload.data" :alt="t('admin.accounts.grok.uploadPreviewAlt')" class="max-h-40 w-full object-contain bg-gray-50 dark:bg-dark-700" />
         </div>
       </div>
 
-      <div v-if="supportsAudioUpload" class="space-y-1.5">
-        <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
-          {{ t('admin.accounts.grok.audioUploadLabel') }}
-        </label>
-        <div class="flex items-center gap-3">
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm shrink-0"
-            :disabled="status === 'connecting'"
-            @click="audioFileInput?.click()"
-          >
-            {{ t('admin.accounts.grok.chooseAudioFile') }}
-          </button>
-          <span class="min-w-0 truncate text-xs text-gray-500 dark:text-gray-400">
-            {{
-              uploadAudioName
-                ? t('common.selectedFile', { name: uploadAudioName })
-                : t('common.noFileSelected')
-            }}
-          </span>
-          <input
-            ref="audioFileInput"
-            type="file"
-            accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm"
-            class="hidden"
-            :disabled="status === 'connecting'"
-            @change="onAudioFileChange"
-          />
-        </div>
-        <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.grok.audioUploadHint') }}</p>
-      </div>
-
-      <!-- Terminal Output -->
-      <div class="group relative">
-        <div
-          ref="terminalRef"
-          class="max-h-[240px] min-h-[120px] overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-4 font-mono text-sm dark:border-gray-800 dark:bg-black"
-        >
-          <!-- Status Line -->
-          <div v-if="status === 'idle'" class="flex items-center gap-2 text-gray-500">
-            <Icon name="play" size="sm" :stroke-width="2" />
-            <span>{{ t('admin.accounts.readyToTest') }}</span>
-          </div>
-          <div v-else-if="status === 'connecting'" class="flex items-center gap-2 text-yellow-400">
-            <Icon name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
-            <span>{{ t('admin.accounts.connectingToApi') }}</span>
-          </div>
-
-          <!-- Output Lines -->
-          <div v-for="(line, index) in outputLines" :key="index" :class="line.class">
-            {{ line.text }}
-          </div>
-
-          <!-- Streaming Content -->
-          <div v-if="streamingContent" class="text-green-400">
-            {{ streamingContent }}<span class="animate-pulse">_</span>
-          </div>
-
-          <!-- Result Status -->
-          <div
-            v-if="status === 'success'"
-            class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-green-400"
-          >
-            <Icon name="check" size="sm" :stroke-width="2" />
-            <span>{{ t('admin.accounts.testCompleted') }}</span>
-          </div>
-          <div
-            v-else-if="status === 'error'"
-            class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-red-400"
-          >
-            <Icon name="x" size="sm" :stroke-width="2" />
-            <span>{{ errorMessage }}</span>
-          </div>
-        </div>
-
-        <!-- Copy Button -->
-        <button
-          v-if="outputLines.length > 0"
-          @click="copyOutput"
-          class="absolute right-2 top-2 rounded-lg bg-gray-800/80 p-1.5 text-gray-400 opacity-0 transition-all hover:bg-gray-700 hover:text-white group-hover:opacity-100"
-          :title="t('admin.accounts.copyOutput')"
-        >
-          <Icon name="link" size="sm" :stroke-width="2" />
-        </button>
-      </div>
-
-      <div v-if="generatedImages.length > 0" class="space-y-2">
-        <div class="text-xs font-medium text-gray-600 dark:text-gray-300">
-          {{ t('admin.accounts.imagePreview') }}
-        </div>
-        <div class="flex flex-wrap justify-center gap-3">
-          <div
-            v-for="(image, index) in generatedImages"
-            :key="`${image.url}-${index}`"
-            class="group/img relative cursor-pointer overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm transition hover:border-primary-300 hover:shadow-md dark:border-dark-500 dark:bg-dark-700"
-            @click="previewImageUrl = image.url"
-          >
-            <img
-              :src="image.url"
-              :alt="t('admin.accounts.imagePreviewAlt', { index: index + 1 })"
-              class="max-h-[360px] w-full object-contain"
-            />
-            <div class="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover/img:bg-black/20">
-              <Icon name="eye" size="lg" class="text-white opacity-0 drop-shadow-lg transition-opacity group-hover/img:opacity-100" :stroke-width="2" />
-            </div>
-            <div class="border-t border-gray-100 px-3 py-1.5 text-xs text-gray-500 dark:border-dark-500 dark:text-gray-300">
-              {{ image.mimeType || 'image/*' }}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div v-if="generatedAudios.length > 0" class="space-y-2">
-        <div class="text-xs font-medium text-gray-600 dark:text-gray-300">
-          {{ t('admin.accounts.audioPreview') }}
-        </div>
-        <div
-          v-for="(audio, index) in generatedAudios"
-          :key="`audio-${index}`"
-          class="rounded-xl border border-gray-200 bg-white p-3 dark:border-dark-500 dark:bg-dark-700"
-        >
-          <audio :src="audio.url" controls class="w-full" :type="audio.mimeType" />
-          <div class="mt-1 text-xs text-gray-500 dark:text-gray-300">{{ audio.mimeType || 'audio/*' }}</div>
-        </div>
-      </div>
-
-      <div v-if="generatedVideos.length > 0" class="space-y-2">
-        <div class="text-xs font-medium text-gray-600 dark:text-gray-300">
-          {{ t('admin.accounts.videoPreview') }}
-        </div>
-        <div
-          v-for="(video, index) in generatedVideos"
-          :key="`video-${index}`"
-          class="overflow-hidden rounded-xl border border-gray-200 bg-black dark:border-dark-500"
-        >
-          <video :src="video.url" controls class="max-h-[360px] w-full" :type="video.mimeType" />
-          <div class="border-t border-gray-100 bg-white px-3 py-1.5 text-xs text-gray-500 dark:border-dark-500 dark:bg-dark-700 dark:text-gray-300">
-            {{ video.mimeType || 'video/*' }}
-          </div>
-        </div>
-      </div>
-
-      <!-- Image Lightbox -->
-      <Teleport to="body">
-        <Transition name="fade">
-          <div
-            v-if="previewImageUrl"
-            class="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4"
-            @click.self="previewImageUrl = ''"
-          >
-            <button
-              class="absolute right-4 top-4 rounded-full bg-black/50 p-2 text-white transition-colors hover:bg-black/70"
-              @click="previewImageUrl = ''"
-            >
-              <Icon name="x" size="lg" :stroke-width="2" />
-            </button>
-            <img
-              :src="previewImageUrl"
-              :alt="t('admin.accounts.imageLightboxAlt')"
-              class="max-h-[90vh] max-w-[90vw] rounded-lg object-contain shadow-2xl"
-            />
-          </div>
-        </Transition>
-      </Teleport>
+      <AccountTestOutput :output="output" />
 
       <!-- Test Info -->
       <div class="flex items-center justify-between px-1 text-xs text-gray-500 dark:text-gray-400">
@@ -377,35 +193,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
+import { computed, ref, shallowRef, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountTestTiming from '@/components/account/AccountTestTiming.vue'
-import { useAccountTestTiming, type AccountTestTiming as TimingPayload } from '@/composables/useAccountTestTiming'
-import { consumeAccountTestStream } from '@/utils/accountTestStream'
+import AccountTestOutput from '@/components/account/AccountTestOutput.vue'
+import { useAccountTestStream } from '@/composables/useAccountTestStream'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import TextArea from '@/components/common/TextArea.vue'
 import { Icon } from '@/components/icons'
-import { useClipboard } from '@/composables/useClipboard'
-import { buildApiUrl } from '@/api/client'
-import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
-import { adminAPI } from '@/api/admin'
-import type { Account, ClaudeModel } from '@/types'
+import AccountTestEvidence from '@/components/account/AccountTestEvidence.vue'
+import AccountTestModelNotice from '@/components/account/AccountTestModelNotice.vue'
+import { useAccountTestModels } from '@/composables/useAccountTestModels'
+import type { Account } from '@/types'
 
 const { t } = useI18n()
-const connectionTiming = useAccountTestTiming()
-let streamGeneration = 0
-const { copyToClipboard } = useClipboard()
-
-interface OutputLine {
-  text: string
-  class: string
-}
-
-interface PreviewMedia {
-  url: string
-  mimeType?: string
-}
 
 const props = defineProps<{
   show: boolean
@@ -416,38 +218,17 @@ const emit = defineEmits<{
   (e: 'close'): void
 }>()
 
-const terminalRef = ref<HTMLElement | null>(null)
-const status = ref<'idle' | 'connecting' | 'success' | 'error'>('idle')
-const outputLines = ref<OutputLine[]>([])
-const streamingContent = ref('')
-const errorMessage = ref('')
-const availableModels = ref<ClaudeModel[]>([])
-const selectedModelId = ref('')
+const { connectionTiming, status, output, abortStream, resetState, runTest, handleEvent } = useAccountTestStream({ adminUI: true })
+const {
+  availableModels, selectedModelId, loadingModels, modelLoadError, loadAvailableModels,
+  isOpenAIAccount, supportsImageTest: supportsStandardImageTest
+} = useAccountTestModels(props)
 const testPrompt = ref('')
-const loadingModels = ref(false)
-const modelLoadError = ref('')
-const modelAuthError = ref(false)
-let modelLoadGeneration = 0
-let abortController: AbortController | null = null
-const generatedImages = ref<PreviewMedia[]>([])
-const generatedAudios = ref<PreviewMedia[]>([])
-const generatedVideos = ref<PreviewMedia[]>([])
-const previewImageUrl = ref('')
 const testMode = ref<'default' | 'compact'>('default')
 const grokTestMode = ref<'text' | 'image' | 'video' | 'search' | 'tts' | 'stt' | 'realtime'>('text')
-const uploadImageDataURL = ref('')
-const uploadImagePreview = ref('')
-const uploadImageName = ref('')
-const uploadAudioDataURL = ref('')
-const uploadAudioName = ref('')
-const imageFileInput = ref<HTMLInputElement | null>(null)
-const audioFileInput = ref<HTMLInputElement | null>(null)
-const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
-// Managed accounts authorize BPS through authorization connections and never
-// receive the legacy Excel grant this marker waits for.
-const legacyBPSAuthorizationPending = computed(() =>
-  props.account?.extra?.openai_excel_bps_authorization_pending === true && props.account?.extra?.openai_connections_managed !== true
-)
+const upload = ref<{ name: string; data: string } | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const pendingRead = shallowRef<FileReader | null>(null)
 const isGrokAccount = computed(() => props.account?.platform === 'grok')
 const openAITestModeOptions = computed(() => [
   { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
@@ -462,20 +243,6 @@ const grokTestModeOptions = computed(() => [
   { value: 'stt', label: t('admin.accounts.grok.testModeSTT') },
   { value: 'realtime', label: t('admin.accounts.grok.testModeRealtime') }
 ])
-const prioritizedGeminiModels = ['gemini-3.1-flash-image', 'gemini-2.5-flash-image', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3-flash-preview', 'gemini-3-pro-preview', 'gemini-2.0-flash']
-const supportsGeminiImageTest = computed(() => {
-  const modelID = selectedModelId.value.toLowerCase()
-  if (!modelID.startsWith('gemini-') || !modelID.includes('-image')) return false
-
-  return props.account?.platform === 'gemini' || props.account?.platform === 'antigravity'
-})
-
-const supportsOpenAIImageTest = computed(() => {
-  const modelID = selectedModelId.value.toLowerCase()
-  if (!modelID.startsWith('gpt-image-')) return false
-  return props.account?.platform === 'openai'
-})
-
 const isGrokImageModel = (id: string) => {
   const modelID = id.toLowerCase()
   return (
@@ -490,15 +257,8 @@ const isGrokVideoModel = (id: string) => {
 }
 const isGrokTextModel = (id: string) => !isGrokImageModel(id) && !isGrokVideoModel(id)
 
-const supportsGrokImageTest = computed(
-  () => isGrokAccount.value && grokTestMode.value === 'image'
-)
-const supportsGrokVideoTest = computed(
-  () => isGrokAccount.value && grokTestMode.value === 'video'
-)
-
 const supportsImageTest = computed(
-  () => supportsGeminiImageTest.value || supportsOpenAIImageTest.value || supportsGrokImageTest.value
+  () => supportsStandardImageTest.value || (isGrokAccount.value && grokTestMode.value === 'image')
 )
 
 // Model select only when the mode needs a model.
@@ -549,84 +309,45 @@ const imageUploadHint = computed(() =>
     : t('admin.accounts.grok.imageUploadHint')
 )
 
-const readFileAsDataURL = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result || ''))
-    reader.onerror = () => reject(new Error(t('admin.accounts.grok.fileReadFailed')))
-    reader.readAsDataURL(file)
-  })
-
-const onImageFileChange = async (event: Event) => {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) {
-    uploadImageDataURL.value = ''
-    uploadImagePreview.value = ''
-    uploadImageName.value = ''
-    return
-  }
-  if (file.size > 6 * 1024 * 1024) {
-    errorMessage.value = t('admin.accounts.grok.mediaTooLarge')
-    status.value = 'error'
-    input.value = ''
-    return
-  }
-  try {
-    const dataURL = await readFileAsDataURL(file)
-    uploadImageDataURL.value = dataURL
-    uploadImagePreview.value = dataURL
-    uploadImageName.value = file.name
-  } catch {
-    uploadImageDataURL.value = ''
-    uploadImagePreview.value = ''
-    uploadImageName.value = ''
-    errorMessage.value = t('admin.accounts.grok.fileReadFailed')
-    status.value = 'error'
-  }
-}
-
-const onAudioFileChange = async (event: Event) => {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) {
-    uploadAudioDataURL.value = ''
-    uploadAudioName.value = ''
-    return
-  }
-  if (file.size > 6 * 1024 * 1024) {
-    errorMessage.value = t('admin.accounts.grok.mediaTooLarge')
-    status.value = 'error'
-    input.value = ''
-    return
-  }
-  try {
-    uploadAudioDataURL.value = await readFileAsDataURL(file)
-    uploadAudioName.value = file.name
-  } catch {
-    uploadAudioDataURL.value = ''
-    uploadAudioName.value = ''
-    errorMessage.value = t('admin.accounts.grok.fileReadFailed')
-    status.value = 'error'
-  }
-}
-
 const clearMediaUploads = () => {
-  uploadImageDataURL.value = ''
-  uploadImagePreview.value = ''
-  uploadImageName.value = ''
-  uploadAudioDataURL.value = ''
-  uploadAudioName.value = ''
-  if (imageFileInput.value) imageFileInput.value.value = ''
-  if (audioFileInput.value) audioFileInput.value.value = ''
+  const previous = pendingRead.value
+  pendingRead.value = null
+  previous?.abort()
+  upload.value = null
+  if (fileInput.value) fileInput.value.value = ''
+}
+
+const onFileChange = (event: Event) => {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (status.value === 'connecting') return
+  resetState()
+  clearMediaUploads()
+  if (!file) return
+  if (file.size > 6 * 1024 * 1024) {
+    output.errorMessage = t('admin.accounts.grok.mediaTooLarge')
+    status.value = 'error'
+    return
+  }
+  const reader = new FileReader()
+  pendingRead.value = reader
+  reader.onload = () => {
+    if (pendingRead.value !== reader) return
+    pendingRead.value = null
+    upload.value = { name: file.name, data: String(reader.result || '') }
+  }
+  const failed = () => {
+    if (pendingRead.value !== reader) return
+    pendingRead.value = null
+    output.errorMessage = t('admin.accounts.grok.fileReadFailed')
+    status.value = 'error'
+  }
+  reader.onerror = failed
+  try { reader.readAsDataURL(file) } catch { failed() }
 }
 
 const promptInputLabel = computed(() => {
-  if (supportsGrokVideoTest.value || grokTestMode.value === 'video') {
+  if (grokTestMode.value === 'video') {
     return t('admin.accounts.videoPromptLabel')
-  }
-  if (supportsImageTest.value || grokTestMode.value === 'image') {
-    return t('admin.accounts.imagePromptLabel')
   }
   if (grokTestMode.value === 'search') {
     return t('admin.accounts.grok.searchQueryLabel')
@@ -641,7 +362,7 @@ const promptInputPlaceholder = computed(() => {
   if (grokTestMode.value === 'video') {
     return t('admin.accounts.videoPromptPlaceholder')
   }
-  if (grokTestMode.value === 'image' || supportsImageTest.value) {
+  if (supportsImageTest.value) {
     return t('admin.accounts.imagePromptPlaceholder')
   }
   if (grokTestMode.value === 'search') {
@@ -657,7 +378,7 @@ const promptInputHint = computed(() => {
   if (grokTestMode.value === 'video') {
     return t('admin.accounts.videoTestHint')
   }
-  if (grokTestMode.value === 'image' || supportsImageTest.value) {
+  if (supportsImageTest.value) {
     return t('admin.accounts.imageTestHint')
   }
   if (grokTestMode.value === 'search') {
@@ -698,40 +419,16 @@ const testModeSummary = computed(() => {
   return t('admin.accounts.testPrompt')
 })
 
-const canStartTest = computed(() => {
-  if (status.value === 'connecting') return false
-  if (isGrokAccount.value) {
-    if (
-      grokTestMode.value === 'search' ||
-      grokTestMode.value === 'tts' ||
-      grokTestMode.value === 'stt' ||
-      grokTestMode.value === 'realtime'
-    ) {
-      return true // standalone modes (prompt/model optional)
-    }
-    return Boolean(selectedModelId.value)
-  }
-  return Boolean(selectedModelId.value)
-})
+const canStartTest = computed(() =>
+  status.value !== 'connecting' && !pendingRead.value && (!showModelSelect.value || !!selectedModelId.value)
+)
 
-const sortTestModels = (models: ClaudeModel[]) => {
-  const priorityMap = new Map(prioritizedGeminiModels.map((id, index) => [id, index]))
-
-  return [...models].sort((a, b) => {
-    const aPriority = priorityMap.get(a.id) ?? Number.MAX_SAFE_INTEGER
-    const bPriority = priorityMap.get(b.id) ?? Number.MAX_SAFE_INTEGER
-    if (aPriority !== bPriority) return aPriority - bPriority
-    return 0
-  })
-}
-
-// Load available models when modal opens
 const applyDefaultPromptForMode = () => {
   if (!supportsPromptInput.value) return
   if (testPrompt.value.trim()) return
   if (grokTestMode.value === 'video') {
     testPrompt.value = t('admin.accounts.videoPromptDefault')
-  } else if (grokTestMode.value === 'image' || supportsImageTest.value) {
+  } else if (supportsImageTest.value) {
     testPrompt.value = t('admin.accounts.imagePromptDefault')
   } else if (grokTestMode.value === 'search') {
     testPrompt.value = t('admin.accounts.grok.searchQueryDefault')
@@ -758,340 +455,60 @@ const pickDefaultModelForMode = () => {
   selectedModelId.value = opts[0].id
 }
 
-watch(
-  () => [props.show, props.account?.id] as const,
-  async ([newVal]) => {
-    if (newVal && props.account) {
-      testPrompt.value = ''
-      testMode.value = 'default'
-      grokTestMode.value = 'text'
-      resetState()
-      await loadAvailableModels()
-      if (isGrokAccount.value) {
-        pickDefaultModelForMode()
-        applyDefaultPromptForMode()
-      }
-    } else {
-      ++modelLoadGeneration
-      modelLoadError.value = ''
-      modelAuthError.value = false
-      abortStream()
-    }
+watch(availableModels, () => {
+  if (isGrokAccount.value && availableModels.value.length) {
+    pickDefaultModelForMode()
+    applyDefaultPromptForMode()
   }
-)
+})
 
 watch(grokTestMode, () => {
   if (!isGrokAccount.value) return
+  resetState()
   testPrompt.value = ''
   clearMediaUploads()
   pickDefaultModelForMode()
   applyDefaultPromptForMode()
 })
 
-const loadAvailableModels = async () => {
-  if (!props.account) return
-
-  const generation = ++modelLoadGeneration
-  loadingModels.value = true
-  modelLoadError.value = ''
-  modelAuthError.value = false
-  availableModels.value = []
-  selectedModelId.value = '' // Reset selection before loading
-  try {
-    const models = await adminAPI.accounts.getAvailableModels(props.account.id)
-    if (generation !== modelLoadGeneration) return
-    availableModels.value = props.account.platform === 'gemini' || props.account.platform === 'antigravity'
-      ? sortTestModels(models)
-      : models
-    // Default selection by platform
-    if (availableModels.value.length > 0) {
-      if (props.account.platform === 'gemini') {
-        selectedModelId.value = availableModels.value[0].id
-      } else {
-        // Try to select Sonnet as default, otherwise use first model
-        const sonnetModel = availableModels.value.find((m) => m.id.includes('sonnet'))
-        selectedModelId.value = sonnetModel?.id || availableModels.value[0].id
-      }
-    }
-  } catch (error) {
-    if (generation !== modelLoadGeneration) return
-    const reason = typeof error === 'object' && error !== null && 'reason' in error ? String(error.reason) : ''
-    modelAuthError.value = reason.startsWith('OPENAI_EXCEL_AUTH_')
-    const key = 'admin.accounts.excelAuthErrors.' + reason
-    const authReasons = ['OPENAI_EXCEL_AUTH_PENDING', 'OPENAI_EXCEL_AUTH_FAILED', 'OPENAI_EXCEL_AUTH_VERIFICATION_REQUIRED', 'OPENAI_EXCEL_AUTH_CONFIG_REQUIRED', 'OPENAI_EXCEL_AUTH_REQUIRED', 'OPENAI_EXCEL_AUTH_UNAVAILABLE']
-    modelLoadError.value = authReasons.includes(reason) ? t(key) : t('admin.accounts.modelsLoadFailed')
-    // Fallback to empty list
-    availableModels.value = []
-    selectedModelId.value = ''
-  } finally {
-    if (generation === modelLoadGeneration) loadingModels.value = false
-  }
+const grokRequestMessages = {
+  text: 'admin.accounts.sendingTestMessage',
+  image: 'admin.accounts.sendingImageRequest',
+  video: 'admin.accounts.sendingVideoRequest',
+  search: 'admin.accounts.grok.sendingSearchRequest',
+  tts: 'admin.accounts.grok.sendingTTSRequest',
+  stt: 'admin.accounts.grok.sendingSTTRequest',
+  realtime: 'admin.accounts.grok.sendingRealtimeRequest'
 }
 
-const resetState = () => {
-  connectionTiming.reset()
-  status.value = 'idle'
-  outputLines.value = []
-  streamingContent.value = ''
-  errorMessage.value = ''
-  generatedImages.value = []
-  generatedAudios.value = []
-  generatedVideos.value = []
-  previewImageUrl.value = ''
+const startTest = () => {
+  if (!props.show || !props.account || !canStartTest.value) return
+  const mode = grokTestMode.value
+  const sending = isGrokAccount.value ? grokRequestMessages[mode]
+    : supportsImageTest.value ? 'admin.accounts.sendingImageRequest' : 'admin.accounts.sendingTestMessage'
+  const modeLabel = isGrokAccount.value ? grokTestModeOptions.value.find(o => o.value === mode)?.label : undefined
+  return runTest(props.account, {
+    model_id: showModelSelect.value ? selectedModelId.value : '',
+    prompt: supportsPromptInput.value ? testPrompt.value.trim() : '',
+    mode: isGrokAccount.value ? mode : isOpenAIAccount.value ? testMode.value : undefined,
+    image_data_url: supportsImageUpload.value ? upload.value?.data : undefined,
+    audio_data_url: supportsAudioUpload.value ? upload.value?.data : undefined
+  }, event => handleEvent(event, sending), modeLabel)
 }
 
 const handleClose = () => {
   abortStream()
+  clearMediaUploads()
   emit('close')
 }
 
-const abortStream = () => {
-  streamGeneration++
-  if (abortController) {
-    connectionTiming.cancel()
-    status.value = 'idle'
-    abortController.abort()
-    abortController = null
-  }
-}
-
-const addLine = (text: string, className: string = 'text-gray-300') => {
-  outputLines.value.push({ text, class: className })
-  scrollToBottom()
-}
-
-const scrollToBottom = async () => {
-  await nextTick()
-  if (terminalRef.value) {
-    terminalRef.value.scrollTop = terminalRef.value.scrollHeight
-  }
-}
-
-const startTest = async () => {
-  if (!props.account || !canStartTest.value) return
-
-  abortStream()
+onBeforeUnmount(clearMediaUploads)
+watch([() => props.show, () => props.account?.id], () => {
+  clearMediaUploads()
+  if (!props.show || !props.account) return abortStream()
+  testPrompt.value = ''
+  testMode.value = 'default'
+  grokTestMode.value = 'text'
   resetState()
-  connectionTiming.begin()
-  status.value = 'connecting'
-  addLine(t('admin.accounts.startingTestForAccount', { name: props.account.name }), 'text-blue-400')
-  addLine(t('admin.accounts.testAccountTypeLabel', { type: props.account.type }), 'text-gray-400')
-  if (isGrokAccount.value) {
-    const modeLabel =
-      grokTestModeOptions.value.find((o) => o.value === grokTestMode.value)?.label || grokTestMode.value
-    addLine(t('admin.accounts.grok.selectedTestMode', { mode: modeLabel }), 'text-gray-400')
-  }
-  addLine('', 'text-gray-300')
-
-  const generation = ++streamGeneration
-  const controller = new AbortController()
-  abortController = controller
-
-  try {
-    const requestBody: {
-      model_id: string
-      prompt: string
-      mode?: string
-      image_data_url?: string
-      audio_data_url?: string
-    } = {
-      model_id: showModelSelect.value ? selectedModelId.value : '',
-      prompt: supportsPromptInput.value ? testPrompt.value.trim() : ''
-    }
-    if (isOpenAIAccount.value) {
-      requestBody.mode = testMode.value
-    }
-    if (isGrokAccount.value) {
-      // Always send explicit Grok mode. search/tts/stt/realtime are standalone
-      // endpoints (no free-form model select). text/image/video use optional model.
-      requestBody.mode = grokTestMode.value
-      if (
-        grokTestMode.value === 'search' ||
-        grokTestMode.value === 'tts' ||
-        grokTestMode.value === 'stt' ||
-        grokTestMode.value === 'realtime'
-      ) {
-        requestBody.model_id = ''
-      }
-      if (uploadImageDataURL.value && (grokTestMode.value === 'image' || grokTestMode.value === 'video')) {
-        requestBody.image_data_url = uploadImageDataURL.value
-      }
-      if (uploadAudioDataURL.value && grokTestMode.value === 'stt') {
-        requestBody.audio_data_url = uploadAudioDataURL.value
-      }
-    }
-
-    // Use the configured API base; EventSource does not support POST.
-    const url = buildApiUrl(`/admin/accounts/${props.account.id}/test`)
-
-    // Use fetch with streaming for SSE since EventSource doesn't support POST
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${localStorage.getItem('auth_token')}`,
-        'Content-Type': 'application/json',
-        [ADMIN_UI_REQUEST_HEADER]: '1'
-      },
-      body: JSON.stringify(requestBody),
-      signal: controller.signal
-    })
-
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
-    }
-
-    await consumeAccountTestStream(response, controller.signal, (event) => {
-      if (generation === streamGeneration) handleEvent(event)
-    })
-    if (generation !== streamGeneration) return
-    connectionTiming.finish()
-    if (status.value === 'connecting') {
-      status.value = 'error'
-      errorMessage.value = t('accountTestTiming.delivery.incomplete')
-    }
-  } catch (error: unknown) {
-    if (generation !== streamGeneration) return
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      connectionTiming.cancel()
-      status.value = 'idle'
-      return
-    }
-    connectionTiming.fail()
-    status.value = 'error'
-    const msg = error instanceof Error ? error.message : t('common.unknownError')
-    errorMessage.value = msg
-    addLine(t('admin.accounts.errorPrefix', { message: msg }), 'text-red-400')
-  }
-  finally { if (generation === streamGeneration) abortController = null }
-}
-
-const handleEvent = (event: {
-  timing?: TimingPayload
-  type: string
-  text?: string
-  model?: string
-  success?: boolean
-  error?: string
-  image_url?: string
-  audio_url?: string
-  video_url?: string
-  mime_type?: string
-}) => {
-  connectionTiming.accept(event)
-  switch (event.type) {
-    case 'test_start':
-      addLine(t('admin.accounts.testRequestStarted'), 'text-gray-400')
-      if (event.model) {
-        addLine(t('admin.accounts.usingModel', { model: event.model }), 'text-cyan-400')
-      }
-      addLine(
-        isGrokAccount.value
-          ? grokTestMode.value === 'video'
-            ? t('admin.accounts.sendingVideoRequest')
-            : grokTestMode.value === 'image'
-              ? t('admin.accounts.sendingImageRequest')
-              : grokTestMode.value === 'search'
-                ? t('admin.accounts.grok.sendingSearchRequest')
-                : grokTestMode.value === 'tts'
-                  ? t('admin.accounts.grok.sendingTTSRequest')
-                  : grokTestMode.value === 'stt'
-                    ? t('admin.accounts.grok.sendingSTTRequest')
-                    : grokTestMode.value === 'realtime'
-                      ? t('admin.accounts.grok.sendingRealtimeRequest')
-                      : t('admin.accounts.sendingTestMessage')
-          : supportsImageTest.value
-            ? t('admin.accounts.sendingImageRequest')
-            : t('admin.accounts.sendingTestMessage'),
-        'text-gray-400'
-      )
-      addLine('', 'text-gray-300')
-      addLine(t('admin.accounts.response'), 'text-yellow-400')
-      break
-
-    case 'content':
-      if (event.text) {
-        streamingContent.value += event.text
-        scrollToBottom()
-      }
-      break
-
-    case 'image':
-      if (event.image_url) {
-        generatedImages.value.push({
-          url: event.image_url,
-          mimeType: event.mime_type
-        })
-        addLine(t('admin.accounts.imageReceived', { count: generatedImages.value.length }), 'text-purple-300')
-      }
-      break
-
-    case 'audio':
-      if (event.audio_url) {
-        generatedAudios.value.push({
-          url: event.audio_url,
-          mimeType: event.mime_type
-        })
-        addLine(t('admin.accounts.audioReceived', { count: generatedAudios.value.length }), 'text-purple-300')
-      }
-      break
-
-    case 'video':
-      if (event.video_url) {
-        generatedVideos.value.push({
-          url: event.video_url,
-          mimeType: event.mime_type
-        })
-        addLine(t('admin.accounts.videoReceived', { count: generatedVideos.value.length }), 'text-purple-300')
-      }
-      break
-
-    case 'status':
-      if (event.text) {
-        addLine(event.text, 'text-cyan-300')
-      }
-      break
-
-    case 'test_complete':
-      // Move streaming content to output lines
-      if (streamingContent.value) {
-        addLine(streamingContent.value, 'text-green-300')
-        streamingContent.value = ''
-      }
-      if (event.success) {
-        status.value = 'success'
-      } else {
-        status.value = 'error'
-        errorMessage.value = event.error || t('admin.accounts.testFailed')
-      }
-      break
-
-    case 'error':
-      status.value = 'error'
-      errorMessage.value = event.error || t('common.unknownError')
-      if (streamingContent.value) {
-        addLine(streamingContent.value, 'text-green-300')
-        streamingContent.value = ''
-      }
-      break
-  }
-}
-
-onBeforeUnmount(abortStream)
-watch(() => props.account?.id, () => { abortStream(); resetState() })
-
-const copyOutput = () => {
-  const text = outputLines.value.map((l) => l.text).join('\n')
-  copyToClipboard(text, t('admin.accounts.outputCopied'))
-}
+})
 </script>
-
-<style>
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.2s ease;
-}
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
-</style>

@@ -7,9 +7,6 @@ import (
 	"errors"
 	"time"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -88,7 +85,7 @@ func (r *groupRepository) readQualityScopeEvidence(ctx context.Context, selected
 
 // Share current-account/private-route validation with the answer and v6 readers.
 func readProcurementEvidenceAccountInTx(ctx context.Context, tx *sql.Tx, selected *service.Account) (*service.Account, error) {
-	client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+	client := entClientForSQLTx(tx)
 	entities, err := observerAccountQuery(ctx, client.Account.Query()).Where(dbaccount.IDEQ(selected.ID), dbaccount.DeletedAtIsNil()).All(ctx)
 	if err != nil {
 		return nil, err
