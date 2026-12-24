@@ -1,11 +1,11 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-12-25 PR19；生产d89860475；a92642e7已推。
+12-25 PR19；d89860475；4989abca已推。
 只推自有候选；不合生产、不发行。
-U19 169race；双审；162包双平台编译过。
-PR区待刷；issue711/维护者外部。
-跟踪31bc/质量d1b62不混；副本外证另验。
+U19 race169；双审；162包Win/Linux编译过。
+PR区滞后；issue711/外审待办。
+跟踪31bc/质量d1b62分开；副本外证另验。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
@@ -78,7 +78,7 @@ PR区待刷；issue711/维护者外部。
 | R2.cleanup | done | 12/19远端12.22GiB；副本容量待运维补足 |
 | R3 | in_progress | .9原窗尝试/滚动质量缺；运维验副本回退、公网管理、两窗7/7及来源7桶 |
 | R3 同包演练/资金回退 | done | 786643228 双史13项拦截、回退复升过 |
-| PR19 | partial | a92642e7双平台162包编译过；PR区待刷新，issue711/维护者外部 |
+| PR19 | partial | 4989abca双平台162包编译过；PR区滞后，issue711/外审待办 |
 
 - 唯一 integration/upstream-stable 树，禁推上游；[使用说明](../smart-ops-sidebar.md)。
 ## 外部等待与清理
