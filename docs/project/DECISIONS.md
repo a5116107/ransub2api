@@ -8861,4 +8861,4 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 最终 Windows Make 入口以 3h 默认期限执行聚焦真实 V2/V3 时钟集成：仓储 PASS 11.538s；22 个其余包均 PASS/no tests to run，退出 0（约 192.4s）。原规则仓储 lint `0 issues.`、vet 0、diff-check 0。确切临时目录未被传给 Go；其余 integration 包保留，短跑 TEST_FLAGS 覆盖期限有效。整仓长套件、issue711 双 Redis 行为和新候选双史未验。PR #19 仍 open/clean，head c7a176038；生产/发布未动。
 ### 2026-12-25 · PR19 · 跨平台集成包发现
 - `f6b3e75ee1eeee5afcc8bf7d77634c636f71584d` 已推至自有候选分支。Linux `go list -tags=integration ./...` 发现 163 包，精确排除忽略的历史 overlay 后保留 162；不删除 overlay。标准/混合双史证据 SHA256：`564ED0343FDEED73792D99B7365AEA4F3DDBAE26918461C9598DE0E498523702` / `C68E7DCBB0D2B913C59393D9013502BBA1C1E006197659F922807554EF5330DB`。报告只证明隔离环境回退/恢复，不证明混版。
-- Windows Make 再运行退出 0，仓储与聚焦 V2/V3 时钟集成通过，22 个其余包均 PASS/no tests to run，耗时 249.7s。独立 Sol 复审及 PR #19 机器标记刷新待收；保留人工说明及 `requires_integration`。技术复审不等同于托管平台审批。
+- Windows Make 再运行退出 0，仓储与聚焦 V2/V3 时钟集成通过，22 个其余包均 PASS/no tests to run，耗时 249.7s。独立 Sol 复审待收。PR #19 机器标记区已刷新至 `ac2d4542e0f548dde702daa62204ddb7f4e17f5c`，人工正文保留，`requires_integration` 保持。技术复审不等同于托管平台审批。
