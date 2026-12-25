@@ -187,9 +187,10 @@ func TestRecordUsageMessagesCostGateMatchesNativeBuckets(t *testing.T) {
 					usage.CacheReadInputTokens = 1000
 				case "cache_write":
 					usage.CacheCreationInputTokens = 1000
-					if scenario == "cache-1h" || scenario == "fast-cache-1h" || scenario == "ttl-override" {
+					switch scenario {
+					case "cache-1h", "fast-cache-1h", "ttl-override":
 						usage.CacheCreation1hTokens = 1000
-					} else if scenario == "cache-5m" {
+					case "cache-5m":
 						usage.CacheCreation5mTokens = 1000
 					}
 				}

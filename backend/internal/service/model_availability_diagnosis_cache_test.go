@@ -250,6 +250,41 @@ func TestModelAvailabilityDiagnosisCompositeScope(t *testing.T) {
 	}
 }
 
+func TestModelAvailabilityDiagnosisCacheInvalidSharedResult(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value any
+		err   error
+	}{
+		{"failed lookup", ModelAvailabilityDiagnosis{Complete: true}, errors.New("lookup failed")},
+		{"unexpected type", "invalid", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var cache modelAvailabilityDiagnosisCache
+				release := make(chan struct{})
+				cache.sf.DoChan("model", func() (any, error) {
+					<-release
+					return tc.value, tc.err
+				})
+				calls := 0
+				load := func() ModelAvailabilityDiagnosis {
+					calls++
+					return ModelAvailabilityDiagnosis{Complete: true}
+				}
+				result := make(chan ModelAvailabilityDiagnosis, 1)
+				go func() { result <- cache.getOrLoad(t.Context(), "model", load) }()
+				synctest.Wait()
+				close(release)
+				require.Equal(t, incompleteModelAvailabilityDiagnosis(), <-result)
+				require.Zero(t, calls)
+				require.True(t, cache.getOrLoad(t.Context(), "model", load).Complete)
+				require.Equal(t, 1, calls)
+			})
+		})
+	}
+}
+
 func TestModelAvailabilityDiagnosisCacheCanceledWaiter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		repo, group := newCountingModelAvailabilityRepo()

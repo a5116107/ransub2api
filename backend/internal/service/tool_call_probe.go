@@ -548,7 +548,7 @@ func (s toolCallStream) output(kind string) (gjson.Result, bool) {
 			if (typ == "response.output_text.delta") != (kind == "message") || piece.Type != gjson.String {
 				return output, false
 			}
-			fragments.WriteString(piece.Str)
+			_, _ = fragments.WriteString(piece.Str)
 			next = delta
 		case "response.function_call_arguments.done":
 			if kind != "function_call" || event.Get("item_id").Str != id || !validToolArguments(event.Get("arguments").Str) ||

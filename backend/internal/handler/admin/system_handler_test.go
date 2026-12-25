@@ -133,10 +133,11 @@ type systemUpdateResponseEnvelope struct {
 
 type systemUpdateErrorEnvelope struct {
 	Code    int    `json:"code"`
+	Reason  string `json:"reason"`
 	Message string `json:"message"`
 }
 
-func newSystemHandlerTestRouter(t *testing.T, updateSvc *systemHandlerUpdateServiceStub, repo *memoryIdempotencyRepoStub) *gin.Engine {
+func newSystemHandlerTestRouter(t *testing.T, updateSvc systemUpdateService, repo *memoryIdempotencyRepoStub) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	service.SetDefaultIdempotencyCoordinator(nil)
@@ -289,6 +290,35 @@ func TestSystemHandlerRollbackWithoutBodyUsesLegacyBackup(t *testing.T) {
 	require.Equal(t, 1, updateSvc.rollbackCall)
 	require.Equal(t, 0, updateSvc.rollbackToCall)
 	requireSystemLockStatus(t, repo, service.IdempotencyStatusSucceeded)
+}
+
+func TestSystemHandlerSourceBuildRejectsMutations(t *testing.T) {
+	t.Setenv("SUB2API_LB_SOCKET", "")
+	for _, tc := range []struct {
+		name, action, payload string
+	}{
+		{"update", "update", ""},
+		{"local backup", "rollback", ""},
+		{"blank version", "rollback", `{"version":"  "}`},
+		{"selected version", "rollback", `{"version":"2.19.1"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := service.NewUpdateService(nil, nil, "2.19.2-custom.1", "source")
+			repo := newMemoryIdempotencyRepoStub()
+			router := newSystemHandlerTestRouter(t, svc, repo)
+
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/system/"+tc.action, strings.NewReader(tc.payload))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusConflict, rec.Code)
+			var body systemUpdateErrorEnvelope
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, "SOURCE_BUILD_MANAGED", body.Reason)
+			requireSystemLockStatus(t, repo, service.IdempotencyStatusFailedRetryable)
+		})
+	}
 }
 
 func TestSystemHandlerRollbackWithVersionCallsRollbackToVersion(t *testing.T) {

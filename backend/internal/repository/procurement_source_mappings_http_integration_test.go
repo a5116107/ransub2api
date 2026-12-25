@@ -300,7 +300,7 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 		require.NoError(t, err)
 		command := service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{{AccountID: account, PublicModel: "gpt-fixture", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "gpt-fixture", ServiceTier: "priority", ReasoningEffort: "high", Capability: "text", Stream: true}}},
 			SourceMapping: &service.ProcurementSourceObservationSelection{ID: item.ID, Revision: item.Revision, GroupRevision: item.SourceGroupRevision, SiteRevision: item.SiteRevision}, ProductGroupID: &productID, EvaluateCandidate: true}
-		read := func() (*httptest.ResponseRecorder, service.ProcurementScopeClassification) {
+		read := func(t *testing.T) (*httptest.ResponseRecorder, service.ProcurementScopeClassification) {
 			t.Helper()
 			raw, err := json.Marshal(command)
 			require.NoError(t, err)
@@ -323,11 +323,11 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 			}
 			return w, result
 		}
-		_, result := read()
+		_, result := read(t)
 		require.Equal(t, "fail", result.Product.ComponentPrice.State, "Priority procurement must cover even the native cheaper settlement tier")
 		_, err = db.Exec(`UPDATE groups SET rate_multiplier=4 WHERE id=$1`, productID)
 		require.NoError(t, err)
-		w, result := read()
+		w, result := read(t)
 		require.Equal(t, "pass", result.Product.EvaluatedGates.State, w.Body.String())
 		require.Equal(t, "pass", result.Product.ComponentPrice.State)
 		require.Equal(t, "0", *result.Product.ComponentPrice.Components[2].Purchase)
@@ -338,48 +338,28 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 		}
 		_, err = db.Exec(`UPDATE accounts SET group_rate_multiplier=0 WHERE id=$1`, account)
 		require.NoError(t, err)
-		_, result = read()
+		_, result = read(t)
 		require.Equal(t, "fail", result.Product.EvaluatedGates.State, "an explicit zero sale override must still veto the otherwise healthy source")
 		_, err = db.Exec(`UPDATE accounts SET group_rate_multiplier=1 WHERE id=$1`, account)
 		require.NoError(t, err)
 		command.Requests[0].Scope.Capability, command.Requests[0].Scope.Version = "client_function", 5
-		_, result = read()
+		_, result = read(t)
 		require.Equal(t, "scope_unconfirmed", result.SourceObservation.State)
 		require.NotEqual(t, "pass", result.Product.EvaluatedGates.State)
-		declaration := assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])
-		originalSchema, originalEntries := declaration["schema_version"], declaration["entries"]
-		defer func() {
-			delete(entry, "capability")
-			declaration["schema_version"], declaration["entries"] = originalSchema, originalEntries
-		}()
-		functionEntry := make(map[string]any, len(entry)+1)
-		for key, value := range entry {
-			functionEntry[key] = value
-		}
-		functionEntry["capability"] = "client_function"
-		entry["capability"] = "text"
-		declaration["schema_version"], declaration["entries"] = 4, []any{entry, functionEntry}
-		raw, err = json.Marshal(snapshot)
-		require.NoError(t, err)
-		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2) WHERE id=$1`, account, string(raw))
-		require.NoError(t, err)
-		_, result = read()
-		require.Equal(t, "matching", result.SourceObservation.State, "%+v", result.SourceObservation)
-		require.Equal(t, "pass", result.Product.EvaluatedGates.State, "an independently declared client-function scope can pass the same native product gates")
-		declaration["schema_version"], declaration["entries"] = 1, []any{entry}
-		delete(entry, "capability")
-		raw, err = json.Marshal(snapshot)
-		require.NoError(t, err)
-		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2) WHERE id=$1`, account, string(raw))
-		require.NoError(t, err)
+		t.Run("independent client function quote", func(t *testing.T) {
+			repository.DeclareProcurementFunctionQuoteForTest(t, db, account)
+			_, scoped := read(t)
+			require.Equal(t, "matching", scoped.SourceObservation.State, "%+v", scoped.SourceObservation)
+			require.Equal(t, "pass", scoped.Product.EvaluatedGates.State, "an independently declared client-function scope can pass the same native product gates")
+		})
 		command.Requests[0].Scope.Capability, command.Requests[0].Scope.Version = "text", 2
 		command.SourceMapping.Revision++
-		_, result = read()
+		_, result = read(t)
 		require.Equal(t, "mapping_changed", result.SourceObservation.State)
 		require.NotEqual(t, "pass", result.Product.EvaluatedGates.State)
 		command.SourceMapping.Revision--
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
-		read()
+		read(t)
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
 		require.Equal(t, beforeRead, afterRead)
 	})

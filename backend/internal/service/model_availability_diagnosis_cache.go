@@ -102,7 +102,10 @@ func (c *modelAvailabilityDiagnosisCache) getOrLoad(ctx context.Context, key str
 	case <-ctx.Done():
 		return incompleteModelAvailabilityDiagnosis()
 	case r := <-result:
-		diagnosis := r.Val.(ModelAvailabilityDiagnosis)
+		diagnosis, ok := r.Val.(ModelAvailabilityDiagnosis)
+		if r.Err != nil || !ok {
+			return incompleteModelAvailabilityDiagnosis()
+		}
 		if diagnosis.EarliestRateLimitResetAt != nil {
 			reset := *diagnosis.EarliestRateLimitResetAt
 			diagnosis.EarliestRateLimitResetAt = &reset

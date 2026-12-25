@@ -95,6 +95,14 @@ describe('source model existing-monitoring read', () => {
     expect(w.find('[data-testid="source-modeltrace"]').exists()).toBe(false)
     await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
     expect(w.find('[data-testid="source-modeltrace"]').exists()).toBe(true)
+    const functions = { ...selected, capability: 'client_function' as const }
+    await w.setProps({ entry: functions })
+    expect(w.find('[data-testid="source-modeltrace"]').exists()).toBe(false)
+    data.result.scope = sourceMonitoringCommand(item(), functions, true).requests[0]!.scope
+    data.result.modeltrace_observation.scope_status = 'different'
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-current-reason"]').text()).toContain('.scope_different')
+    expect(w.find('[data-testid="modeltrace-historical-reason"]').exists()).toBe(false)
     await w.setProps({ entry: { ...selected, reasoning_effort: 'high' } })
     expect(w.find('[data-testid="source-modeltrace"]').exists()).toBe(false)
   })

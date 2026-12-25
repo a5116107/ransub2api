@@ -7,6 +7,7 @@ import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-
 import { useSystemUpdateStore } from '@/stores/systemUpdate'
 import VersionBadge from '../VersionBadge.vue'
 import en from '@/i18n/locales/en/misc'
+import zh from '@/i18n/locales/zh/misc'
 import type { UpdateResult, UpdateStatus, VersionInfo } from '@/api/admin/system'
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), isAdmin: true }))
@@ -61,7 +62,7 @@ function dispose(wrapper: VueWrapper) {
   wrappers = wrappers.filter(item => item !== wrapper)
 }
 
-async function mountedPage() {
+async function mountedPage(locale: 'en' | 'zh' = 'en') {
   const unmounted = vi.fn()
   // Two different route components each own a real VersionBadge, just as the
   // page-owned AppLayout/AppSidebar does in production. No badge/store stubs.
@@ -81,7 +82,7 @@ async function mountedPage() {
   await router.isReady()
   const wrapper = mount(defineComponent({ setup: () => () => h(RouterView) }), {
     global: {
-      plugins: [createPinia(), router, createI18n({ legacy: false, locale: 'en', messages: { en } })]
+      plugins: [createPinia(), router, createI18n({ legacy: false, locale, messages: { en, zh } })]
     }
   })
   wrappers.push(wrapper)
@@ -123,6 +124,53 @@ async function startRollback(wrapper: VueWrapper) {
 }
 
 describe('VersionBadge routed installation lifecycle', () => {
+  it.each([
+    ['en', 'source', true], ['en', 'custom', false],
+    ['zh', 'source', false], ['zh', '', true]
+  ] as const)('shows the existing deployment path for %s build "%s" (update: %s)', async (locale, build, hasUpdate) => {
+    const labels = (locale === 'zh' ? zh : en).version
+    version = {
+      ...release, build_type: build, has_update: hasUpdate,
+      release_info: { name: 'Release', body: '', published_at: '', html_url: '/release' }
+    }
+    const { wrapper } = await mountedPage(locale)
+    expect(wrapper.text()).toContain(locale === 'zh' ? '原构建和部署流程' : 'original build and deployment process')
+    expect(wrapper.text()).not.toContain('git pull')
+    expect(wrapper.text().includes(labels.updateAvailable)).toBe(hasUpdate)
+    expect(wrapper.text().includes(labels.upToDate)).toBe(!hasUpdate)
+    expect(wrapper.get('a[href="/release"]').attributes('target')).toBe('_blank')
+    expect(wrapper.findAll('button').map(item => item.text())).not.toContain(labels.rollback)
+    expect(wrapper.text()).not.toContain(labels.updateNow)
+    expect(http.get.mock.calls.some(([url]) => url.endsWith('/rollback-versions'))).toBe(false)
+    expect(http.post).not.toHaveBeenCalled()
+  })
+
+  it('keeps the source build update notice even when no release link is available', async () => {
+    version.build_type = 'source'
+    const { wrapper } = await mountedPage()
+    expect(wrapper.text()).toContain(en.version.updateAvailable)
+    expect(wrapper.text()).toContain(en.version.sourceModeHint)
+    expect(wrapper.find('a').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain(en.version.updateNow)
+    expect(http.post).not.toHaveBeenCalled()
+  })
+
+  it.each(['en', 'zh'] as const)('places rollback checks before both ways to replace the program (%s)', async locale => {
+    const labels = (locale === 'zh' ? zh : en).version
+    version.has_update = false
+    const { wrapper } = await mountedPage(locale)
+    await click(wrapper, labels.rollback)
+    await click(wrapper, 'v0.9.0')
+    const text = wrapper.text()
+    const warning = text.indexOf(labels.rollbackWarning)
+    expect(warning).toBeGreaterThanOrEqual(0)
+    expect(labels.rollbackWarning).toContain(locale === 'zh' ? '停写' : 'stop writes')
+    expect(labels.rollbackWarning).toContain(locale === 'zh' ? '排空' : 'drain')
+    expect(text.indexOf(labels.copyCommand)).toBeGreaterThan(warning)
+    expect(text.indexOf(labels.rollbackConfirm.replace('{version}', 'v0.9.0'))).toBeGreaterThan(warning)
+    expect(http.post).not.toHaveBeenCalled()
+  })
+
   it('routes managed sites to the controller and never posts standalone operations', async () => {
     status = { ...idle, managed_site: true }
     const { wrapper, router } = await mountedPage()
@@ -431,8 +479,7 @@ describe('VersionBadge routed installation lifecycle', () => {
 
   it('does not fetch privileged status or send mutations for a non-admin', async () => {
     http.isAdmin = false
-    const router = createRouter({ history: createMemoryHistory(), routes: [] })
-    const wrapper = mount(VersionBadge, { global: { plugins: [createPinia(), router, createI18n({ legacy: false, locale: 'en', messages: { en } })] } })
+    const wrapper = mount(VersionBadge, { global: { plugins: [createPinia(), createI18n({ legacy: false, locale: 'en', messages: { en } })] } })
     wrappers.push(wrapper)
     await flushPromises()
     expect(wrapper.find('button').exists()).toBe(false)

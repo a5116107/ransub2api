@@ -85,7 +85,7 @@ func TestUpdateServiceStatusDuringOperation(t *testing.T) {
 				case <-time.After(time.Second):
 					t.Fatal("read-only status blocked behind installation")
 				}
-				// Both public mutation entry points reject a second operation before
+				// All public mutation entry points reject a second operation before
 				// release lookup or file replacement; the installation lock remains.
 				require.ErrorIs(t, svc.PerformUpdate(context.Background()), ErrSystemOperationBusy)
 				require.ErrorIs(t, svc.Rollback(), ErrSystemOperationBusy)

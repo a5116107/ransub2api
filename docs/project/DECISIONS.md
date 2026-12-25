@@ -8889,3 +8889,64 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 ### 2026-12-25 · R3 / D7.4-E2 · 运行文件、镜像和实际回执
 - 以容器 PID 前后不变为条件，在生产主机读取运行程序摘要 `c3232349160e1cc882cc2722e5aee2e3e7a90bc06800991a46c7983a3e1210ce`，与 `.14` 正式程序、挂载和接口一致，补足容器内读取失败的证据。工具及文档已同步 `056f2c1bf`；流水线 `51728922220` 跳过应用构建及发布，确认 latest 对应 `.17`。发布作业 `51670327367` 的 `.17` 镜像索引与生产主机只读查询的 `.17`、`latest` 三者均为 `sha256:a1859a2e7e0e193c6b3d48b381c1f063b0c0e59264c3c376f305f68769e90683`；未拉取、切换或启动新镜像。
 - 主库只读、可重复读、单条限 5s。05:03:50 UTC 截止 168 小时：站点/供货组/成员 0/0/0；6 条正成本用量、1 个账号；供应商费用、实扣、物理回执均 0。按用量 ID、账号、时间三键关联，固定 24h 窗（截至 12-14 12:46:19 UTC）4919 笔/5 账号/1 销售组，滚动 24h（截至 12-25 05:04:39 UTC）0 笔，两窗供应商费用均未匹配。销售组不替代供货组；无对账不等于零成本。未发送业务请求或修改生产。U10 仍待接入方提供获准固定组及可核对的新回执。
+
+### 2026-12-25 · R3 · 源码构建回退保护
+- 原检查只覆盖远端更新和指定版本回退，无版本回退会直接访问 `.backup`；反例先得到 `no backup found` / HTTP 500，而非构建保护。将限制集中到 `beginOperation`，保留重启与忙碌优先级，在改变状态或访问程序前拒绝非 release 构建。
+- Windows race 33 项通过（Unix 替换用例另在 Linux 运行），Linux 34 项通过；真实服务与锁的更新、无正文、空白版本及指定版本回退均 409 `SOURCE_BUILD_MANAGED`，锁为 failed_retryable，Linux 同名程序和已有备份的 SHA256 均未改变。service/admin vet、格式和增量 lint 通过；这两包全量 lint 另有 19 项既有告警（errcheck 5、staticcheck 14）。Sol 独立技术复审通过。
+- 仅约束单机版程序更换，不代替全局排空或数据库回退。撤回此变更会重新开放源码构建本地回退路径；恢复旧版时须保持此入口关闭。未修改生产。
+
+### 2026-12-25 · U12 / D7.4-C1 · 模型检测结论与当前请求一致
+- 来源面板同一模型由文本切至函数时，徽标已待核，旧指纹的独立“本轮通过”和期限仍显示。共用当前结论判断：跨范围或范围未知隐藏历史诊断；不可核对、过期、真实不一致均不再称通过。保留时间、样本和参考库，同范围历史诊断及真实不一致的期限不丢失。身份与调度规则不变。
+- 改前 11 个反例失败，改后 8 文件 412 测、vue-tsc、ESLint 通过；Astra 独立复审 50/50。Edge 使用原来源面板、请求组装/响应校验和模拟 HTTP 返回，中英各 320/390/1440：键盘读取、文本→函数→文本、503、到期与恢复全过，无溢出、外部请求或控制台错误。不是公网管理员验收。回退只涉及显示及中英文文案，旧版需人工核对范围和有效期。
+
+### 2026-12-25 · U12 / D7.4-C1.2 · 客户端函数独立准入负例
+- 同账号、固定供货组、同模型和分项价格，文本先通过，切到客户端函数时独立报价不等于有缓存。真实定时器调用本机模拟上游，文本与函数缓存各 3 次；即便函数缓存通过、旧文本指纹仍一致，也只保留历史。函数恰缺判题、可用性、模型行为，身份未知、不可调度、无有效期。切回恢复原文本指纹和缓存记录；预览不触发探测，下游用量为 0。另验固定工具成功不覆盖客户端函数，以及九门旧摘要全绿仍须核对范围。
+- 提取共用报价还原、缓存探测及文本历史构造，保留数据库时钟检查。Astra 首审指出联合状态可能掩盖错误借用；已逐项核验指纹/答案状态、来源 ID、确认数和期限，复审通过。定向 service race 7/7；加强断言后 PostgreSQL/Redis race 9/9（160.960s，含 HTTP、定时探测、团队策略和邀请），vet 通过。
+- 仅测试，不新增调度资格或供应商请求。真实函数判题、指纹参考和身份仍待独立实采；撤回只失去回归覆盖。
+
+### 2026-12-25 · 共享可用性诊断与服务回归清理
+- 单次查询合并时，若共享结果附带错误或类型不符，统一返回未完成；不作为确定的缺号/不支持结论，下一次按原规则重查。注入异常类型在旧实现复现接口转换 panic，正常加载器仍返回正确类型，并非线上事故。正常缓存范围、等待取消与资格规则未改。
+- 清除重复测试报价构造、未检查的断言和关闭结果、冗余分支；团队调用沿用嵌入策略校验。WS 测试不再吞掉转发退出错误：允许既有客户端断开分类，或主动取消导致的 1001 且错误链含 context.Canceled。保留原关闭顺序和超时，不改转发/结算。
+- Windows unit race：共享异常、WS 断开和网络各 100 次通过，扩大回归 272 过、1 条 Unix 专用转 Linux 过。只读挂载使更新测试在创建同目录临时文件时失败（read-only file system），同一程序复制至断网容器可写临时目录后 service 33、admin 12 全过，含更新状态并发测试。service/admin vet、格式、unit 全量 lint（不限同类数量）0 issues；Sol 首审及增量复审通过。撤回将失去异常结果保护与上述测试约束。未变更生产。
+
+### 2026-12-25 · PR21 · 自有候选包及调度复验
+- 自有 [PR21](https://github.com/a5116107/ransub2api/pull/21) 从 `fix/source-build-rollback` 到 `production`。干净源码 `9b1f7ad89362c43814f8f7533a58b41ad2f9f574` 已推送。按 issue711 工作流 green 选择器跑 race：单测 69、全新 PostgreSQL 18.1 和两个独立 Redis 8.4 行为 4/4（14.241s），零跳过；临时容器回收 3/3。
+- `local-build --simple` Linux amd64 内嵌前端，`.18` 仅为本地候选号，非正式发行。包 SHA256 `f9a90cd1e38e978a708ee9d2a384670e1fbf88f1ff20a6ad21043baa8d74b5e3`、程序 `1d76004463273d3172325ff577dfb3a691557e730f0b099a43e72cf1f9b6766b`、包内回退 SQL（LF）`330b743653219a0c1dc6f749028463b161dda70ba70ec3bc9ab778d6e4756292`。基线为 `.14` 已核验正式包，旧包无检查 SQL。按实际升级包校验和及来源使用同包检查，不取旧包、其他提交或开发目录脚本；两种回退目标分别验收。
+- `H:/Root/DevCache/evidence/sub2api-r3-14-candidate-9b1f7ad89-{standard,mixed}.json` SHA256 依次 `6cc9571e2f62a58ed852e675f03a68f9fc4f13e3ee77d6e540615c80af9847a8`、`299500b643e4c13835f5e2716b5201bf62804c472fae975a39a18249edcc4bca`。两轮归档、程序、源及 SQL 一致，混批结果绑定标准报告。迁移 520→559 / 524→563，每轮 11 次启动登录、固定及滚动四窗各 7/7、资金及缓存 13 种拦截到 `[]`；升级、回退、复升、管理重启和双节点视频恢复均保持用量/认领/报价 47/46/46。双候选 L1 恢复通过，演练资源共回收 34/34。仅隔离、停写、串行，不是生产副本、混版放行或已部署。
+- Astra 交付复审通过；已依意见按编译时 `BuildType=release` 修正运维说明。后续仅文档，实测源码以本节 SHA 为准。PR 创建时 checks/reviews 各 0；待维护者独立核准合并，合入后核对实际发行源、产物及部署条件。官方上游及生产未改。
+- 另用 `.9` 已核验正式包（`6a1a140fa5955af33152b49bc23098a821eeae2d`）独立复验同一候选。`H:/Root/DevCache/evidence/sub2api-r3-9-candidate-9b1f7ad89-{standard,mixed}.json` SHA256 依次 `934071e48ab9be5f7c57d3c8655845d9ab2ef62aede9b7b780e28f5ae3d9aa31`、`7286d9ca96ee2b2f9d3758018968087cb7e165f022028d39489598f8a8286505`。标准与混批分别 520→559、524→563，混批绑定本基线标准报告。四轮逐项核对实际程序、登录、四窗、13 种拦截、排空、回退、复升、重启与视频恢复，账务均保持 47/46/46；共回收 68/68，无残留容器或网络。两个旧包均无检查 SQL。包内脚本原始 CRLF 与本地一致，按发行工具转 LF 后与 Git 及报告摘要一致；不对归档做换行转换。版本入口 Vitest 2 文件 28 项通过。
+
+### 2026-12-25 · PR21 · 版本菜单与实际构建渠道一致
+- 单机非 `release` 构建保留有更新/已最新和可用发布链接，提示使用原构建与部署流程，不展示在线更新或回退，不查回退列表。移除重复卡片、两组旧文案键、冗余状态和测试空路由。托管、忙碌、待重启优先级未变。发行版在手工复制或在线回退之前提示备份、全局停写、排空、检查和重启；提示不执行这些操作。
+- 路由组件首轮新增 6 例先红。Astra 首审另指出非发行版有更新时提示缺失；中英文及无发布链接 3 个断言先红，改为独立提示后复审通过。最终版本入口与语言一致性 Vitest 3 文件 38/38，4 文件 ESLint 和 vue-tsc 通过。无新开关或后端变化。
+- 原侧栏菜单在 320px 右溢 72px 且回退确认超出底部。限制菜单宽高并支持内部滚动；真实组件、词库、侧栏布局与模拟 HTTP 下，Edge 中英 × 320/390/1440 × 6 状态共 36 场通过，键盘选版及切至 Docker 后确认可见，零溢出、错误、外部请求和写入。未在线安装或回退。撤回前端改动会恢复旧提示和窄屏问题；服务端三入口保护独立保留。上节实包未含本次变更。
+
+### 2026-12-25 · PR21 · 菜单修正后重建与运行验收
+- 干净源码 `21766ab9ccd50c51636f749d293b41be78b87e70`，按 issue711 工作流 green 选择器复验 race：69 个顶层单测（含子用例 124 条通过记录），专用 PostgreSQL 18.1、两个独立 Redis 8.4 行为 4/4（15.840s），无跳过；临时容器 3/3 已释放。未启动托管 CI。
+- `local-build --simple`，Linux amd64 内嵌前端，`.18` 仅本地候选号。归档 SHA256 `f53a7b47e325935a3f4489d26fd051c42784a739e3f0f81e474e7a3d0c6d9d70`，程序 `2131a6cd6e3701b5ccb76142b22b4772fbeccccaa73fbe5b5604612bc70cacbc`，同包 SQL 转 LF 后与源码一致 `330b743653219a0c1dc6f749028463b161dda70ba70ec3bc9ab778d6e4756292`。在隔离容器核对 PID 1 程序后从 `/admin/accounts` 读入口与依赖；首次仅查不带点号的分块漏判，沿实际导入找到 `AppLayout.vue_vue_type_script_setup_true_lang-DfBqliJl.js` 和中英词库，确认原渠道、新版提示、回退提醒和窄屏限制已入包。此项为运行资源核验，浏览器交互见上节。
+- 自有 GitHub Release `.14`、`.9`、`.17` 的源标签和远端 Linux 归档摘要与保留原包一致。`H:/Root/DevCache/evidence/sub2api-r3-14-candidate-21766ab9c-{standard,mixed}.json` SHA256 依次 `2468191eade8735ecfe4fa6aeb59993a847193e3aa7d989b902ab67825bcf74c`、`0d40fe24fcfb5af88dca84a056c670f29f91adac614c399f9e3e13142fd16b79`。两份报告与实包核对 9 字段、标准报告原始字节绑定，迁移 520→559、524→563；每轮核对程序和登录 11/11，固定/滚动四窗各 7/7，13 项拦截后排空为 `[]`，回退复升、管理重启、L1 与视频恢复均保持用量/认领/报价 47/46/46；回收 34/34。
+- `.9` 原包双史与同一程序复验：`sub2api-r3-9-candidate-21766ab9c-{standard,mixed}.json` SHA256 依次 `affe92cac3b2a2ef50335d237db364a5f2f2cc1af10abf54e1fe3ff1536b2f9e`、`37447c2238e8a1a7c85140c995e7e4b72cf42a20cd920316577770bb3801993d`，标准/混批原始摘要及 9 字段互核通过。迁移、登录、四窗、排空、账务和恢复均与 `.14` 覆盖一致；合计 4 轮回收 68/68，容器、网络和临时目录均无残留。此版验证在删去未用菜单词条和样式之前。
+
+### 2026-12-25 · PR21 · 旧菜单资源清理与基线复核
+- 删除 VersionBadge 未引用的私有 `.line-clamp-3` 和中英各 5 个旧键，不动 GroupOptionItem 所用的全局样式。旧键引用为零，组件实际所用与两份词库各 41 键完全一致。Vitest（菜单、生命周期、词库完整性、分组项）4 文件 39/39，ESLint、vue-tsc 和差异检查通过。Astra 对增量删除复审通过。
+- Sol 复核 `.14` 配对报告及 `.17` 适用范围通过：标准史省略混批参数；`.17` 已有 416、423、433，不重做新增团队/视频迁移与公告回退，现有视频恢复独立检查。分别核对有无团队请求的账务，不用旧基线代替新基线。
+
+### 2026-12-25 · PR21 · 清理后候选 4fdc2ef5f（本地，未发行）
+- 干净源码 `4fdc2ef5f17ab735d0b4970f8544bc23ac53064b`。重跑 issue711 工作流 green 的两条 `go test -race` 选择器：Windows 顶层 69 项（含子项 124 条通过），新建专用 PostgreSQL 18.1 和独立 Redis 8.4 × 2，行为 4/4（14.922s），均无跳过，容器回收 3/3。未触发托管工作流。
+- Edge 按真实侧栏页头、VersionBadge、Pinia、原词库与模拟系统 API 验证。首次夹具出现本机资源连接错误，测试页内嵌图标并监听失败请求后全量复跑。`fb3f9b23a` 对照 4 场：320px 回退面板右溢 72px，确认按钮中/英分别超出底部 28/44px。候选中英 × 320/390/1440 × 7 状态共 42 场全过，覆盖源码有无更新、托管、回退中、待重启、发行版选版和可更新；键盘选版/切 Docker/聚焦确认通过。零溢出、零错误、零外部请求和写入。`H:/Root/DevCache/evidence/sub2api-pr21-4fdc2ef5f-menu-zh320-{new,release}-{before,after}.png` 为本地对照，非生产截图。
+- `local-build --simple` 内嵌前端 Linux amd64，候选号 `.18`。归档 SHA256 `e139c4e432e66c20a8b5a933a8eab35cd0d206f2d0c1d3c5d84e2b502a0da8de`，程序 `5699f6736efb7f33838ffedf92a9b9b730d7cc16aba7cf3073ffb01f1308298f`，包内 SQL 按工具转 LF 与 Git 一致 `330b743653219a0c1dc6f749028463b161dda70ba70ec3bc9ab778d6e4756292`。实跑核对 PID 1 后读取 `/admin/accounts` 入口 `index-1BvWHjby.js` 及其布局、中英分块，9 项提示与尺寸匹配，旧键及 git pull 未命中。保留既有 Vite 分块大小提醒。
+- 同包 `local-rehearse`：`H:/Root/DevCache/evidence/sub2api-r3-14-candidate-4fdc2ef5f-{standard,mixed}.json`，SHA256 依次 `f03c19f669a3317912a10d3116dee2785b95fa35149e42e47d69864ba0a3b165`、`330fde4e74f618626757bfc462074674476d8e2f0dc77af37aab1da77a99f2f8`。每轮与实包 9 字段相符，混批绑定标准原始字节，迁移 520→559 / 524→563，启动登录 22/22、工作台 8 窗各 7/7，13 项缓存/资金拦截排空后为 `[]`。含团队、视频和公告回退，升级、回退、复升、管理重启、共享状态、双节点 L1 和视频恢复均保持用量/认领/报价 47/46/46，回收 34/34。
+- `sub2api-r3-9-candidate-4fdc2ef5f-{standard,mixed}.json` SHA256 依次 `40c402721aa3405e530bda52267164b7ab63ddd57b6a5653ace0c985f9d8857d`、`18cbd0951cd2a32e687abf5031c041efef19e4e44f818baa8b084b1accdf5734`。同样核对 9 字段、各自标准报告原始字节，迁移、22 次登录、8 窗、13 项拦截与排空、恢复、47/46/46 及回收 34/34 均过。再次比对自有 GitHub Release `.9`、`.14`、`.17` 三个标签源和 Linux 归档摘要，均与原包相同。
+- U12 补验：Edge 同一模型按匹配→不同→待确认→过期→恢复切换。原 `modelTraceScheduledFixture` 加真实组件及词库，中英 × 三屏，`fb3f9b23a` 的 18 个待核状态仍显示通过和期限；候选 30 个状态符合预期，保留实际观测与样本，无 API 调用或溢出。对照图同目录 `sub2api-pr21-4fdc2ef5f-trace-zh320-{before,after}.png`。该组件测试不代替供应商实采。
+- `.17` 正式原包标准史 `sub2api-r3-17-candidate-4fdc2ef5f-standard.json` SHA256 `ab7701cbe8031ce020736bcb3c938314f178fc067e3e3eedeef7f3078bbf86ad`。同包 9 字段，559→559，10 次登录，4 窗各 7/7，固定 1 笔/滚动 38 笔。已含 416/423/433，未跑新增团队、视频首次迁移及公告回退；不推断既有团队数据的回退兼容性。个人请求、应用撤权、13 项拦截及排空、回退复升、管理重启、共享状态、L1 和视频退款恢复均过，用量/认领/报价 39/38/38，回收 16/16。
+- 五轮独立核对程序身份及登录 54/54、工作台 20 窗各 7/7、资源回收 84/84；候选标签容器、网络和 scratch 均 0。均为 `drained_serial` 隔离演练，`production_changed=false`，不放行混版。PR21 本地候选验证完成；维护者独立审合、正式源和归档、生产副本、全局排空与公网管理员验收仍独立等待。原 28 项 20 完成、8 在办，R3 另计。
+- Sol 逐份复审最终五份报告与文档，技术结论 APPROVE。自有仓库主 CI 为手动停用，issue711 仅允许手动触发；检查数为 0 不是通过，未代为启动或修改配置。当前唯一可写协作者也是 PR 作者，按项目约定由独立维护者核准合并。
+### 2026-12-25 - Production cleanup and low-space upgrade path
+- hk2 uses `/opt/sub2api/deploy` Docker Compose local-directory deployment. The app is pinned to `2.25.5-ransub.3@sha256:17f1b99e8a6cf02550db80144793e8f8e5a8d1041acff4c8ed7a4250281e24f1`; PostgreSQL, Redis, and `data/` are persistent and are not copied for an image-only upgrade.
+- Cleanup removed 46 confirmed historical `sub2api.previous`, `candidate-*.sub2api`, and Linux archive files, reclaiming `6202555562` bytes. Current `.3`, inactive `.4`, database dumps, rollback metadata, and active images were retained. Backup usage is about 8.6 GiB; root free space is `19715428352` bytes; services stayed healthy.
+- Deployment decision: publish and verify a pinned release, pull the image on the server, recreate only `sub2api`, then verify image digest, version, health, and the admin entry point. Full-copy rehearsal space is not a deployment prerequisite.
+- Independent reviewer calls using `gpt-6.2-sol` and `gpt-6.2-astra` failed because those endpoints were unavailable. A read-only review was reissued to available `gpt-6.3-astra`; GitHub maintainer approval remains pending.
+
+### 2026-12-25 · PR21 当前 head 37ae7b25a · Issue711 复验
+- 按 `.github/workflows/issue711-scheduler-contention.yml` green 选择器，在当前 head 运行 `go test -race -tags=integration ./internal/integration/issue711 -run '^TestIssue711' -count=1 -v -timeout=5m`。使用隔离 PostgreSQL 18.1 与两个独立 Redis 8.4；4 项真实行为测试全过，包耗时 17.996s，无跳过。证据：`H:/Root/DevCache/evidence/sub2api-pr21-37ae7b25a-issue711-current.log`；3 个临时容器均已回收。
+- 本地技术复验不改变托管平台状态：PR #21 仍 OPEN、MERGEABLE，reviews=0、checks=0。未合并、发行或改生产。
