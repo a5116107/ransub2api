@@ -1,8 +1,8 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-12-25 PR19已合，PR21待维护者独审合并。线上.14，已发.17。
-菜单清理已验，待重建、五轮、正式包及副本。28项20完8在办。
+12-25 PR19已合，PR21待维护者独审合并。已发.17，线上末次核验.14。
+4fdc2ef5f本地五轮过；待正式包及副本。28项20完8在办。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
@@ -48,7 +48,7 @@
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
 | D7.4-C1.1 | done | 原定时v6/预算/私有线路/来源与UI已验，非身份认证 |
 | D7.4-C1.2.1–C1.2.11 | in_progress | 文本/倍率/缓存/成本/速度/WS/工具过；函数判题和指纹待实采 |
-| U12 指纹展示 | done | 跨能力或过期不显示通过；中英三屏过 |
+| U12 指纹展示 | done | 跨能力或过期不显示通过；中英三屏30状态过 |
 | U12 函数隔离 | done | 不借文本或固定工具；PG/Redis、切回与零计费过 |
 | 共享诊断 | done | 异常返回未完成，重查过；service/admin lint 0 |
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
@@ -80,7 +80,7 @@
 | R3 历史包 | done | .10–16锁原包；.16→.17标准史及194测过 |
 | R3 源码保护 | done | 非发行三入口409；中英三屏、清理39测过 |
 | PR19 | done | 162包双平台编译、PG/双Redis及托管4/4，已合 |
-| PR21候选 | in_progress | 21766ab9c调度69+4/四轮过；清理后待复验 |
+| PR21候选 | done | 本地调度69+4、菜单42、.14/.9双史、.17标准史过 |
 
 单工作树，仅推自有仓库。[使用说明](../smart-ops-sidebar.md)
 ## 外部等待
