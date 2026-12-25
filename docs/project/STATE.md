@@ -2,7 +2,7 @@
 ## 恢复检查点
 <!-- resume:start -->
 12-25 PR19已合，PR21待维护者独审合并。线上.14，已发.17。
-9b1f7ad89调度/四轮演练过；待正式包、副本及排空。28项20完8在办。
+版本菜单过，待重建复测、正式包及副本。28项20完8在办。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
@@ -78,13 +78,13 @@
 | R3 | in_progress | 副本空间差≥1.76GiB；待回退、公网管理、双窗7/7及来源7桶 |
 | R3 同包演练/资金回退 | done | .9及.14→.17双史、13项拦截、回退复升过 |
 | R3 历史包 | done | .10–16锁原包；.16→.17标准史及194测过 |
-| R3 源码保护 | done | 非release三入口409；程序及备份未变 |
+| R3 源码保护 | done | 非release三入口409；版本菜单中英三屏过 |
 | PR19 | done | 162包双平台编译、PG/双Redis及托管4/4，已合 |
-| PR21候选 | done | 调度69+4；.9及.14双史、复审过，未发布 |
+| PR21候选 | in_progress | 9b1f7ad89调度69+4及四轮过；菜单改后待复验 |
 
 单工作树，仅推自有仓库。[使用说明](../smart-ops-sidebar.md)
 ## 外部等待
-- R3：运维补隔离盘及全局排空，后台/脚本未覆盖。
+- R3：运维补隔离盘和全局排空；后台仅提示。
 - PR19旧U1–6/U11 partial：双库、421–423/433、2.30.2文本过；直更、跨主机、432/434待核。
 - PR19旧U7–10 partial：团队、代理、424–430过；431、跨区及其他协议待核。
 - 12-9 公网200/单结算；余额SQL503+上游错，CPU待云商。
