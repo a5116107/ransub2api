@@ -33,6 +33,23 @@ MAX_UPDATE_BINARY_BYTES = 500 * 1024 * 1024
 WORKER_FILES = ('bootstrap.py', 'controller.py', 'enroll.py', 'ingress.py', 'node.py', 'schema.py')
 WORKER_BUNDLE_MIN_VERSION = (2, 29, 5)
 LEGACY_CUSTOM_MAX = (2, 25, 5, 9)
+# Actual owner releases only. Local builds with the same version may already include workers.
+PUBLISHED_PRE_WORKER_BASELINES = {
+    ('2.25.5-ransub.10', 'd17c1da8c01e4bd5588759b7d348fa20ef0274c7'):
+        '45f62f9c4ee163ca905fa530b1b8139099ad1992217d5f44942d564d560fc76a',
+    ('2.25.5-ransub.11', '370dc1870106ba4a363a68bc322504bd3272e864'):
+        'e79c7572202b8d6146eca4b70fc08b525ffafa940cda9a4596a4d7d307d1d43c',
+    ('2.25.5-ransub.12', '7df3854e08d9a39ae05faa475a26078b40d98368'):
+        'e2480c023888d35c6f728540bec71c3e6ced2f00ac908184e30899dddb2a4ad8',
+    ('2.25.5-ransub.13', '26066588fc3aa3a1559da46310e74e85d22e7739'):
+        '3ef652fa0670b849fc3a51019ad8388ac8fd807930f73d24daafc40ad8e68734',
+    ('2.25.5-ransub.14', '191ee122b23bedb3cd1c1b60bef5ecc5298c1e02'):
+        'a23da1030c076df5a2963746dced88e185f29412ea0e51a5c768cebb2b2b30f6',
+    ('2.25.5-ransub.15', '8171b29aeecff419d4a939f148098ed31148bfa4'):
+        '18c33a4874ab031b21b098a92877e960f726a50751bd6e6cc48ca32c7f70fd0b',
+    ('2.25.5-ransub.16', 'd89860475e670b7116a48e3db6101f120637075e'):
+        'f50ed17f61af13e4a2aae4ada2b21d768897bf179d0de8309cc4ac4538741edb',
+}
 IMAGE_NOTICES = ('THIRD_PARTY_NOTICES.md', 'LICENSES/BEpusdt-GPL-3.0.txt')
 RELEASE_FILES = (ROLLBACK_SQL, *IMAGE_NOTICES)
 
@@ -282,12 +299,12 @@ def verify_release_files(archive, version, sha):
                 raise ValueError(f'release file does not match source commit: {name}')
 
 
-def verify_archive(path, target, version, sha):
+def verify_archive(path, target, version, sha, *, historical_baseline=False):
     if path.stat().st_size > MAX_UPDATE_DOWNLOAD_BYTES:
         raise ValueError(f'archive exceeds online updater download limit: {path.name}')
     windows = target['goos'] == 'windows'
     with zipfile.ZipFile(path) if windows else tarfile.open(path, 'r:gz') as archive:
-        if target['goos'] == 'linux':
+        if target['goos'] == 'linux' and not historical_baseline:
             verify_workers(archive, version)
         if windows:
             members = [item for item in archive.infolist() if item.filename in ('sub2api.exe', './sub2api.exe')]
@@ -298,10 +315,11 @@ def verify_archive(path, target, version, sha):
             size = tar_executable(archive).size
         if not 0 < size <= MAX_UPDATE_BINARY_BYTES:
             raise ValueError(f'binary is empty or exceeds online updater binary limit: {path.name}')
-        verify_release_files(archive, version, sha)
+        if not historical_baseline:
+            verify_release_files(archive, version, sha)
 
 
-def verify(args, *, require_rollback=False):
+def verify(args, *, require_rollback=False, rehearsal_baseline=None):
     if require_rollback and not requires_release_files(args.version):
         raise ValueError('candidate bundle requires a release with a verified rollback SQL file')
     directory = Path(args.input)
@@ -315,7 +333,15 @@ def verify(args, *, require_rollback=False):
         if manifest != {'sha': args.sha, 'version': args.version, 'target': target,
                         'archive': name, 'sha256': sha256(directory / name)}:
             raise ValueError(f'build provenance or checksum mismatch: {name}')
-        verify_archive(directory / name, target, args.version, args.sha)
+        pinned = None
+        if rehearsal_baseline is not None and not require_rollback and args.simple:
+            pinned = PUBLISHED_PRE_WORKER_BASELINES.get((args.version, args.sha))
+            if pinned and (manifest['sha256'] != pinned or target != {'goos': 'linux', 'goarch': 'amd64'}
+                           or rehearsal_baseline.get('build_type') != 'release'
+                           or rehearsal_baseline.get('targets') != [target]
+                           or (directory.parent / 'checksums.txt').read_text(encoding='utf-8') != f'{pinned}  {name}\n'):
+                raise ValueError(f'published baseline identity or checksum mismatch: {name}')
+        verify_archive(directory / name, target, args.version, args.sha, historical_baseline=pinned is not None)
         digests[name] = manifest['sha256']
     if {p.name for p in directory.iterdir()} != expected:
         raise ValueError('missing or unexpected release artifacts')

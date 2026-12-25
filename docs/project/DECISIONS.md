@@ -8869,3 +8869,14 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 
 ### 2026-12-25 · PR19 · 精确过滤双平台闭环
 - Linux Docker golang:1.27.4-alpine 实跑 go list -tags=integration -f 完整导入路径过滤，linux_filtered_packages=162；紧接 go test -timeout=3h -run='^$' -tags=integration 的 162 包入口退出 0，仓储包 ok ... 0.049s，其他包编译/no tests to run。历史临时包没有进入参数。Windows GNU Make 同模板 162 包编译入口此前退出 0；Sol 对路径精确性及 Windows sh/Linux 引号复审 APPROVE。跨平台包发现/编译任务完成。PR19 仍 partial：issue711 四项真实行为测试等待 CI PostgreSQL 与双 Redis，PR无托管检查，维护者合并决定未发生。
+
+### 2026-12-25 · R3 · PR19 合入后的正式发行包双史
+- 自有 PR19 合并提交 `0aa9b61cf640e812cdc71473c175c5341dc48aa4`；`v2.25.5-ransub.17` 指向 `97a0be52607fe6fed6b06d9b77447012ec99d6d2`。用自有 Release 原包而非本地重编，基线 `.9`；`.17` Linux amd64 归档 SHA256 `d5da8791614df0b1de900f0e2ff47d56c5ee990469bdf5df378ec54b2206adbf`。
+- 按[同包演练](../../.github/release-tools/README.md)在隔离 PG18.1 / Redis8.4 跑 `local-rehearse`。标准 520→559，混批 524→563，旧校验和保留，回退可读写，复升幂等。`sub2api-r3-17-97a0be526-{standard,mixed}.json` SHA256 依次为 `06591e63422c2ff7fb8f7259de2e4ba6879e2f37cac258e1bccceb852cf98fb1`、`44b4d82f88b37a70fd61af5edb0dd4ccffb6e3795b9d7cdf539cd6763bc59671`；核过引用关系、原包、运行文件与包内 SQL。
+- 每轮 11 次启动登录、工作台四窗各 7/7、资金/缓存 13 项拦截到排空 `[]`、双节点视频退款恢复通过，回退至恢复用量/认领/报价保持 47/46/46；各清理 17/17、无遗留。只证明本地串行切换，非生产副本、混版安全或已部署。
+
+### 2026-12-25 · R3 · 历史包兼容及在用基线识别
+- 实际发布的 `.16` 作旧基线报缺 `bootstrap.py`。`.10–.16` 标签与本地同版本候选的归档内容不同，不上调 `.9` 门槛。只在正式同包演练的基线按自有版本、提交、Linux amd64、发行清单及原包 SHA256 识别 7 个旧包；逐个与托管标签和资产摘要比对通过。候选、普通校验、镜像及发布规则不变。
+- `.16→.17` 标准史 520→559，旧校验和保留、回退读写及复升通过，11 个运行阶段、4 窗各 7/7、47/46/46、清理 17/17。`sub2api-r3-16-to-17-97a0be526-standard.json` SHA256 `e4c72aa86bea1085d4ff3256b51c77132f5e09e3c1a59844a32ec331930ed874`。工具 193 测 58.060s 通过；按 Sol 意见将 `.16` 示例参数与 `.9` 标准/混批隔离。
+- 只读复核：线上接口为 `2.25.5-ransub.14`，挂载程序 SHA256 `c3232349160e1cc882cc2722e5aee2e3e7a90bc06800991a46c7983a3e1210ce`，与 `.14` 发行包一致；镜像内另一个程序不同。进程文件读取被拒，未作运行文件哈希结论。主库 524 项迁移全表摘要 `d7d4468ec6fc425d8bf34ac538210ecddd2cd92b563d642f3e0c8d760013e301` 与混批样本一致；`.9` 和 `.14` 的迁移目录树均为 `277f96599fcf1a95fe934727068a10f2cac3c6b8`。根盘可用 12,975,038,464 B，库 1,979,651,775 B，保留 12 GiB 后连同等库体积还差 1.76 GiB，未计临时空间。待运维提供获准的隔离存储；未导出数据或变更线上。
+- Sol 复审修正后的历史包边界及示例 APPROVE。回退工具时恢复原校验逻辑，保留发布包和演练证据，无应用或数据变更。

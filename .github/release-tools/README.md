@@ -111,6 +111,27 @@ and rollback check come from the same verified archive. The report records both
 archive and executable hashes, the LF-normalized `rollback_sql_sha256` and the
 loaded executable digest at each start.
 
+To **also** check `.16`, run this separate standard rehearsal. Leave `$common`
+and the two `.9` reports above unchanged. Never pass the `.16` result to
+`--mixed-v2255-history`.
+
+```powershell
+$previous = $common.Clone()
+$previous[$previous.IndexOf('--baseline') + 1] = 'H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.16'
+$previousReport = 'H:/Root/DevCache/evidence/upgrade-from-16-standard.json'
+python -B .github/release-tools/release_matrix.py local-rehearse @previous --output $previousReport
+if ($LASTEXITCODE) { throw 'Inspect the .16 standard rehearsal' }
+```
+
+The owner's published Linux amd64 archives `2.25.5-ransub.10` through `.16`
+predate the worker and rollback bundle. Only a **release-bundle rehearsal
+baseline** may use those exact archives:
+version, commit, release target, checksum file and archive SHA-256 must match
+the pinned publication. This does not apply to rebuilt archives, candidates,
+standalone development runs, `verify`, collection, image preparation or publication.
+The candidate still supplies the verified rollback SQL. Mixed history still
+requires `.9` and the matching standard report.
+
 For development only, `--candidate` also accepts a standalone Linux amd64
 binary. This mode uses the checkout's rollback SQL and verifies the commits,
 not a candidate release bundle. Do not use its result for release acceptance.

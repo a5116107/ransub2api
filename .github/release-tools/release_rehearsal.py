@@ -1916,12 +1916,13 @@ def local_rehearse(args, verify, sha256):
         require(metadata['version'] == '2.25.5-ransub.9' and
                 metadata['sha'] == '6a1a140fa5955af33152b49bc23098a821eeae2d',
                 'mixed history requires the 2.25.5-ransub.9 release')
-    verified = verify(argparse.Namespace(input=str(baseline / 'input'), version=metadata['version'],
-                                         sha=metadata['sha'], simple=True))
+    baseline_args = argparse.Namespace(input=str(baseline / 'input'), version=metadata['version'],
+                                       sha=metadata['sha'], simple=True)
     run = Rehearsal(args)
     candidate = run.candidate
     bundle = candidate.resolve() if candidate.is_dir() else None
     require(not candidate.is_symlink(), 'candidate must not be a symlink')
+    verified = verify(baseline_args, rehearsal_baseline=metadata) if bundle else verify(baseline_args)
     roots = [baseline]
     if bundle:
         roots.append(bundle)
