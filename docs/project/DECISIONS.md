@@ -8950,3 +8950,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 ### 2026-12-25 · PR21 当前 head 37ae7b25a · Issue711 复验
 - 按 `.github/workflows/issue711-scheduler-contention.yml` green 选择器，在当前 head 运行 `go test -race -tags=integration ./internal/integration/issue711 -run '^TestIssue711' -count=1 -v -timeout=5m`。使用隔离 PostgreSQL 18.1 与两个独立 Redis 8.4；4 项真实行为测试全过，包耗时 17.996s，无跳过。证据：`H:/Root/DevCache/evidence/sub2api-pr21-37ae7b25a-issue711-current.log`；3 个临时容器均已回收。
 - 本地技术复验不改变托管平台状态：PR #21 仍 OPEN、MERGEABLE，reviews=0、checks=0。未合并、发行或改生产。
+
+### 2026-12-25 · PR21 合并、正式发行与 hk2 对齐
+- 仓库管理员合并 PR #21；GitHub merge commit `f1bc15748a1adb6c609b8c4f4b3708a0ecb749f6`，PR state `MERGED`。生产分支工作流 `51786298750` success，正式 Release `v2.25.5-ransub.18` 的 `release-manifest.json` 绑定该 commit；Linux amd64 归档 SHA256 `dddcef1dd6df4d4244349d9579c7393866559159b9d696774072173aa528436b`，与 GitHub asset digest 一致。GHCR image manifest `sha256:034072ea3cdf6dfbc1783b0fee3f7c98f7e10b87b252d3221045723b131ef7b5`，由发布工作流日志与服务器拉取结果双重核对。
+- hk2 `/opt/sub2api/deploy` 仅更新 `sub2api` 镜像并重建应用容器。运行版本 `2.25.5-ransub.18`、commit `f1bc15748a1adb6c609b8c4f4b3708a0ecb749f6`、容器镜像 ID 与固定摘要一致；本机健康端点及公网 `https://sub.acompany.cv/health`、`/admin/accounts` 均 HTTP 200，应用/PG/Redis healthy。PG、Redis、配置及持久数据卷未重建。前版 `.3` 的程序备份与镜像保留为单一恢复点。
+- 服务器预拉取第一次命令超过30秒 RPC 上限；在服务器后台完成同一固定摘要拉取，退出0后校验镜像及 `-version`。启动期间首个健康检查命中容器 warming，等待后健康稳定；未触发回滚。局部 Release 下载在 Windows 主机留下0字节未完成归档，作为本轮 scratch 后续清理。
