@@ -8967,3 +8967,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 按本轮零旧副本要求退役 hk2 上 `.14` 快速回退程序、闲置 `.3` 镜像及六个历史程序或归档。先确认 `.14`、`.3` 正式归档及归档内程序哈希可对应，逐项复核生产路径、摘要、运行进程及镜像引用。移除 7 文件合计 956,334,842 字节及 1 镜像。清理前后应用、PG、Redis 容器身份与启动时间不变，均 healthy；公网健康和管理入口 200。核查 `/opt/sub2api` 项目范围只找到当前运行程序，应用镜像仅 `.18` 固定摘要。未改数据库、配置、数据卷或数据库备份。
 - 本地 `H:/Root/DevCache/releases/ransub2api` 移除 43 个旧归档（29 个正式资产的字节相同副本、14 个可追溯的历史预演或构建归档）及工作树内一份 Vitest 结果缓存，文件总计 3,274,934,658 字节。复查发布缓存 `*.tar.gz` 为 0；保留 Git 提交、正式发行资产、发行清单和验收报告。未删除远端正式历史或旧 tag；回退由本机即用改为按需下载并校验 SHA-256，正式 `.18` 对生产数据副本的回退与复升尚未验收。
 - 宿主此前明确拒删的历史路径仍在：`H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.4/image-context`、`H:/Root/DevCache/tmp/sub2api-stable-sync` 内的构建/副本产物，以及仓库内 `build/home-experience`、`frontend/tmp/channel-monitor-ui-fixture`、`frontend/tmp/availability-coverage-ui`、`frontend/tmp/e2-user-usage`。本轮复查存在，未改用其他工具绕行。待 Windows 宿主放行原路径；发布缓存归档清零和 Git 干净不等于整机零副本。R3 公网管理员与隔离副本回退仍开放，原 28 项仍 20 完成、8 在办。
+
+### 2026-12-26 · 六处本地旧目录与官方版本差距
+- 用户已确认仅删除两处 `image-context` 和仓库内四处历史夹具（`build/home-experience`、`frontend/tmp/channel-monitor-ui-fixture`、`frontend/tmp/availability-coverage-ui`、`frontend/tmp/e2-user-usage`）。共 792 个文件、374,306,565 字节；未发现重解析点、目标进程命令行引用或 Git 跟踪文件。定点删除命令在启动前被宿主 `blocked by policy` 拒绝；复查 6/6 仍在，实际删除 0。待宿主允许原路径清理，不扩大至 `sub2api-stable-sync` 的其他内容。生产未改动。
+- 自有正式 `.18` 标签实际指向 `f1bc15748`。配置的官方上游最新正式标签 `v2.32.3` 指向 `a2f36b52d`；两者合并基点 `91aa59645` 是官方 `v2.25.5`，亦为自有发行提交祖先中最高的官方正式标签。GitHub 正式发布从 `v2.25.6` 到 `v2.32.3` 共 36 次；`git rev-list --left-right --count` 为自有 773、官方 2082，仅表示提交可达性，不代表功能缺口数量。
+- 自有 PR #19 已合入，含后续上游的选择性移植，已有 `v2.30.2` 文本兼容验证记录，但不等于全量升级。自有 PR #20 候选含官方 `v2.32.3` 标签提交，仍 OPEN、未合入生产。本轮仅核对和同步文档；R3 及 28 项（20 完成、8 在办）不变。
