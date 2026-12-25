@@ -3,7 +3,7 @@
 <!-- resume:start -->
 PR21已合，hk2运行正式.18（f1bc1574）。双窗7/7；公网登录403。28项20完8在办。
 <!-- resume:end -->
-hk2固定.18；.14回退程序、闲置.3镜像仍保留。
+hk2固定.18；本地候选已清；保留.14回退和.3镜像。
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
 固定售价多源调度；现金价延期。U01–20 §13.4。
