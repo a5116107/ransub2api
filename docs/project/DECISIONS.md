@@ -8976,3 +8976,10 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 ### 官方 v2.32.3 · 候选基线与流量迁移护栏（S32-01/02）
 - 自有生产 `f8f983c43`、正式 `.18` `f1bc15748`、官方 `a2f36b52d` 固定。自有 PR #20 `43534e40c` 为跟踪分支，仍 OPEN/DIRTY；对官方固定提交三方试合并列出 510 个冲突路径（后端 325、前端 98、GitHub 配置 68、部署 10、文档 6、根目录 3）。在现有单工作树建立 `integration/upstream-v2.32.3`，未合并、未变更生产。
 - `398_drop_user_traffic.sql` 与 `.18` 的 Git blob 相同；新增回归锁定发行 SQL 的迁移校验值，官方同名删表 SQL 命中 mismatch。隔离 PostgreSQL 18.1 与 Redis 8.4：仓储 8 项顶层测试全部通过（18.631s），覆盖空库完整历史校验、已有约束升级/旧版拒绝未知历史、流量明细/小时表保留、重复执行、实际读写与汇总。专用容器均已回收。这不证明完整 v2.32.3 候选已导入或生产副本升级/回退通过。
+
+### 官方 v2.32.3 · 首批池结构与资金索引冲突（S32-03）
+- 官方 `429_team_deposit_reservations.sql` 在官方其余文件创建的隔离 PostgreSQL 18.1 完整历史上，执行至 `personal_transfer_bound` 时实际 `42710` 失败；不会凭迁移名 `429` 去重。该文件 `team_deposit_windows` 只在其专用测试中直接读取；`team_deposit.go` 的余额/资金调用不用该表，需纳入上游业务代码全量差异审查后再决定是否单独吸收。保持自研 `.18` 已发行约束；禁止原样叠加，先比较表达式和验证状态，再以独立兼容迁移精确合并，不放宽约束或写资金。
+- 官方 `430_team_deposit_indexes_notx.sql` 在 `usage_billing_events.payload.command.UserID='legacy-not-numeric'` 的合法历史 JSON 上触发 `22P02`，此前并发部分索引留下一个 `indisvalid=false`。自研文本 hash/`pending,blocked` 索引迁移和自有 `dropInvalidIndexes` 路径均已按源文件检查。禁止把强转为 bigint 的官方索引当作通用覆盖；须证明历史异常读写、并发恢复与自研资金调用语义。
+- 官方新增 SQL 23 项逐条在空库执行，21 成功、上述 2 项失败；这是一次性 DDL 筛查，不代表混合历史生产升级、回退或全部 DML 语义通过。`431/432/434/435/436/437/438/439/440/441/442/443/444` 均仍待业务调用和测试适用性审查，特别 `434` 会插入默认价表行，`436_pelican_self_tests` 会更新已有展示题，`441_oauth_channel_key` 会退役 Key 并删除性停用账号。不得把“SQL 成功”写成无行为变化。
+- 官方 `439_upstream_pools.sql` 经字节级对比和隔离 PG18.1/Redis8.4 集成测试验证后已原样加入候选：存量账号整行与自有迁移日志摘要不变；池表空、不自动分配、不激活账号；重复应用仅一条迁移记录，管理索引有效；旧版迁移校验以明确 unknown migration 拒绝新候选历史。该处不改 `extra`、账号授权、组或请求行为。候选当前提交仍不是生产发行。
+- `go test -tags integration ./internal/repository -run '^(TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned|TestMigrationCheckCompleteCombinedSchema|TestMigrationTeamDepositIndexesRetryAndRollback|TestMigrationTeamDepositBoundsDrift|TestUserTrafficMigrationRetainsHistoricalRows)$' -count=1 -v -timeout=7m`：PG18.1/Redis8.4 临时服务 5 项通过，24.315s；临时容器自动清理。与已记录的 `398` 护栏同候选叠加后，候选继续覆盖范围仍不含实际生产副本及回退。

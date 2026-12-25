@@ -71,6 +71,41 @@ func historicalMigrations(t *testing.T, include func(string) bool) fstest.MapFS 
 	return legacy
 }
 
+func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
+	const migration = "439_upstream_pools.sql"
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	legacy := historicalMigrations(t, func(name string) bool { return name < migration })
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	_, err := db.ExecContext(ctx, `INSERT INTO accounts(name,platform,type,credentials,extra,status,schedulable,concurrency)
+ VALUES ('existing','openai','apikey','{}','{"local_setting":"retained"}','active',true,3)`)
+	require.NoError(t, err)
+	const account = `SELECT to_jsonb(a)::text FROM accounts a WHERE name='existing'`
+	const oldJournal = `SELECT jsonb_object_agg(filename, to_jsonb(s))::text FROM schema_migrations s WHERE filename < $1`
+	var before, after, journalBefore, journalAfter string
+	require.NoError(t, db.QueryRowContext(ctx, account).Scan(&before))
+	require.NoError(t, db.QueryRowContext(ctx, oldJournal, migration).Scan(&journalBefore))
+	require.ErrorContains(t, CheckMigrations(ctx, db), migration)
+
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, db.QueryRowContext(ctx, account).Scan(&after))
+	require.Equal(t, before, after)
+	require.NoError(t, db.QueryRowContext(ctx, oldJournal, migration).Scan(&journalAfter))
+	require.Equal(t, journalBefore, journalAfter)
+	var pools, records int
+	var indexValid bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM upstream_pools`).Scan(&pools))
+	require.Zero(t, pools, "migration must not create or activate a pool")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations WHERE filename=$1`, migration).Scan(&records))
+	require.Equal(t, 1, records)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT indisvalid FROM pg_index
+ WHERE indexrelid='idx_accounts_upstream_pool'::regclass AND indrelid='accounts'::regclass`).Scan(&indexValid))
+	require.True(t, indexValid)
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s): "+migration)
+}
+
 func TestMigrationTeamDepositBoundsUpgradeAndRollback(t *testing.T) {
 	db := newMigrationCheckDatabase(t)
 	ctx := t.Context()
