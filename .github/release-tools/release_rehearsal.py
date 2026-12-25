@@ -19,6 +19,8 @@ from uuid import uuid4
 LABEL = 'io.ransub2api.rehearsal'
 ROLLBACK_SQL = 'deploy/check-v2255-rollback.sql'
 MIXED_HISTORY_FIXTURE = 'backend/internal/repository/testdata/v2255_mixed_history.sql'
+# Same full journal digest as .9; only the pinned .14 release, not a development build.
+MIXED_HISTORY_BUNDLE = ('2.25.5-ransub.14', '191ee122b23bedb3cd1c1b60bef5ecc5298c1e02')
 # Each settled turn adds a usage row, a claim and a quote. The seeded bill has only usage.
 HTTP_SETTLED = 6 + 2  # successful streams and drained cancellations
 THROUGH_WS_SETTLED = HTTP_SETTLED + 6 * 3  # one holder and two recovery turns per case
@@ -722,14 +724,14 @@ class Rehearsal:
         return login['access_token']
 
     def seed_mixed_history(self, original):
-        require(len(original) == 520, 'expected 520 migrations on the pristine .9 baseline')
+        require(len(original) == 520, 'expected 520 migrations on the pristine baseline')
         fixture = Path(__file__).resolve().parents[2] / MIXED_HISTORY_FIXTURE
         self.sql(fixture.read_text(encoding='utf-8'))
         mixed = self.migrations()
         # Match every filename/checksum pair in the observed journal, independent of row order.
         digest = hashlib.sha256(json.dumps(mixed, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         require(digest == 'd7d4468ec6fc425d8bf34ac538210ecddd2cd92b563d642f3e0c8d760013e301',
-                'mixed .9 journal digest mismatch')
+                'mixed 2.25.5 journal digest mismatch')
         self.result['mixed_history_sha256'] = digest
         return mixed
 
@@ -1912,16 +1914,17 @@ def local_rehearse(args, verify, sha256):
     require(metadata.get('simple') is True, 'baseline rehearsal expects the Linux amd64 release')
     mixed = getattr(args, 'mixed_v2255_history', False)
     require(mixed != '', 'standard result path must not be empty')
-    if mixed:
-        require(metadata['version'] == '2.25.5-ransub.9' and
-                metadata['sha'] == '6a1a140fa5955af33152b49bc23098a821eeae2d',
-                'mixed history requires the 2.25.5-ransub.9 release')
     baseline_args = argparse.Namespace(input=str(baseline / 'input'), version=metadata['version'],
                                        sha=metadata['sha'], simple=True)
     run = Rehearsal(args)
     candidate = run.candidate
     bundle = candidate.resolve() if candidate.is_dir() else None
     require(not candidate.is_symlink(), 'candidate must not be a symlink')
+    if mixed:
+        identity = (metadata['version'], metadata['sha'])
+        require(identity == ('2.25.5-ransub.9', '6a1a140fa5955af33152b49bc23098a821eeae2d')
+                or (bundle is not None and identity == MIXED_HISTORY_BUNDLE),
+                'mixed history requires 2.25.5-ransub.9 or the published .14 bundle')
     verified = verify(baseline_args, rehearsal_baseline=metadata) if bundle else verify(baseline_args)
     roots = [baseline]
     if bundle:

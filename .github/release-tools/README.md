@@ -129,8 +129,8 @@ baseline** may use those exact archives:
 version, commit, release target, checksum file and archive SHA-256 must match
 the pinned publication. This does not apply to rebuilt archives, candidates,
 standalone development runs, `verify`, collection, image preparation or publication.
-The candidate still supplies the verified rollback SQL. Mixed history still
-requires `.9` and the matching standard report.
+The candidate still supplies the verified rollback SQL. Mixed history is
+limited to the two [observed baselines](#optional-mixed-migration-history).
 
 For development only, `--candidate` also accepts a standalone Linux amd64
 binary. This mode uses the checkout's rollback SQL and verifies the commits,
@@ -225,10 +225,16 @@ This proves a serial, drained rollout, shared configuration/authentication compa
 
 ### Optional mixed migration history
 
-For the `2.25.5-ransub.9` archive from `6a1a140fa`, run standard history first,
-then pass its JSON to `--mixed-v2255-history` as shown above. Both runs must
-use the same baseline and candidate (archives, binaries, versions and commits)
-and rollback SQL. The CLI checks the standard result's migration, startup,
+The same 524-entry journal was observed on `2.25.5-ransub.9` (`6a1a140fa`)
+and `2.25.5-ransub.14` (`191ee122b`). To check `.14`, set `--baseline` to
+its pinned release directory in the **paired** example above and use two new
+report paths. Run the standard command first and pass that `.14` report to
+`--mixed-v2255-history`. A `.9` result cannot qualify `.14` or vice versa.
+The standalone development mode remains limited to `.9` for mixed history.
+Reproducing the journal does not copy or validate production business data.
+
+Both runs must use the same baseline and candidate (archives, binaries, versions
+and commits) and rollback SQL. The CLI checks the standard result's migration, startup,
 login, rollback, re-upgrade and cleanup evidence and records its file digest as
 `standard_result_sha256`. A standalone development binary uses the flag without
 a result path and does not link the runs.

@@ -475,17 +475,17 @@ class ReleaseMatrixTest(unittest.TestCase):
         Path('notes.md').write_text('Fixture release\n')
         return argparse.Namespace(input=str(output), notes='notes.md', automatic=True)
 
-    def rehearsal_bundles(self):
+    def rehearsal_bundles(self, version='2.25.5-ransub.9', sha='6a1a140fa5955af33152b49bc23098a821eeae2d'):
         self.publication_fixture()
         manifest = Path('release/release-manifest.json')
         manifest.write_text(json.dumps({**json.loads(manifest.read_text()), 'targets': release.targets(True),
                                         'build_type': 'release'}))
-        old = self.fixture_artifacts(True, '2.25.5-ransub.9', worker_runtime=False)
+        old = self.fixture_artifacts(True, version, worker_runtime=False)
         Path('old').mkdir()
         Path(old.input).rename('old/input')
         manifest = Path('old/input/manifest-linux-amd64.json')
         data = json.loads(manifest.read_text())
-        data['sha'] = '6a1a140fa5955af33152b49bc23098a821eeae2d'
+        data['sha'] = sha
         manifest.write_text(json.dumps(data))
         Path('old/release-manifest.json').write_text(json.dumps(dict(repository=release.CUSTOM_REPOSITORY,
             version=old.version, simple=True, sha=data['sha'])))
@@ -497,8 +497,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         return argparse.Namespace(candidate='release', candidate_sha='a' * 40, baseline='old', scratch='scratch',
                                   output='standard.json', mixed_v2255_history=False)
 
-    def test_rehearsal_uses_verified_archive_and_sql_and_binds_both_histories(self):
-        args = self.rehearsal_bundles()
+    def check_both_histories(self, args):
         def exercise(run):
             self.assertEqual(run.candidate.read_bytes(), b'fixture')
             with patch.object(run, 'sql', return_value='[]') as sql:
@@ -523,6 +522,11 @@ class ReleaseMatrixTest(unittest.TestCase):
             release.local_rehearse(args, release.verify, release.sha256)
             self.assertEqual(json.loads(Path(args.output).read_text())['standard_result_sha256'], release.sha256(standard))
         self.assertFalse(any(Path(args.scratch).iterdir()))
+        return result
+
+    def test_rehearsal_uses_verified_archive_and_sql_and_binds_both_histories(self):
+        args = self.rehearsal_bundles()
+        result = self.check_both_histories(args)
         cases = {key: {k: v for k, v in result.items() if k != key} for key in (
             'candidate_archive_sha256', 'candidate_binary_sha256', 'rollback_sql_sha256', 'baseline_archive_sha256',
             'baseline_binary_sha256', 'source', 'passed', 'before_migrations', 'old_checksums_preserved',
@@ -855,69 +859,88 @@ class ReleaseMatrixTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'worker runtime'):
             release.verify(args)
 
+    def published_baseline(self, version, sha):
+        args = self.rehearsal_bundles(version, sha)
+        root = Path(args.baseline)
+        archive = next((root / 'input').glob('*.tar.gz'))
+        digest = release.sha256(archive)
+        manifest = root / 'release-manifest.json'
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()), 'build_type': 'release',
+                                        'targets': release.targets(True)}))
+        (root / 'checksums.txt').write_text(f'{digest}  {archive.name}\n')
+        # Substitute only the archive digest. Both manifests and the tar are verified normally.
+        self.enterContext(patch.dict(release.PUBLISHED_PRE_WORKER_BASELINES, {(version, sha): digest}))
+        return args
+
+    def test_observed_mixed_journal_requires_the_same_published_baseline(self):
+        args = self.published_baseline('2.25.5-ransub.14', '191ee122b23bedb3cd1c1b60bef5ecc5298c1e02')
+        result = self.check_both_histories(args)
+        self.assertEqual(result['baseline_version'], '2.25.5-ransub.14')
+        args.mixed_v2255_history = 'standard-from-9.json'
+        args.output = 'wrong-baseline.json'
+        # An otherwise successful standard run for a different release cannot qualify this one.
+        result.update(baseline_version='2.25.5-ransub.9', baseline_source='6a1a140fa5955af33152b49bc23098a821eeae2d')
+        Path(args.mixed_v2255_history).write_text(json.dumps(result))
+        with patch.object(rehearsal.Rehearsal, 'version') as version, \
+                self.assertRaisesRegex(RuntimeError, 'local rehearsal failed'):
+            release.local_rehearse(args, release.verify, release.sha256)
+        version.assert_not_called()
+        self.assertIn('standard result did not pass with this baseline', json.loads(Path(args.output).read_text())['error'])
+        args.candidate = 'standalone-binary'
+        args.mixed_v2255_history = True
+        with self.assertRaisesRegex(RuntimeError, 'mixed history requires'):
+            release.local_rehearse(args, release.verify, release.sha256)
+
     def test_only_the_published_archive_can_be_a_pre_worker_bundle_baseline(self):
-        self.publication_fixture()
-        version, sha = '2.25.5-ransub.16', 'a' * 40
-        old = self.fixture_artifacts(True, version, worker_runtime=False)
-        root = Path('old')
-        root.mkdir()
+        version, sha = '2.25.5-ransub.16', 'd89860475e670b7116a48e3db6101f120637075e'
+        args = self.published_baseline(version, sha)
+        root = Path(args.baseline)
         directory = root / 'input'
-        Path(old.input).rename(directory)
-        old.input = str(directory)
+        old = argparse.Namespace(input=str(directory), version=version, sha=sha, simple=True, output='contexts')
         archive = next(directory.glob('*.tar.gz'))
         digest = release.sha256(archive)
-        info = dict(repository=release.CUSTOM_REPOSITORY, version=version, sha=sha, simple=True,
-                    build_type='release', targets=release.targets(True))
         manifest = root / 'release-manifest.json'
-        manifest.write_text(json.dumps(info))
+        info = json.loads(manifest.read_text())
         checksums = root / 'checksums.txt'
-        checksums.write_text(f'{digest}  {archive.name}\n')
-        args = argparse.Namespace(candidate='release', candidate_sha=sha, baseline=str(root),
-                                  scratch='scratch', output='result.json', mixed_v2255_history=False)
-        # Only the published digest is substituted. Hash the real tar and read both manifests normally.
-        with patch.dict(release.PUBLISHED_PRE_WORKER_BASELINES, {(version, sha): digest}), \
-                patch.object(rehearsal.Rehearsal, 'preflight', side_effect=RuntimeError('reached preflight')):
-            candidate = Path('release/release-manifest.json')
-            candidate.write_text(json.dumps({**json.loads(candidate.read_text()), 'build_type': 'release',
-                                             'targets': release.targets(True)}))
+        with patch.object(rehearsal.Rehearsal, 'preflight', side_effect=RuntimeError('reached preflight')):
             with self.assertRaisesRegex(RuntimeError, 'local rehearsal failed'):
                 release.local_rehearse(args, release.verify, release.sha256)
             self.assertEqual(json.loads(Path(args.output).read_text())['error'], 'reached preflight')
-            for action in (release.verify, release.contexts, lambda a: release.verify(a, require_rollback=True)):
-                with self.assertRaisesRegex(ValueError, 'worker runtime'):
-                    action(old)
-            args.mixed_v2255_history = 'result.json'
-            with self.assertRaisesRegex(RuntimeError, 'mixed history requires'):
-                release.local_rehearse(args, release.verify, release.sha256)
-            args.mixed_v2255_history = False
-            args.output = 'rejected.json'
-            args.candidate = 'standalone-binary'
+        for action in (release.verify, release.contexts, lambda a: release.verify(a, require_rollback=True)):
             with self.assertRaisesRegex(ValueError, 'worker runtime'):
-                release.local_rehearse(args, release.verify, release.sha256)
-            args.candidate = 'release'
-            for change in (dict(build_type='snapshot'), dict(targets=[])):
-                manifest.write_text(json.dumps({**info, **change}))
-                with self.assertRaisesRegex(ValueError, 'published baseline'):
-                    release.local_rehearse(args, release.verify, release.sha256)
-            manifest.write_text(json.dumps(info))
-            checksums.write_text('wrong\n')
+                action(old)
+        args.mixed_v2255_history = args.output
+        with self.assertRaisesRegex(RuntimeError, 'mixed history requires'):
+            release.local_rehearse(args, release.verify, release.sha256)
+        args.mixed_v2255_history = False
+        args.output = 'rejected.json'
+        args.candidate = 'standalone-binary'
+        with self.assertRaisesRegex(ValueError, 'worker runtime'):
+            release.local_rehearse(args, release.verify, release.sha256)
+        args.candidate = 'release'
+        for change in (dict(build_type='snapshot'), dict(targets=[])):
+            manifest.write_text(json.dumps({**info, **change}))
             with self.assertRaisesRegex(ValueError, 'published baseline'):
                 release.local_rehearse(args, release.verify, release.sha256)
-            target = directory / 'manifest-linux-amd64.json'
-            original = json.loads(target.read_text())
-            checksums.write_text(f'{digest}  {archive.name}\n')
-            manifest.write_text(json.dumps({**info, 'sha': 'b' * 40}))
-            target.write_text(json.dumps({**original, 'sha': 'b' * 40}))
-            with self.assertRaisesRegex(ValueError, 'worker runtime'):
-                release.local_rehearse(args, release.verify, release.sha256)
-            manifest.write_text(json.dumps(info))
-            archive.write_bytes(archive.read_bytes() + b'\0')
-            rebuilt = release.sha256(archive)
-            target.write_text(json.dumps({**original, 'sha256': rebuilt}))
-            checksums.write_text(f'{rebuilt}  {archive.name}\n')
-            with self.assertRaisesRegex(ValueError, 'published baseline'):
-                release.local_rehearse(args, release.verify, release.sha256)
-            self.assertFalse(Path(args.output).exists())
+        manifest.write_text(json.dumps(info))
+        checksums.write_text('wrong\n')
+        with self.assertRaisesRegex(ValueError, 'published baseline'):
+            release.local_rehearse(args, release.verify, release.sha256)
+        target = directory / 'manifest-linux-amd64.json'
+        original = json.loads(target.read_text())
+        checksums.write_text(f'{digest}  {archive.name}\n')
+        manifest.write_text(json.dumps({**info, 'sha': 'b' * 40}))
+        target.write_text(json.dumps({**original, 'sha': 'b' * 40}))
+        with self.assertRaisesRegex(ValueError, 'worker runtime'):
+            release.local_rehearse(args, release.verify, release.sha256)
+        manifest.write_text(json.dumps(info))
+        archive.write_bytes(archive.read_bytes() + b'\0')
+        rebuilt = release.sha256(archive)
+        target.write_text(json.dumps({**original, 'sha256': rebuilt}))
+        checksums.write_text(f'{rebuilt}  {archive.name}\n')
+        with self.assertRaisesRegex(ValueError, 'published baseline'):
+            release.local_rehearse(args, release.verify, release.sha256)
+        self.assertFalse(Path(args.output).exists())
 
     def test_custom_archives_bind_rollback_and_notices_to_selected_commit(self):
         files = CUSTOM_FILES

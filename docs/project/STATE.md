@@ -1,8 +1,8 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-12-25 PR19已合入；.17源97a0be526，.9双史本地验过。
-线上.14，补同基线双史；未部署。原28项20已完、8在办。
+12-25 PR19已合；线上.14→.17(97a0be526)双史本地过。
+待运维补副本空间及排空；未部署。原28项20已完、8在办。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
@@ -72,11 +72,11 @@
 | D9.2–D9.6 | done | 空池503、TCP reset、11427零记账、Gemini CLI、双平台与回退；详DECISIONS |
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算已验，证据见DECISIONS |
 | R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
-| R2.cleanup | done | 12/19远端12.22GiB；副本容量待运维补足 |
-| R3 | in_progress | 运维补隔离存储验副本回退，待公网管理、两窗7/7及来源7桶 |
-| R3 同包演练/资金回退 | done | .9→.17双史13项拦截、回退复升过 |
-| R3 历史包 | done | .10–16固定发布身份；.16→.17标准史回退复升通过 |
-| PR19 | done | 162包双平台编译、本地PG/双Redis 4/4、专用托管矩阵4/4；已合入 |
+| R2.cleanup | done | 12/19清理见历史 |
+| R3 | in_progress | 副本空间差≥1.76GiB；待回退、公网管理、双窗7/7及来源7桶 |
+| R3 同包演练/资金回退 | done | .9及.14→.17双史、13项拦截、回退复升过 |
+| R3 历史包 | done | .10–16锁原包；.16→.17标准史过；工具194测过 |
+| PR19 | done | 162包双平台编译；本地PG/双Redis及托管各4/4；已合入 |
 
 - 唯一 production 树，禁推上游；[使用说明](../smart-ops-sidebar.md)。
 ## 外部等待与清理

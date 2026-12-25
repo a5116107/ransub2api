@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 import yaml
 from github_api import github
-from release_rehearsal import MIXED_HISTORY_FIXTURE, ROLLBACK_SQL, local_rehearse, tar_executable
+from release_rehearsal import MIXED_HISTORY_BUNDLE, MIXED_HISTORY_FIXTURE, ROLLBACK_SQL, local_rehearse, tar_executable
 
 FULL_CONFIG = Path('.goreleaser.yaml')
 SIMPLE_CONFIG = Path('.goreleaser.simple.yaml')
@@ -43,7 +43,7 @@ PUBLISHED_PRE_WORKER_BASELINES = {
         'e2480c023888d35c6f728540bec71c3e6ced2f00ac908184e30899dddb2a4ad8',
     ('2.25.5-ransub.13', '26066588fc3aa3a1559da46310e74e85d22e7739'):
         '3ef652fa0670b849fc3a51019ad8388ac8fd807930f73d24daafc40ad8e68734',
-    ('2.25.5-ransub.14', '191ee122b23bedb3cd1c1b60bef5ecc5298c1e02'):
+    MIXED_HISTORY_BUNDLE:
         'a23da1030c076df5a2963746dced88e185f29412ea0e51a5c768cebb2b2b30f6',
     ('2.25.5-ransub.15', '8171b29aeecff419d4a939f148098ed31148bfa4'):
         '18c33a4874ab031b21b098a92877e960f726a50751bd6e6cc48ca32c7f70fd0b',
@@ -562,7 +562,7 @@ def main():
     p.add_argument('--video-recovery', action='store_true',
                    help='With --l1-peer candidate, verify an unsent video refund across worker restart without media calls')
     p.add_argument('--mixed-v2255-history', nargs='?', const=True, metavar='STANDARD_RESULT',
-                   help='Reproduce the 524-entry .9 history; for a bundle, supply its standard rehearsal JSON')
+                   help='Reproduce the .9/.14 journal; .14 requires a bundle. Supply the matching standard JSON for bundles')
     p.add_argument('--snapshot-until', metavar='YYYY-MM-DDTHH:MM:SSZ',
                    type=lambda value: datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc),
                    help='With --overlap-requests, check admin and personal usage windows on both candidate starts')
