@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-12-25 PR21已合入production f1bc1574；Release .18与hk2运行均为该commit，镜像摘要已核。应用/PG/Redis健康，公网健康及管理入口HTTP 200。本地已切production；原28项仍20完8在办，R3另计。
+PR21已合，hk2运行正式.18（f1bc1574）。双窗7/7；公网登录403。28项20完8在办。
 <!-- resume:end -->
-hk2已运行Release .18固定摘要；只重建应用，PG/Redis/数据卷未动。保留唯一回滚点：前一版 `.3` 程序备份与镜像。
+hk2固定.18；.14回退程序、闲置.3镜像仍保留。
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
 固定售价多源调度；现金价延期。U01–20 §13.4。
@@ -75,7 +75,7 @@ hk2已运行Release .18固定摘要；只重建应用，PG/Redis/数据卷未动
 | D9.2–D9.6 | done | 空池503、TCP reset、11427零记账、Gemini CLI、双平台与回退 |
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算过 |
 | R2/R2.cleanup | done | PR17已合；.3源/镜像/UI/SSE单结算及清理过 |
-| R3 | in_progress | 副本空间差≥1.76GiB；待回退、公网管理、双窗7/7及来源7桶 |
+| R3 | in_progress | 双窗7/7，固定4919笔/7桶已对账；待公网角色及副本回退 |
 | R3 同包演练/资金回退 | done | .9及.14→.17双史、13项拦截、回退复升过 |
 | R3 历史包 | done | .10–16锁原包；.16→.17标准史及194测过 |
 | R3 源码保护 | done | 非发行三入口409；中英三屏、清理39测过 |
@@ -84,7 +84,7 @@ hk2已运行Release .18固定摘要；只重建应用，PG/Redis/数据卷未动
 
 单工作树，仅推自有仓库。[使用说明](../smart-ops-sidebar.md)
 ## 外部等待
-- R3：运维补隔离盘和全局排空；后台仅提示。
+- R3：运维确认隔离盘与排空；管理员验公网账号/产品。
 - PR19旧U1–6/U11 partial：双库、421–423/433、2.30.2文本过；直更、跨主机、432/434待核。
 - PR19旧U7–10 partial：团队、代理、424–430过；431、跨区及其他协议待核。
 - 12-9 公网200/单结算；余额SQL503+上游错，CPU待云商。
