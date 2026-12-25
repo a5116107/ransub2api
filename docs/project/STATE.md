@@ -2,7 +2,7 @@
 ## 恢复检查点
 <!-- resume:start -->
 12-25 PR19已合，PR21待维护者独审合并。线上.14，已发.17。
-版本菜单过，待重建复测、正式包及副本。28项20完8在办。
+菜单清理已验，待重建、五轮、正式包及副本。28项20完8在办。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
@@ -78,9 +78,9 @@
 | R3 | in_progress | 副本空间差≥1.76GiB；待回退、公网管理、双窗7/7及来源7桶 |
 | R3 同包演练/资金回退 | done | .9及.14→.17双史、13项拦截、回退复升过 |
 | R3 历史包 | done | .10–16锁原包；.16→.17标准史及194测过 |
-| R3 源码保护 | done | 非release三入口409；版本菜单中英三屏过 |
+| R3 源码保护 | done | 非发行三入口409；中英三屏、清理39测过 |
 | PR19 | done | 162包双平台编译、PG/双Redis及托管4/4，已合 |
-| PR21候选 | in_progress | 9b1f7ad89调度69+4及四轮过；菜单改后待复验 |
+| PR21候选 | in_progress | 21766ab9c调度69+4/四轮过；清理后待复验 |
 
 单工作树，仅推自有仓库。[使用说明](../smart-ops-sidebar.md)
 ## 外部等待
