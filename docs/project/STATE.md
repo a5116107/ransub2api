@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-12-25 PR19已合，PR21待维护者独审合并。已发.17，线上末次核验.14。
-4fdc2ef5f本地五轮过；待正式包及副本。28项20完8在办。
+12-25 PR19已合；PR21候选37ae7b25a，issue711真实PG18.1+双Redis 4/4，容器3/3回收。托管维护者审批仍0；待独审、合并、正式包及生产升级。已发.17，线上末次核验.14。28项20完8在办。
 <!-- resume:end -->
+hk2清理历史副本释放6.2GB；Compose升级固定镜像摘要，仅重建应用，保留回滚材料与数据卷。
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
 固定售价多源调度；现金价延期。U01–20 §13.4。

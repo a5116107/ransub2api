@@ -8941,3 +8941,12 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - `.17` 正式原包标准史 `sub2api-r3-17-candidate-4fdc2ef5f-standard.json` SHA256 `ab7701cbe8031ce020736bcb3c938314f178fc067e3e3eedeef7f3078bbf86ad`。同包 9 字段，559→559，10 次登录，4 窗各 7/7，固定 1 笔/滚动 38 笔。已含 416/423/433，未跑新增团队、视频首次迁移及公告回退；不推断既有团队数据的回退兼容性。个人请求、应用撤权、13 项拦截及排空、回退复升、管理重启、共享状态、L1 和视频退款恢复均过，用量/认领/报价 39/38/38，回收 16/16。
 - 五轮独立核对程序身份及登录 54/54、工作台 20 窗各 7/7、资源回收 84/84；候选标签容器、网络和 scratch 均 0。均为 `drained_serial` 隔离演练，`production_changed=false`，不放行混版。PR21 本地候选验证完成；维护者独立审合、正式源和归档、生产副本、全局排空与公网管理员验收仍独立等待。原 28 项 20 完成、8 在办，R3 另计。
 - Sol 逐份复审最终五份报告与文档，技术结论 APPROVE。自有仓库主 CI 为手动停用，issue711 仅允许手动触发；检查数为 0 不是通过，未代为启动或修改配置。当前唯一可写协作者也是 PR 作者，按项目约定由独立维护者核准合并。
+### 2026-12-25 - Production cleanup and low-space upgrade path
+- hk2 uses `/opt/sub2api/deploy` Docker Compose local-directory deployment. The app is pinned to `2.25.5-ransub.3@sha256:17f1b99e8a6cf02550db80144793e8f8e5a8d1041acff4c8ed7a4250281e24f1`; PostgreSQL, Redis, and `data/` are persistent and are not copied for an image-only upgrade.
+- Cleanup removed 46 confirmed historical `sub2api.previous`, `candidate-*.sub2api`, and Linux archive files, reclaiming `6202555562` bytes. Current `.3`, inactive `.4`, database dumps, rollback metadata, and active images were retained. Backup usage is about 8.6 GiB; root free space is `19715428352` bytes; services stayed healthy.
+- Deployment decision: publish and verify a pinned release, pull the image on the server, recreate only `sub2api`, then verify image digest, version, health, and the admin entry point. Full-copy rehearsal space is not a deployment prerequisite.
+- Independent reviewer calls using `gpt-6.2-sol` and `gpt-6.2-astra` failed because those endpoints were unavailable. A read-only review was reissued to available `gpt-6.3-astra`; GitHub maintainer approval remains pending.
+
+### 2026-12-25 · PR21 当前 head 37ae7b25a · Issue711 复验
+- 按 `.github/workflows/issue711-scheduler-contention.yml` green 选择器，在当前 head 运行 `go test -race -tags=integration ./internal/integration/issue711 -run '^TestIssue711' -count=1 -v -timeout=5m`。使用隔离 PostgreSQL 18.1 与两个独立 Redis 8.4；4 项真实行为测试全过，包耗时 17.996s，无跳过。证据：`H:/Root/DevCache/evidence/sub2api-pr21-37ae7b25a-issue711-current.log`；3 个临时容器均已回收。
+- 本地技术复验不改变托管平台状态：PR #21 仍 OPEN、MERGEABLE，reviews=0、checks=0。未合并、发行或改生产。
