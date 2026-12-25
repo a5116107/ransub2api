@@ -89,29 +89,10 @@ func ProcurementQualificationTestFixture(t *testing.T, sourceGroups ...int64) (*
 	t.Cleanup(func() {
 		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, product.ID)
 	})
-	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true, AllowInsecureHTTP: true}}}
 	plans := NewScheduledTestPlanRepository(integrationDB)
 	due := at.Add(-time.Minute)
-	cachePlan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: scope.Model, Enabled: true, CronExpression: "*/30 * * * *", MaxResults: 10, NextRunAt: &due,
-		PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ModelID: scope.Model, ParallelCount: 1, CacheProbeEvidenceValidForSeconds: 7200,
-			CacheProbe: &service.UpstreamCacheProbeInput{Model: scope.Model, PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10}}})
-	require.NoError(t, err)
-	tester := service.NewAccountTestService(NewAccountRepository(integrationEntClient, integrationDB, nil), nil, nil, nil, nil, NewHTTPUpstream(cfg), cfg, nil)
-	tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(NewMonitoringProbeBudgetRepository(integrationDB)))
-	runner := service.NewScheduledTestRunnerService(plans, service.NewScheduledTestService(plans, NewScheduledTestResultRepository(integrationDB)), tester, nil, cfg)
-	require.True(t, runner.RunQuotaScheduledPlanForTesting(ctx, cachePlan))
-	runner.Stop()
+	cachePlan := runQualificationCacheProbe(t, plans, plan.AccountID, due, service.UpstreamCacheProbeInput{Model: scope.Model, PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10})
 	require.EqualValues(t, 3, sends.Load())
-	// Real socket measurements use the host clock, while stored evidence is
-	// evaluated on PostgreSQL's clock. Wait for the actual observation rather
-	// than rewriting its timestamps or weakening future-evidence rejection.
-	var databaseNow, physicalFinished time.Time
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp(),max(finished_at) FROM scheduled_test_results WHERE plan_id=$1`, cachePlan.ID).Scan(&databaseNow, &physicalFinished))
-	t.Logf("cache observation database lag=%s", physicalFinished.Sub(databaseNow))
-	require.Eventually(t, func() bool {
-		var now time.Time
-		return integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now) == nil && !now.Before(physicalFinished)
-	}, 10*time.Second, 50*time.Millisecond, "test database clock must reach the real socket measurement's finish time")
 	availabilityPlan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: scope.Model, Enabled: true, CronExpression: "*/5 * * * *", MaxResults: 10, NextRunAt: &due,
 		PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", ModelID: scope.Model, ParallelCount: 1, Availability: &service.AvailabilityPolicy{ValidForSeconds: 3600}}})
 	require.NoError(t, err)
@@ -150,6 +131,138 @@ func ProcurementQualificationTestFixture(t *testing.T, sourceGroups ...int64) (*
 		t.Logf("cache private binding matches=%v top-start=%s top-finish=%s run-start=%s run-finish=%s observed=%s", capture.MatchesResult(cacheRead.result), cacheRead.result.StartedAt.Format(time.RFC3339Nano), cacheRead.result.FinishedAt.Format(time.RFC3339Nano), run.StartedAt.Format(time.RFC3339Nano), run.FinishedAt.Format(time.RFC3339Nano), capture.ObservedAt.Format(time.RFC3339Nano))
 	}
 	return integrationDB, integrationEntClient, command, channelService, &sends, fingerprintPlan.ID
+}
+
+func runQualificationCacheProbe(t *testing.T, plans service.ScheduledTestPlanRepository, accountID int64, due time.Time, input service.UpstreamCacheProbeInput) *service.ScheduledTestPlan {
+	t.Helper()
+	ctx := t.Context()
+	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true, AllowInsecureHTTP: true}}}
+	cachePlan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: input.Model, Enabled: true, CronExpression: "*/30 * * * *", MaxResults: 10, NextRunAt: &due,
+		PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ModelID: input.Model, ParallelCount: 1, CacheProbeEvidenceValidForSeconds: 7200,
+			CacheProbe: &input}})
+	require.NoError(t, err)
+	tester := service.NewAccountTestService(NewAccountRepository(integrationEntClient, integrationDB, nil), nil, nil, nil, nil, NewHTTPUpstream(cfg), cfg, nil)
+	tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(NewMonitoringProbeBudgetRepository(integrationDB)))
+	runner := service.NewScheduledTestRunnerService(plans, service.NewScheduledTestService(plans, NewScheduledTestResultRepository(integrationDB)), tester, nil, cfg)
+	defer runner.Stop()
+	require.True(t, runner.RunQuotaScheduledPlanForTesting(ctx, cachePlan))
+	// Real socket measurements use the host clock, while stored evidence is
+	// evaluated on PostgreSQL's clock. Wait for the actual observation rather
+	// than rewriting its timestamps or weakening future-evidence rejection.
+	var databaseNow, physicalFinished time.Time
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp(),max(finished_at) FROM scheduled_test_results WHERE plan_id=$1`, cachePlan.ID).Scan(&databaseNow, &physicalFinished))
+	t.Logf("cache observation database lag=%s", physicalFinished.Sub(databaseNow))
+	require.Eventually(t, func() bool {
+		var now time.Time
+		return integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now) == nil && !now.Before(physicalFinished)
+	}, 10*time.Second, 50*time.Millisecond, "test database clock must reach the real socket measurement's finish time")
+	return cachePlan
+}
+
+// DeclareProcurementFunctionQuoteForTest gives both capabilities the same price
+// so a missing quote cannot mask borrowed evidence. Clean up after the subtest.
+func DeclareProcurementFunctionQuoteForTest(t *testing.T, db *sql.DB, accountID int64) {
+	t.Helper()
+	var original []byte
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT extra#>'{upstream_billing_probe,data,rate_applicability}' FROM accounts WHERE id=$1`, accountID).Scan(&original))
+	var rates map[string]any
+	require.NoError(t, json.Unmarshal(original, &rates))
+	entries := assertions.Type[[]any](t, rates["entries"])
+	require.Len(t, entries, 1)
+	text := assertions.Type[map[string]any](t, entries[0])
+	function := maps.Clone(text)
+	text["capability"], function["capability"] = "text", "client_function"
+	rates["schema_version"], rates["entries"] = 4, []any{text, function}
+	raw, err := json.Marshal(rates)
+	require.NoError(t, err)
+	const update = `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe,data,rate_applicability}',$2::jsonb) WHERE id=$1`
+	_, err = db.ExecContext(t.Context(), update, accountID, string(raw))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := db.ExecContext(context.Background(), update, accountID, string(original))
+		require.NoError(t, err)
+	})
+}
+
+func TestProcurementClientFunctionCannotBorrowTextQualification(t *testing.T) {
+	db, _, command, channels, sends, _ := ProcurementQualificationTestFixture(t)
+	ctx := t.Context()
+	repo := assertions.Type[*channelRepository](t, NewChannelRepository(db))
+	request := &command.Requests[0]
+	text := request.Scope
+	DeclareProcurementFunctionQuoteForTest(t, db, request.AccountID)
+	// The base fixture's fingerprint uses a public alias. Add history for the
+	// exact public name, so both previews must actually read the same result.
+	_, fingerprint := addProcurementTextFingerprint(t, request.AccountID, request.PublicModel, &text, procurementFixtureRoute(t, request.AccountID))
+	read := func() service.ProcurementScopeClassification {
+		t.Helper()
+		before := sends.Load()
+		preview, err := repo.PreviewProcurementClassification(ctx, command, channels.ProcurementComponentPrice)
+		require.NoError(t, err)
+		require.Equal(t, before, sends.Load(), "preview must not probe the supplier")
+		require.Len(t, preview.Results, 1)
+		row := preview.Results[0]
+		require.NotNil(t, row.SourceObservation)
+		require.Equal(t, "matching", row.SourceObservation.State, "%+v", row.SourceObservation)
+		require.NotNil(t, row.Product)
+		require.NotNil(t, row.Product.ComponentPrice)
+		require.Equal(t, "pass", row.Product.ComponentPrice.State, "%+v", row.Product.ComponentPrice)
+		require.NotNil(t, row.ModelTrace)
+		require.NotNil(t, row.ModelTrace.Validity)
+		require.Equal(t, fingerprint.ID, row.ModelTrace.ResultID)
+		require.Equal(t, "consistent", row.ModelTrace.Validity.State)
+		require.NotNil(t, row.QualificationEvidence)
+		require.NotNil(t, row.CacheProbe)
+		require.NotNil(t, row.Quality)
+		require.NotNil(t, row.Quality.ModelBehavior)
+		require.Equal(t, "unknown", row.QualificationEvidence.ModelIdentity)
+		require.False(t, row.QualificationEvidence.Dispatchable)
+		return row
+	}
+	before := read()
+	require.Equal(t, "qualified", before.Qualification, "%+v", before.QualificationEvidence)
+	require.Equal(t, "matching", before.ModelTrace.ScopeStatus)
+	require.Equal(t, "pass", before.Quality.ModelBehavior.Status)
+	require.Equal(t, fingerprint.ID, before.Quality.ModelBehavior.FingerprintResultID)
+	request.Scope.Version, request.Scope.Capability = 5, "client_function"
+	withoutCache := read()
+	require.Equal(t, "pending", withoutCache.Qualification)
+	require.Equal(t, "not_observed", withoutCache.CacheProbe.Status)
+	require.Contains(t, withoutCache.QualificationEvidence.UnmetGates, "cache")
+	functionPlan := runQualificationCacheProbe(t, NewScheduledTestPlanRepository(db), request.AccountID, fingerprint.FinishedAt.Add(-time.Minute), service.UpstreamCacheProbeInput{
+		Version: 3, Capability: "client_function", Model: request.PublicModel, PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10})
+	require.EqualValues(t, 6, sends.Load())
+	row := read()
+	require.Equal(t, "matching", row.CacheProbe.ScopeStatus)
+	require.Equal(t, functionPlan.ID, row.CacheProbe.PlanID)
+	require.Equal(t, "pass", row.Product.Cache.State, "%+v", row.Product.Cache)
+	require.NotNil(t, row.Product.Cache.Evidence)
+	require.Equal(t, request.Scope, row.Product.Cache.Evidence.Scope)
+	require.Equal(t, "different", row.ModelTrace.ScopeStatus)
+	behavior := row.Quality.ModelBehavior
+	require.Equal(t, "unknown", behavior.Status)
+	require.Equal(t, "unknown", behavior.FingerprintState)
+	require.Zero(t, behavior.FingerprintPlanID)
+	require.Zero(t, behavior.FingerprintResultID)
+	require.Equal(t, "unknown", behavior.AnswerState)
+	require.Nil(t, behavior.ValidUntil)
+	require.Zero(t, row.Quality.ConfirmedRules)
+	require.NotNil(t, row.Availability)
+	require.Equal(t, "availability_scope_unconfirmed", row.Availability.Reason)
+	require.Zero(t, row.Availability.ConfirmedRules)
+	require.Equal(t, "pending", row.Qualification, "%+v", row.QualificationEvidence)
+	require.ElementsMatch(t, []string{"answer_quality", "availability", "model_behavior"}, row.QualificationEvidence.UnmetGates)
+	require.Nil(t, row.QualificationEvidence.ValidUntil)
+	request.Scope = text
+	restored := read()
+	require.Equal(t, "qualified", restored.Qualification)
+	require.Equal(t, "matching", restored.ModelTrace.ScopeStatus)
+	require.Equal(t, fingerprint.ID, restored.Quality.ModelBehavior.FingerprintResultID)
+	require.Positive(t, restored.CacheProbe.ResultID)
+	require.Equal(t, before.CacheProbe.ResultID, restored.CacheProbe.ResultID)
+	var billed int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs WHERE account_id=$1`, request.AccountID).Scan(&billed))
+	require.Zero(t, billed)
 }
 
 // All three fixtures have separate sockets and account IDs, but use the same

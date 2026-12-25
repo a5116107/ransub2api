@@ -97,9 +97,9 @@ func TestProcurementGeminiBehaviorEvidenceReadContract(t *testing.T) {
 func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(int64), speeds ...string) (*service.ScheduledTestPlan, *service.ScheduledTestResult, *service.ScheduledTestPlan, *service.ScheduledTestResult) {
 	t.Helper()
 	answerPlan, answer := procurementQualityFixture(t)
-	wire, protocol := "gpt-6-astra", "responses"
+	wire := "gpt-6-astra"
 	if native {
-		wire, protocol = "claude-sonnet-4-6", "messages"
+		wire = "claude-sonnet-4-6"
 		_, err := integrationDB.ExecContext(t.Context(), `UPDATE accounts SET platform='anthropic' WHERE id=$1`, answerPlan.AccountID)
 		require.NoError(t, err)
 	}
@@ -112,7 +112,7 @@ func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(i
 	}
 	scope := answer.PelicanConfig.QualityMeasurement.Scope
 	scope.Model, scope.Stream = wire, true
-	if protocol == "messages" {
+	if native {
 		scope.Protocol, scope.ThinkingMode, scope.ReasoningEffort = "messages_http", "adaptive", "high"
 		scope.ProtocolOptions = fmt.Sprintf("%x", sha256.Sum256([]byte("beta=true\x002023-06-01\x00")))
 		if len(speeds) > 0 && speeds[0] != "" {
@@ -126,20 +126,32 @@ func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(i
 			require.NoError(t, e)
 		}
 	}
-	tx, err := integrationDB.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	route, err := accountRouteFingerprint(t.Context(), tx, answerPlan.AccountID, false)
-	require.NoError(t, err)
-	require.NoError(t, tx.Rollback())
-	answer.QualityRouteEvidence.Fingerprint = hex.EncodeToString(route[:])
+	answer.QualityRouteEvidence.Fingerprint = procurementFixtureRoute(t, answerPlan.AccountID)
 	answer.QualityRouteEvidence.Version = service.QualityRouteEvidenceVersion
 	saveProcurementQualityRound(t, answerPlan, answer)
-	cfg := &service.PelicanTestConfig{QuestionKind: service.ModelTraceQuestionKind, ModelID: answerPlan.ModelID, ParallelCount: 1, ReasoningEffort: "unspecified", ModelTrace: &service.ModelTraceProbeSettings{Version: 1, EvidenceValidForSeconds: 3600}}
+	plan, result := addProcurementTextFingerprint(t, answerPlan.AccountID, answerPlan.ModelID, scope, answer.QualityRouteEvidence.Fingerprint)
+	return answerPlan, answer, plan, result
+}
+
+func procurementFixtureRoute(t *testing.T, accountID int64) string {
+	t.Helper()
+	tx, err := integrationDB.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	route, err := accountRouteFingerprint(t.Context(), tx, accountID, false)
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, err)
+	return hex.EncodeToString(route[:])
+}
+
+func addProcurementTextFingerprint(t *testing.T, accountID int64, model string, scope *service.AvailabilityRequestScope, route string) (*service.ScheduledTestPlan, *service.ScheduledTestResult) {
+	t.Helper()
+	protocol := strings.TrimSuffix(scope.Protocol, "_http")
+	cfg := &service.PelicanTestConfig{QuestionKind: service.ModelTraceQuestionKind, ModelID: model, ParallelCount: 1, ReasoningEffort: "unspecified", ModelTrace: &service.ModelTraceProbeSettings{Version: 1, EvidenceValidForSeconds: 3600}}
 	if protocol == "messages" {
 		cfg.ReasoningEffort = scope.ReasoningEffort
 		cfg.MessagesSpeed = scope.Speed
 	}
-	plan, err := NewScheduledTestPlanRepository(integrationDB).Create(t.Context(), &service.ScheduledTestPlan{AccountID: answerPlan.AccountID, ModelID: cfg.ModelID, Enabled: true, CronExpression: "0 * * * *", MaxResults: 20, PelicanConfig: cfg})
+	plan, err := NewScheduledTestPlanRepository(integrationDB).Create(t.Context(), &service.ScheduledTestPlan{AccountID: accountID, ModelID: cfg.ModelID, Enabled: true, CronExpression: "0 * * * *", MaxResults: 20, PelicanConfig: cfg})
 	require.NoError(t, err)
 	bank, err := modeltrace.BankMetadata()
 	require.NoError(t, err)
@@ -149,8 +161,8 @@ func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(i
 	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT clock_timestamp()`).Scan(&observed))
 	finished := observed
 	run := &service.ModelTraceResult{RequestedModel: cfg.ModelID, ReasoningEffort: cfg.ReasoningEffort, Bank: bank, Scope: scope, Status: "complete", CreatedAt: observed, ObservedAt: &observed, FinishedAt: &finished, RuleVersion: &plan.UpdatedAt, ValidForSeconds: 3600,
-		Analysis:   &modeltrace.Analysis{Algorithm: modeltrace.Algorithm, Decision: "accept", Prediction: wire, UsedOutputs: 3},
-		Assessment: &service.ModelTraceAssessment{Version: 1, State: "unconfirmed", Reason: "fingerprint_reference_only", MappedModel: wire, CandidateAlignment: "matching", LibraryCoverage: "covered", RouteContinuity: "configuration_consistent", Identity: "unknown"}}
+		Analysis:   &modeltrace.Analysis{Algorithm: modeltrace.Algorithm, Decision: "accept", Prediction: scope.Model, UsedOutputs: 3},
+		Assessment: &service.ModelTraceAssessment{Version: 1, State: "unconfirmed", Reason: "fingerprint_reference_only", MappedModel: scope.Model, CandidateAlignment: "matching", LibraryCoverage: "covered", RouteContinuity: "configuration_consistent", Identity: "unknown"}}
 	for _, challenge := range challenges {
 		challenge.Prompt = ""
 		sample := service.ModelTraceSample{Challenge: challenge, Scope: scope, MappedModel: scope.Model, Accepted: true, ParsedNumbers: challenge.ExpectedCount, MinimumNumbers: modeltrace.MinimumNumbers(challenge.ExpectedCount), StartedAt: observed}
@@ -164,9 +176,9 @@ func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(i
 	copy := *cfg
 	copy.ModelTraceResult = run
 	result := &service.ScheduledTestResult{PlanID: plan.ID, Status: "success", StartedAt: observed, FinishedAt: finished, PelicanConfig: &copy,
-		QualityRouteEvidence: &service.QualityRouteEvidence{Version: service.QualityRouteEvidenceVersion, AccountID: plan.AccountID, Fingerprint: hex.EncodeToString(route[:]), ObservedAt: observed}}
+		QualityRouteEvidence: &service.QualityRouteEvidence{Version: service.QualityRouteEvidenceVersion, AccountID: plan.AccountID, Fingerprint: route, ObservedAt: observed}}
 	saveModelBehaviorFingerprint(t, result)
-	return answerPlan, answer, plan, result
+	return plan, result
 }
 
 func saveModelBehaviorFingerprint(t *testing.T, sample *service.ScheduledTestResult) {

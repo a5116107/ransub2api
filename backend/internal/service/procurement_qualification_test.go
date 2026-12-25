@@ -75,6 +75,31 @@ func TestProcurementQualificationCompleteEvidence(t *testing.T) {
 	}
 }
 
+func TestProcurementQualificationRejectsTextBehaviorWithFunctionCache(t *testing.T) {
+	command, product, account, row, at := procurementQualificationFixture(t)
+	row.AssessQualification(command, product, account, at)
+	require.Equal(t, "qualified", row.Qualification)
+
+	// Even a stale all-green summary is not authority for a different capability.
+	row.Scope.Version, row.Scope.Capability = 5, "client_function"
+	command.Requests[0].Scope = row.Scope
+	row.Product.Cache.Evidence.Scope = row.Scope
+	require.True(t, billingApplicabilityScopeShapeKnown(row.Scope))
+	require.True(t, procurementTextCostScopeSupported(product, account, row.PublicModel, "", &row.Scope, ChannelMappingResult{}))
+	require.Equal(t, "text", row.Quality.ModelBehavior.Scope.Capability)
+	row.Product.AssessEvidence(product.ProcurementPolicy, row.Quality, row.Availability, row.Product.Cache.Evidence, at)
+	require.Equal(t, "pass", row.Product.EvaluatedGates.State)
+	require.Equal(t, 9, row.Product.EvaluatedGates.PassedGates)
+	row.AssessQualification(command, product, account, at)
+	require.Equal(t, "pending", row.Qualification)
+	e := row.QualificationEvidence
+	require.NotNil(t, e)
+	require.Equal(t, "scope_unconfirmed", e.Reason)
+	require.Nil(t, e.ValidUntil)
+	require.Equal(t, "unknown", e.ModelIdentity)
+	require.False(t, e.Dispatchable)
+}
+
 func TestProcurementQualificationNeverBorrowsPartialOrOtherScope(t *testing.T) {
 	for _, scenario := range []string{"legacy", "profit-disabled", "no-cost", "no-behavior", "no-cache", "no-availability", "no-sources", "draft", "profit-draft", "user-price", "missing-source", "invalid-source", "wrong-product", "wrong-policy", "wrong-account", "wrong-scope", "wrong-cache", "wrong-behavior", "future-clock", "missing-gates", "duplicate-gate", "bad-deadline", "long-deadline", "missing-component", "old-cost", "paused", "availability-failed", "cache-unknown", "expired", "price-expired", "source-not-approved", "model-disabled"} {
 		t.Run(scenario, func(t *testing.T) {

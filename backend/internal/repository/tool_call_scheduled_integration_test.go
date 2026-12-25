@@ -374,7 +374,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 			Scope: service.AvailabilityRequestScope{Version: 3, Protocol: "responses_http", Model: plan.ModelID, Stream: true, ServiceTier: "unspecified", ReasoningEffort: "low", IncludeEncryptedContent: true, Capability: "text"}}}}
 		callsBefore, accountBefore := calls.Load(), row()
 		router.POST("/source-preview", admin.NewChannelHandler(service.NewChannelService(channel, nil, nil, nil, nil), nil, nil).ProcurementClassificationPreview)
-		readSource := func() *service.ProcurementClassificationPreview {
+		readSource := func(t *testing.T) *service.ProcurementClassificationPreview {
 			t.Helper()
 			w := request(http.MethodPost, "/source-preview", command)
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -383,9 +383,10 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 				Data service.ProcurementClassificationPreview `json:"data"`
 			}
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &data))
+			require.Len(t, data.Data.Results, 1)
 			return &data.Data
 		}
-		out := readSource()
+		out := readSource(t)
 		require.Equal(t, "matching", out.Results[0].SourceObservation.State, "reason=%s evidence=%+v", out.Results[0].SourceObservation.Reason, mapping.Evidence)
 		raw, err = json.Marshal(out)
 		require.NoError(t, err)
@@ -401,6 +402,26 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		for _, secret := range []string{"tool-fixture-key", server.URL, "_quality_observed_route", "measurement_hash", "fingerprint", "call_fixture"} {
 			require.NotContains(t, string(raw), secret)
 		}
+		t.Run("a fixed tool success does not cover client functions", func(t *testing.T) {
+			repository.DeclareProcurementFunctionQuoteForTest(t, db, account.ID)
+			text := command.Requests[0].Scope
+			defer func() { command.Requests[0].Scope = text }()
+			command.Requests[0].Scope.Version, command.Requests[0].Scope.Capability = 5, "client_function"
+			other := readSource(t).Results[0]
+			require.NotNil(t, other.SourceObservation)
+			require.NotNil(t, other.ToolCall)
+			require.Equal(t, "matching", other.SourceObservation.State)
+			require.Equal(t, "scope_not_covered", other.ToolCall.Status)
+			require.Nil(t, other.ToolCall.Probe)
+			require.Nil(t, other.ToolCall.Validity)
+			command.Requests[0].Scope = text
+			restored := readSource(t).Results[0].ToolCall
+			require.NotNil(t, restored)
+			require.NotNil(t, restored.Probe)
+			require.Equal(t, history[0].ID, restored.ResultID)
+			require.Equal(t, "pass", restored.Probe.Status)
+			require.Equal(t, callsBefore, calls.Load())
+		})
 		for _, scenario := range []string{"paused", "rule_changed", "missing_binding", "tampered_sample"} {
 			switch scenario {
 			case "paused":
@@ -413,7 +434,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 				_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{tool_call_result,observed_tokens}','999') WHERE id=$1`, history[0].ID)
 			}
 			require.NoError(t, err)
-			changed := readSource().Results[0].ToolCall
+			changed := readSource(t).Results[0].ToolCall
 			require.NotEqual(t, "matching", changed.Validity.Status, scenario)
 			require.Nil(t, changed.Validity.Freshness)
 			require.Equal(t, "pass", changed.Probe.Status)
@@ -421,17 +442,17 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 			require.NoError(t, err)
 			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=$2::jsonb WHERE id=$1`, history[0].ID, originalConfig)
 			require.NoError(t, err)
-			require.Equal(t, "matching", readSource().Results[0].ToolCall.Validity.Status)
+			require.Equal(t, "matching", readSource(t).Results[0].ToolCall.Validity.Status)
 		}
 		command.Requests[0].Scope.Stream = false
-		require.Equal(t, "scope_not_covered", readSource().Results[0].ToolCall.Status)
+		require.Equal(t, "scope_not_covered", readSource(t).Results[0].ToolCall.Status)
 		command.Requests[0].Scope.Stream = true
 		command.SourceMapping.Revision++
-		require.Nil(t, readSource().Results[0].ToolCall)
+		require.Nil(t, readSource(t).Results[0].ToolCall)
 		command.SourceMapping.Revision--
 		selection := command.SourceMapping
 		command.SourceMapping = nil
-		require.Nil(t, readSource().Results[0].ToolCall, "ordinary preview does not expose or load source tool history")
+		require.Nil(t, readSource(t).Results[0].ToolCall, "ordinary preview does not expose or load source tool history")
 		command.SourceMapping = selection
 		for _, scenario := range []string{"snapshot", "cancel", "expires_while_reading"} {
 			t.Run(scenario, func(t *testing.T) {
@@ -504,20 +525,20 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 					require.Equal(t, "matching", read.result.Results[0].SourceObservation.State)
 					require.Equal(t, "matching", read.result.Results[0].ToolCall.Validity.Status, "source and tool detail must use one snapshot")
 					require.False(t, read.result.ObservedAt.Before(changedAt), "assessment clock follows the blocked read")
-					require.Nil(t, readSource().Results[0].ToolCall, "a new snapshot must withdraw changed-source history")
+					require.Nil(t, readSource(t).Results[0].ToolCall, "a new snapshot must withdraw changed-source history")
 					_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=$2::jsonb WHERE id=$1`, account.ID, originalCredentials)
 					require.NoError(t, err)
 					_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true WHERE id=$1`, plan.ID)
 					require.NoError(t, err)
 				}
-				require.Equal(t, "matching", readSource().Results[0].ToolCall.Validity.Status)
+				require.Equal(t, "matching", readSource(t).Results[0].ToolCall.Validity.Status)
 			})
 		}
 		_, err = assertions.Type[service.ProcurementCatalogRepository](t, channel).PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{groupID}), command)
 		require.ErrorIs(t, err, service.ErrObserverScope)
 		_, err = assertions.Type[service.ProcurementCatalogRepository](t, channel).PreviewProcurementClassification(canceled, command)
 		require.Error(t, err)
-		require.Equal(t, "historical", readSource().Results[0].ToolCall.Status)
+		require.Equal(t, "historical", readSource(t).Results[0].ToolCall.Status)
 		require.Equal(t, callsBefore, calls.Load(), "all source reads are free of supplier calls")
 		for _, step := range []struct {
 			mode, rounds   int32
@@ -533,7 +554,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 			callsBefore += step.rounds
 			var savedID int64
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM scheduled_test_results WHERE plan_id=$1 AND started_at=$2 ORDER BY id DESC LIMIT 1`, plan.ID, sample.StartedAt).Scan(&savedID))
-			latest := readSource().Results[0].ToolCall
+			latest := readSource(t).Results[0].ToolCall
 			require.NotNil(t, latest)
 			require.Equal(t, savedID, latest.ResultID, "the newest sample must supersede earlier verdicts")
 			result := request(http.MethodGet, fmt.Sprintf("/plans/%d/results/%d", plan.ID, savedID), nil)
@@ -553,7 +574,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		require.Zero(t, invalid.Load())
 		_, err = db.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE plan_id=$1`, plan.ID)
 		require.NoError(t, err)
-		require.Equal(t, "not_observed", readSource().Results[0].ToolCall.Status)
+		require.Equal(t, "not_observed", readSource(t).Results[0].ToolCall.Status)
 		var billed int64
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs WHERE account_id=$1`, account.ID).Scan(&billed))
 		require.Zero(t, billed, "tool monitoring never enters downstream usage")
