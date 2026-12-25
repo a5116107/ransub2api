@@ -306,7 +306,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				}
 				account.Extra["openai_apikey_responses_websockets_v2_mode"] = mode
 				account.Extra["openai_responses_supported"] = true
-				account.Extra["openai_passthrough"] = !sourceCheck && !dispatchCheck && !accountMapping && !(mappedTurn && mode == OpenAIWSIngressModeHTTPBridge)
+				account.Extra["openai_passthrough"] = !sourceCheck && !dispatchCheck && !accountMapping && (!mappedTurn || mode != OpenAIWSIngressModeHTTPBridge)
 				if scenario == "account-remap" {
 					account.Credentials["model_mapping"] = map[string]any{"gpt-fixture": "gpt-next"}
 					account.Extra["openai_passthrough"] = mode == OpenAIWSIngressModePassthrough

@@ -183,7 +183,8 @@ func TestOpenAIProxyStreamQuarantineBypassContext(t *testing.T) {
 
 	ctx := context.Background()
 	require.True(t, svc.isOpenAIProxyStreamQuarantined(ctx, account))
-	require.True(t, svc.isOpenAIProxyStreamQuarantined(nil, account))
+	var absent context.Context // A missing context must not exempt a quarantined account.
+	require.True(t, svc.isOpenAIProxyStreamQuarantined(absent, account))
 	require.False(t, svc.isOpenAIProxyStreamQuarantined(ctx, nil))
 	require.False(t, svc.isOpenAIProxyStreamQuarantined(withOpenAIProxyStreamQuarantineBypass(ctx), account))
 }

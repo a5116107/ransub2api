@@ -113,10 +113,17 @@ func TestWSSemanticFirstTokenNetwork(t *testing.T) {
 				t.Fatal("unexpected replay")
 			default:
 			}
-			_ = client.CloseNow()
+			require.NoError(t, client.CloseNow())
 			cancel()
 			select {
-			case <-done:
+			case err := <-done:
+				// Either the peer disconnect or the explicit control cancellation wins.
+				if err != nil && !isOpenAIWSClientDisconnectError(err) {
+					var closed *OpenAIWSClientCloseError
+					require.ErrorAs(t, err, &closed)
+					require.Equal(t, coderws.StatusGoingAway, closed.StatusCode())
+					require.ErrorIs(t, err, context.Canceled)
+				}
 			case <-time.After(time.Second):
 				t.Fatal("forwarder did not stop")
 			}

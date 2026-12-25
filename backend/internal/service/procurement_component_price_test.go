@@ -1826,16 +1826,24 @@ func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
 	require.Nil(t, procurementTextCostEvaluator(channels, in.Product, .5, time.Time{}, 0, 0))
 }
 
+func procurementProviderTextFixture(t *testing.T, provider string) (*ChannelService, ProcurementComponentPriceInput) {
+	t.Helper()
+	switch provider {
+	case PlatformAnthropic:
+		return procurementMessagesTextFixture(t)
+	case PlatformGemini:
+		channels, in, _ := procurementGeminiTextFixture(t, "", true)
+		return channels, in
+	default:
+		return procurementTerminalTextFixture(t)
+	}
+}
+
 func TestProcurementTextCostPreviewUsesTerminalScope(t *testing.T) {
 	for _, provider := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
 		for _, mode := range []string{"native", "mapped", "response-billing", "channel-mapping", "channel-mapping-mismatch", "oauth", "foreign-protocol"} {
 			t.Run(provider+"/"+mode, func(t *testing.T) {
-				channels, in := procurementTerminalTextFixture(t)
-				if provider == PlatformAnthropic {
-					channels, in = procurementMessagesTextFixture(t)
-				} else if provider == PlatformGemini {
-					channels, in, _ = procurementGeminiTextFixture(t, "", true)
-				}
+				channels, in := procurementProviderTextFixture(t, provider)
 				ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, in.Request.PublicModel)
 				switch mode {
 				case "mapped":
@@ -1882,12 +1890,7 @@ func TestProcurementTextCostChannelThenAccountMapping(t *testing.T) {
 	for _, provider := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
 		for _, mode := range []string{"native", "shadowed-alias", "target-identity", "target-remapped", "target-wildcard", "target-cycle"} {
 			t.Run(provider+"/"+mode, func(t *testing.T) {
-				channels, in := procurementTerminalTextFixture(t)
-				if provider == PlatformAnthropic {
-					channels, in = procurementMessagesTextFixture(t)
-				} else if provider == PlatformGemini {
-					channels, in, _ = procurementGeminiTextFixture(t, "", true)
-				}
+				channels, in := procurementProviderTextFixture(t, provider)
 				const publicModel = "public-alias"
 				target := in.Request.Scope.Model
 				in.Request.PublicModel = publicModel
@@ -1931,12 +1934,7 @@ func TestProcurementTextCostChannelThenAccountMapping(t *testing.T) {
 
 func procurementAccountMappedTextFixture(t *testing.T, provider, chain, source string) (*ChannelService, ProcurementComponentPriceInput) {
 	t.Helper()
-	channels, in := procurementTerminalTextFixture(t)
-	if provider == PlatformAnthropic {
-		channels, in = procurementMessagesTextFixture(t)
-	} else if provider == PlatformGemini {
-		channels, in, _ = procurementGeminiTextFixture(t, "", true)
-	}
+	channels, in := procurementProviderTextFixture(t, provider)
 	const public, intermediate = "alias-public", "channel-alias"
 	in.Request.PublicModel = public
 	forward := public
@@ -1975,9 +1973,10 @@ func procurementAccountMappedTextFixture(t *testing.T, provider, chain, source s
 func procurementKeyMappedTextFixture(t *testing.T, protocol, chain, source string) (*ChannelService, ProcurementComponentPriceInput, context.Context) {
 	t.Helper()
 	provider := PlatformOpenAI
-	if protocol == "messages_http" {
+	switch protocol {
+	case "messages_http":
 		provider = PlatformAnthropic
-	} else if protocol == "gemini_http" {
+	case "gemini_http":
 		provider = PlatformGemini
 	}
 	channels, in := procurementAccountMappedTextFixture(t, provider, "account", source)
@@ -2095,9 +2094,10 @@ func TestProcurementTextCostAPIKeyMappedHTTP(t *testing.T) {
 					}
 					wantModel := in.Request.Scope.Model
 					forward := APIKeyMappedModelFromContext(ctx)
-					if chain == "key-channel-account" {
+					switch chain {
+					case "key-channel-account":
 						forward = "channel-alias"
-					} else if chain == "key-channel-public" {
+					case "key-channel-public":
 						forward = in.Request.PublicModel
 					}
 					if protocol == "messages_http" {

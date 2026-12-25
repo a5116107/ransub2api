@@ -170,7 +170,7 @@ func TestUpstreamPoolExhausted(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 			resp := &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}
-			defer resp.Body.Close()
+			defer func() { require.NoError(t, resp.Body.Close()) }()
 			account.Platform = PlatformAnthropic
 			_, err := (&GatewayService{cfg: &config.Config{}}).handleErrorResponse(c.Request.Context(), resp, c, account)
 			var failure *UpstreamFailoverError

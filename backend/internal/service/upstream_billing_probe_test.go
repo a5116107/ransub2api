@@ -18,6 +18,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -373,7 +374,7 @@ func TestUpstreamBillingQuoteRequiresPositiveRecovery(t *testing.T) {
 			local := 0.4
 			a.RateMultiplier = &local
 			// Already stored by an earlier release: only last_error carries the reason.
-			a.Extra[UpstreamBillingProbeExtraKey].(map[string]any)["last_error"] = block
+			assertions.Type[map[string]any](t, a.Extra[UpstreamBillingProbeExtraKey])["last_error"] = block
 			for i, code := range []int{429, 404, 503} {
 				at := now.Add(time.Duration(i) * time.Minute)
 				_, ok := openAIFreshUpstreamBillingRate(a, at)
@@ -414,7 +415,8 @@ func TestUpstreamBillingSchedulingQuoteMustMatchPinnedGroup(t *testing.T) {
 	now := time.Now().UTC()
 	a := upstreamCostTestAccount(7, "ok", 0.05, now.Add(-time.Minute), 30*time.Minute)
 	a.Credentials = map[string]any{credKeyHeaderOverrideEnabled: true, credKeyHeaderOverrides: map[string]any{"x-sub2api-group-id": "42"}}
-	data := a.Extra[UpstreamBillingProbeExtraKey].(map[string]any)["data"].(map[string]any)
+	snapshot := assertions.Type[map[string]any](t, a.Extra[UpstreamBillingProbeExtraKey])
+	data := assertions.Type[map[string]any](t, snapshot["data"])
 	for _, id := range []string{"43", "42"} {
 		data["selected_group_id"] = id
 		_, ok := openAIFreshUpstreamBillingRate(a, now)

@@ -73,14 +73,15 @@ func TestHTTPDiscoveryHistory(t *testing.T) {
 				require.Equal(t, tc == "rebuild_search", rebuilt)
 				finish, err := prepare(prior, prepared)
 				require.NoError(t, err)
-				if tc == "incomplete" || tc == "terminal_excludes" {
+				switch tc {
+				case "incomplete", "terminal_excludes":
 					require.NoError(t, observeOpenAIAgentRecoveryOutput(c, []byte(`{"type":"response.output_item.done","item":`+call+`}`), true))
 					if tc == "terminal_excludes" {
 						terminal(`{"type":"message","role":"assistant","content":"done"}`)
 					}
-				} else if tc == "other_tool" {
+				case "other_tool":
 					terminal(`{"type":"function_call","name":"demo","call_id":"tsc_demo","arguments":"{}"}`)
-				} else {
+				default:
 					terminal(call)
 				}
 				finish(tc != "failed_write")

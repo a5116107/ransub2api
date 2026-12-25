@@ -410,9 +410,10 @@ func TestProcurementCurrentSupplyLinesDeduplicateConfiguredRoutes(t *testing.T) 
 			accounts[0].Credentials = map[string]any{"api_key": "fixture-route-secret-A", "base_url": "https://route.invalid"}
 			other := accounts[0]
 			other.ID++
-			if scenario == "different-key" {
+			switch scenario {
+			case "different-key":
 				other.Credentials = map[string]any{"api_key": "fixture-route-secret-B", "base_url": "https://route.invalid"}
-			} else if scenario == "same-key-different-group" {
+			case "same-key-different-group":
 				other.Credentials = map[string]any{"api_key": "fixture-route-secret-A", "base_url": "https://route.invalid",
 					"header_overrides": map[string]any{"X-Sub2API-Group-ID": "99"}}
 			}

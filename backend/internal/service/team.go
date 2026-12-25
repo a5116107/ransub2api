@@ -176,7 +176,7 @@ func (q TeamMemberUpdate) Valid() bool {
 	if q.ResetQuota {
 		return !changed
 	}
-	return changed && q.TeamMemberPolicy.valid() &&
+	return changed && q.valid() &&
 		(q.Status == nil || *q.Status == "active" || *q.Status == "suspended") &&
 		(q.Role == nil || *q.Role == "admin" || *q.Role == "member")
 }
@@ -198,7 +198,7 @@ func (q *CreateTeamInvitationRequest) Validate(uid int64) error {
 	if q.Role == "" {
 		q.Role = "member"
 	}
-	if !q.TeamMemberPolicy.valid() || (q.Role != "admin" && q.Role != "member") {
+	if !q.valid() || (q.Role != "admin" && q.Role != "member") {
 		return ErrTeamInvalidInput
 	}
 	if q.ExpiresInHours == nil {

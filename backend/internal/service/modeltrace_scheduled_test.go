@@ -75,9 +75,10 @@ func TestModelTraceScheduledNativeWS(t *testing.T) {
 						return
 					}
 					status, event := "completed", "response.completed"
-					if scenario == "partial" {
+					switch scenario {
+					case "partial":
 						status, event = "incomplete", "response.incomplete"
-					} else if scenario == "bad_terminal" {
+					case "bad_terminal":
 						status = "incomplete"
 					}
 					terminal := fmt.Sprintf(`{"type":%q,"response":{"id":"resp_mt_%d","status":%q,"model":"gpt-6-astra","usage":{"input_tokens":4,"output_tokens":3}}}`, event, n, status)
@@ -105,15 +106,17 @@ func TestModelTraceScheduledNativeWS(t *testing.T) {
 			gateway.cfg.Gateway.OpenAIWS.PrewarmGenerateEnabled = scenario == "prewarm_enabled"
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			if scenario == "canceled" {
+			switch scenario {
+			case "canceled":
 				mutate = cancel
-			} else if scenario == "global_transport_changed" {
+			case "global_transport_changed":
 				mutate = func() { gateway.cfg.Gateway.OpenAIWS.Enabled = false }
 			}
 			budget := &monitoringBudgetRepoStub{err: &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "global_day", RetryAt: time.Now().Add(time.Hour)}}
-			if scenario == "budget_handshake" {
+			switch scenario {
+			case "budget_handshake":
 				budget.denyAt = 1
-			} else if scenario == "budget_generation" {
+			case "budget_generation":
 				budget.denyAt = 2
 			}
 			tests.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))

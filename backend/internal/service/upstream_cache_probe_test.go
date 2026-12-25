@@ -43,7 +43,7 @@ func TestUpstreamCacheProbeNativeWS(t *testing.T) {
 				}
 				handshakes.Add(1)
 				if scenario == "handshake_failed" {
-					http.Error(w, "local handshake failure", 502)
+					http.Error(w, "local handshake failure", http.StatusBadGateway)
 					return
 				}
 				conn, err := coderws.Accept(w, r, nil)
@@ -83,9 +83,10 @@ func TestUpstreamCacheProbeNativeWS(t *testing.T) {
 						return
 					}
 					status, event := "completed", "response.completed"
-					if scenario == "partial" {
+					switch scenario {
+					case "partial":
 						status, event = "incomplete", "response.incomplete"
-					} else if scenario == "bad_terminal" {
+					case "bad_terminal":
 						status = "incomplete"
 					}
 					cached := 0
@@ -109,7 +110,8 @@ func TestUpstreamCacheProbeNativeWS(t *testing.T) {
 			svc, gateway, account := availabilityWSTestServices(t, server)
 			account.Credentials["model_mapping"] = map[string]any{"public-model": "wire-model"}
 			gateway.cfg.Gateway.OpenAIWS.PrewarmGenerateEnabled = scenario == "prewarm"
-			if scenario == "key_changed" || scenario == "transport_changed" {
+			switch scenario {
+			case "key_changed", "transport_changed":
 				var current atomic.Pointer[Account]
 				current.Store(account)
 				svc.accountRepo = &upstreamCacheProbeRepo{read: func(context.Context) (*Account, error) { return current.Load(), nil }}
@@ -122,7 +124,7 @@ func TestUpstreamCacheProbeNativeWS(t *testing.T) {
 					}
 					current.Store(&changed)
 				}
-			} else if scenario == "canceled" {
+			case "canceled":
 				mutate = cancel
 			}
 			budget := &monitoringBudgetRepoStub{}
