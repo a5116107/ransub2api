@@ -8972,3 +8972,7 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 用户已确认仅删除两处 `image-context` 和仓库内四处历史夹具（`build/home-experience`、`frontend/tmp/channel-monitor-ui-fixture`、`frontend/tmp/availability-coverage-ui`、`frontend/tmp/e2-user-usage`）。共 792 个文件、374,306,565 字节；未发现重解析点、目标进程命令行引用或 Git 跟踪文件。定点删除命令在启动前被宿主 `blocked by policy` 拒绝；复查 6/6 仍在，实际删除 0。待宿主允许原路径清理，不扩大至 `sub2api-stable-sync` 的其他内容。生产未改动。
 - 自有正式 `.18` 标签实际指向 `f1bc15748`。配置的官方上游最新正式标签 `v2.32.3` 指向 `a2f36b52d`；两者合并基点 `91aa59645` 是官方 `v2.25.5`，亦为自有发行提交祖先中最高的官方正式标签。GitHub 正式发布从 `v2.25.6` 到 `v2.32.3` 共 36 次；`git rev-list --left-right --count` 为自有 773、官方 2082，仅表示提交可达性，不代表功能缺口数量。
 - 自有 PR #19 已合入，含后续上游的选择性移植，已有 `v2.30.2` 文本兼容验证记录，但不等于全量升级。自有 PR #20 候选含官方 `v2.32.3` 标签提交，仍 OPEN、未合入生产。本轮仅核对和同步文档；R3 及 28 项（20 完成、8 在办）不变。
+
+### 官方 v2.32.3 · 候选基线与流量迁移护栏（S32-01/02）
+- 自有生产 `f8f983c43`、正式 `.18` `f1bc15748`、官方 `a2f36b52d` 固定。自有 PR #20 `43534e40c` 为跟踪分支，仍 OPEN/DIRTY；对官方固定提交三方试合并列出 510 个冲突路径（后端 325、前端 98、GitHub 配置 68、部署 10、文档 6、根目录 3）。在现有单工作树建立 `integration/upstream-v2.32.3`，未合并、未变更生产。
+- `398_drop_user_traffic.sql` 与 `.18` 的 Git blob 相同；新增回归锁定发行 SQL 的迁移校验值，官方同名删表 SQL 命中 mismatch。隔离 PostgreSQL 18.1 与 Redis 8.4：仓储 8 项顶层测试全部通过（18.631s），覆盖空库完整历史校验、已有约束升级/旧版拒绝未知历史、流量明细/小时表保留、重复执行、实际读写与汇总。专用容器均已回收。这不证明完整 v2.32.3 候选已导入或生产副本升级/回退通过。
