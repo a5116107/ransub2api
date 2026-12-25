@@ -31,12 +31,13 @@ func TestUpdateServiceSourceBuildPreservesCustomBinary(t *testing.T) {
 		t.Run(buildType, func(t *testing.T) {
 			client := &updateInstallClient{}
 			svc := NewUpdateService(&updateServiceCacheStub{}, client, "2.19.2-custom.1", buildType)
+			before := svc.GetUpdateStatus()
 			require.ErrorIs(t, svc.PerformUpdate(context.Background()), ErrSourceBuildManaged)
 			require.ErrorIs(t, svc.RollbackToVersion(context.Background(), "2.19.1"), ErrSourceBuildManaged)
+			require.ErrorIs(t, svc.Rollback(), ErrSourceBuildManaged)
 			require.Zero(t, client.latestCalls, "source builds must not fetch replacement releases")
 			require.Zero(t, client.recentCalls)
-			require.False(t, svc.GetUpdateStatus().InProgress)
-			require.False(t, svc.GetUpdateStatus().RestartRequired)
+			require.Equal(t, before, svc.GetUpdateStatus(), "denied operations must not change installation status")
 		})
 	}
 }

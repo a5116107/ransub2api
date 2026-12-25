@@ -105,6 +105,10 @@ func (s *UpdateService) beginOperation(operation string) error {
 	if s.inProgress {
 		return ErrSystemOperationBusy
 	}
+	// Only release builds may replace the executable, including from a local backup.
+	if s.buildType != "release" {
+		return ErrSourceBuildManaged
+	}
 	s.operation = operation
 	s.inProgress = true
 	return nil
@@ -222,9 +226,6 @@ func (s *UpdateService) PerformUpdate(ctx context.Context) error {
 		return err
 	}
 	defer s.finishOperation()
-	if s.buildType != "release" {
-		return ErrSourceBuildManaged
-	}
 
 	info, err := s.CheckUpdate(ctx, true)
 	if err != nil {
@@ -424,9 +425,6 @@ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) e
 		return err
 	}
 	defer s.finishOperation()
-	if s.buildType != "release" {
-		return ErrSourceBuildManaged
-	}
 
 	target := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	if target == "" {
