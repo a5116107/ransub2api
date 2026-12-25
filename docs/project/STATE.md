@@ -1,8 +1,8 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-12-25 PR19已合；线上.14，.17镜像/双史已验，待副本和排空。
-源码保护/指纹/函数隔离/共享诊断已验待合。续验调度与候选双史。28项20完8在办。
+12-25 PR19已合，PR21待维护者独审合并。线上.14，已发.17。
+9b1f7ad89调度/四轮演练过；待正式包、副本及排空。28项20完8在办。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
@@ -74,15 +74,15 @@
 | D9 | in_progress | .2用量/UI及499归因已验；520/旧长流待证 |
 | D9.2–D9.6 | done | 空池503、TCP reset、11427零记账、Gemini CLI、双平台与回退 |
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算过 |
-| R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
-| R2.cleanup | done | 12/19清理见历史 |
+| R2/R2.cleanup | done | PR17已合；.3源/镜像/UI/SSE单结算及清理过 |
 | R3 | in_progress | 副本空间差≥1.76GiB；待回退、公网管理、双窗7/7及来源7桶 |
 | R3 同包演练/资金回退 | done | .9及.14→.17双史、13项拦截、回退复升过 |
 | R3 历史包 | done | .10–16锁原包；.16→.17标准史及194测过 |
-| R3 源码保护 | done | 本地更新/两种回退409；Linux程序及备份未变 |
-| PR19 | done | 162包双平台编译；本地PG/双Redis及托管各4/4；已合入 |
+| R3 源码保护 | done | 非release三入口409；程序及备份未变 |
+| PR19 | done | 162包双平台编译、PG/双Redis及托管4/4，已合 |
+| PR21候选 | done | 调度69+4；.9及.14双史、复审过，未发布 |
 
-- 单工作树，仅推自有仓库；[使用说明](../smart-ops-sidebar.md)。
+单工作树，仅推自有仓库。[使用说明](../smart-ops-sidebar.md)
 ## 外部等待
 - R3：运维补隔离盘及全局排空，后台/脚本未覆盖。
 - PR19旧U1–6/U11 partial：双库、421–423/433、2.30.2文本过；直更、跨主机、432/434待核。
