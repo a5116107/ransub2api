@@ -329,6 +329,71 @@ func releasedRansub18Migrations(t *testing.T) fstest.MapFS {
 	return legacy
 }
 
+// Simulate the .18 migration set, not a downgrade of the running service.
+// Explicit apply tolerates a newer journal; only validation gates old traffic.
+func TestMigrationRansub18ReupgradePreservesLateWrites(t *testing.T) {
+	for _, history := range []struct {
+		name, extra string
+	}{{"standard", ""}, {"mixed", mixedV2255History}} {
+		t.Run(history.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := newMigrationCheckDatabase(t)
+			legacy := releasedRansub18Migrations(t)
+			exec := func(q string) {
+				t.Helper()
+				_, err := db.ExecContext(ctx, q)
+				require.NoError(t, err)
+			}
+			journal := func() string {
+				t.Helper()
+				var rows string
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT json_agg(s ORDER BY filename)::text FROM schema_migrations s`).Scan(&rows))
+				return rows
+			}
+			require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+			if history.extra != "" {
+				exec(history.extra)
+			}
+			require.NoError(t, checkMigrationsFS(ctx, db, legacy))
+			exec(`INSERT INTO users(id,email,password_hash,balance) VALUES (551,'reupgrade@example.invalid','fixture',90.12345678);
+ INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) VALUES ('fixed',551,'bounded',2.5);
+ INSERT INTO support_tickets(id,user_id,title) VALUES (301,551,'before');
+ INSERT INTO mature_providers(name,site_type,base_url,auth_mode) VALUES ('existing','sub2api','https://provider.example.com','token')`)
+			require.NoError(t, ApplyMigrations(ctx, db))
+			require.NoError(t, CheckMigrations(ctx, db))
+			exec(`INSERT INTO mature_providers(name,site_type,base_url,auth_mode) VALUES ('new','sub2api','https://provider.example.com','key_probe');
+ INSERT INTO support_ticket_ai_reviews(ticket_id,status,urgency_score) VALUES (301,'success',0);
+ UPDATE users SET support_ticket_penalty_stage=1 WHERE id=551;
+ INSERT INTO support_ticket_penalty_events(user_id,kind,stage) VALUES (551,'warning',1)`)
+			upgraded := journal()
+			err := checkMigrationsFS(ctx, db, legacy)
+			require.ErrorContains(t, err, "unknown applied migration(s):")
+			require.ErrorContains(t, err, "444_mature_providers_key_probe_auth_mode.sql")
+			require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+			require.Equal(t, upgraded, journal())
+
+			// Late writes must survive: restoring a pre-upgrade snapshot would lose them.
+			exec(`UPDATE users SET balance=balance-0.00000001 WHERE id=551;
+ INSERT INTO personal_transfer_leases(id,user_id) VALUES ('late',551)`)
+			require.NoError(t, ApplyMigrations(ctx, db))
+			require.NoError(t, CheckMigrations(ctx, db))
+			require.Equal(t, upgraded, journal())
+			var funds, tickets, providers bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT
+ u.balance=90.12345677 AND EXISTS (SELECT FROM personal_transfer_leases WHERE id='fixed' AND user_id=u.id AND reserved_amount=2.5)
+ AND EXISTS (SELECT FROM personal_transfer_leases WHERE id='late' AND user_id=u.id AND funding_state='legacy'),
+ u.support_ticket_penalty_stage=1 AND EXISTS (SELECT FROM support_ticket_penalty_events WHERE user_id=u.id AND stage=1)
+ AND EXISTS (SELECT FROM support_ticket_ai_reviews WHERE ticket_id=301 AND status='success' AND urgency_score=0),
+ EXISTS (SELECT FROM mature_providers WHERE name='existing' AND auth_mode='token')
+ AND EXISTS (SELECT FROM mature_providers WHERE name='new' AND auth_mode='key_probe')
+ FROM users u WHERE u.id=551`).Scan(&funds, &tickets, &providers))
+			require.True(t, funds, "late debit and both lease types")
+			require.True(t, tickets, "penalty and real zero review score")
+			require.True(t, providers, "legacy and member balance providers")
+		})
+	}
+}
+
 func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
 	const migration = "439_upstream_pools.sql"
 	ctx := t.Context()
