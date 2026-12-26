@@ -427,7 +427,14 @@ func (s *DashboardAggregationService) maybeCleanupRetentionInLocation(ctx contex
 	if dedupErr != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] usage_billing_dedup 保留清理失败: %v", dedupErr)
 	}
-	if aggErr == nil && usageErr == nil && dedupErr == nil {
+	var oauthErr error
+	if s.db != nil {
+		oauthErr = cleanupExpiredAppOAuth(ctx, s.db)
+		if oauthErr != nil {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] OAuth 清理失败: %v", oauthErr)
+		}
+	}
+	if aggErr == nil && usageErr == nil && dedupErr == nil && oauthErr == nil {
 		s.lastRetentionCleanup.Store(now)
 	}
 }
@@ -480,4 +487,27 @@ func (s *DashboardAggregationService) runScheduledRetention() {
 func truncateToDayUTC(t time.Time) time.Time {
 	t = t.UTC()
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// Access tokens may expire while the session is still refreshable.
+func cleanupExpiredAppOAuth(ctx context.Context, db *sql.DB) error {
+	for _, query := range []string{
+		`DELETE FROM oauth_app_codes WHERE digest IN (SELECT digest FROM oauth_app_codes WHERE expires_at<now() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`,
+		`DELETE FROM oauth_app_sessions WHERE id IN (SELECT id FROM oauth_app_sessions WHERE deadline<now() ORDER BY deadline LIMIT 1000 FOR UPDATE SKIP LOCKED)`,
+	} {
+		for {
+			result, err := db.ExecContext(ctx, query)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n < 1000 {
+				break
+			}
+		}
+	}
+	return nil
 }

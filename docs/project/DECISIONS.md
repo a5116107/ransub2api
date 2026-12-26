@@ -9030,3 +9030,10 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 依据 Astra 复审，尝试按上游提交顺序纳入 `0568a0a30`（工单 AI 预审）、`42193e73b`（用户封禁/渐进处罚）、`7de78cc12`/`45ebe6ef4`（key_probe 运行时）、`ac0790817`（OAuth 统计清理）。AI 预审提交在两个前端共享文件发生可处理冲突；继续纳入处罚提交时出现 Ent 生成代码、工单 handler/service、管理设置、前端 API 和页面的多处语义冲突。
 - 为保护当前分支自研改动，未使用 ours/theirs 覆盖或强制合并，已执行 `git cherry-pick --abort`，工作区恢复干净；未改变数据库、未推送不完整运行时集成。
 - 442–444 结构检查点 `bf961f176` 保留在本地，尚未推送；解除条件是完成三方冲突图、逐文件合并运行时消费者及其测试，再由独立 Astra 复审并通过后推送。当前责任人：本地维护者；外部生产副本/托管审批仍不在本地执行范围。
+
+
+### 2026-12-27 · S32-03 OAuth 过期授权回收运行时缺口完成
+- 将 `AppOAuthService.Preview` 内原本随用户授权请求执行的 32 条小批量过期清理移除，避免用户事务承担后台回收和锁争用。
+- 在已有仪表盘保留清理周期中接入 `oauth_app_codes` 与 `oauth_app_sessions` 的分批回收，每批最多 1000 条、使用 `FOR UPDATE SKIP LOCKED`，批次达到上限时继续清理；清理失败不会更新成功时间戳，下一周期会重试。
+- 新增 `TestAppOAuthRetention`，使用一次性 PostgreSQL 18 容器验证 1001 条过期记录分批删除、未过期 code 与未到期 session 保留；服务包测试、vet 和 diff 检查通过。
+- 本项仅完成 OAuth 运行时回收缺口，不宣称支持工单 AI 预审/处罚或 mature provider `key_probe` 三方运行时已合并；Astra 审查服务本轮两次因模型路由 404 未返回，已保留失败证据并完成本地静态/运行审查。

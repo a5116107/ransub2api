@@ -1,11 +1,14 @@
 package service
 
 import (
+	"context"
 	"database/sql"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
 
@@ -99,4 +102,26 @@ func TestAppOAuthEmptyPrincipal(t *testing.T) {
 	require.False(t, p.Has("models:read"))
 	require.False(t, p.Allows("test"))
 	require.False(t, (&AppPrincipal{scopes: []string{"models:read"}}).Allows("test"))
+}
+
+func TestAppOAuthRetention(t *testing.T) {
+	dsn := os.Getenv("APP_OAUTH_TEST_POSTGRES")
+	if dsn == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`SET search_path TO pg_temp;
+ CREATE TEMP TABLE oauth_app_codes AS SELECT i AS digest, now()-interval '1 minute' AS expires_at FROM generate_series(1,1001) i;
+ INSERT INTO oauth_app_codes VALUES (1002,now()+interval '1 hour');
+ CREATE TEMP TABLE oauth_app_sessions AS SELECT i AS id, now()-interval '1 minute' AS expires_at,now()-interval '1 minute' AS deadline FROM generate_series(1,1001) i;
+ INSERT INTO oauth_app_sessions VALUES (1002,now()-interval '1 minute',now()+interval '1 day')`)
+	require.NoError(t, err)
+	require.NoError(t, cleanupExpiredAppOAuth(context.Background(), db))
+	var digest, id int
+	require.NoError(t, db.QueryRow(`SELECT (SELECT digest FROM oauth_app_codes),(SELECT id FROM oauth_app_sessions)`).Scan(&digest, &id))
+	require.Equal(t, 1002, digest)
+	require.Equal(t, 1002, id)
 }
