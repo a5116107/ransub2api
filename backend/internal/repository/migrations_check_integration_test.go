@@ -71,6 +71,68 @@ func historicalMigrations(t *testing.T, include func(string) bool) fstest.MapFS 
 	return legacy
 }
 
+func TestMigrationOAuthAndSupportTicketStructures(t *testing.T) {
+	ctx := t.Context()
+	var before, after string
+	journal := "SELECT json_agg(s ORDER BY filename)::text FROM schema_migrations s"
+	require.NoError(t, integrationDB.QueryRowContext(ctx, journal).Scan(&before))
+	require.NoError(t, CheckMigrations(ctx, integrationDB))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, journal).Scan(&after))
+	require.Equal(t, before, after, "rechecking migrations must not change the journal")
+
+	for _, name := range []string{
+		"oauth_binding_history", "oauth_active_grants_by_app",
+		"idx_support_ticket_ai_reviews_urgency", "idx_support_ticket_violations_user_created",
+		"idx_support_ticket_penalty_events_user_id",
+	} {
+		var exists bool
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", name).Scan(&exists))
+		require.True(t, exists, "expected migration index %s", name)
+	}
+	for _, table := range []string{
+		"support_ticket_ai_reviews", "support_ticket_violations", "support_ticket_penalty_events",
+	} {
+		var exists bool
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", table).Scan(&exists))
+		require.True(t, exists, "expected migration table %s", table)
+	}
+	var columnCount int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+		SELECT count(*) FROM information_schema.columns
+		WHERE table_name='users' AND column_name = ANY($1)
+	`, pq.Array([]string{"support_ticket_banned", "support_ticket_temp_banned_until", "support_ticket_penalty_stage"})).Scan(&columnCount))
+	require.Equal(t, 3, columnCount)
+	var defaults string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+		SELECT string_agg(column_name || '=' || COALESCE(column_default,''), ',' ORDER BY column_name)
+		FROM information_schema.columns
+		WHERE table_name='users' AND column_name = ANY($1)
+	`, pq.Array([]string{"support_ticket_banned", "support_ticket_penalty_stage"})).Scan(&defaults))
+	require.Contains(t, defaults, "support_ticket_banned=false")
+	require.Contains(t, defaults, "support_ticket_penalty_stage=0")
+	var aiReviewFK bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_constraint c
+			JOIN pg_class child ON child.oid=c.conrelid
+			JOIN pg_class parent ON parent.oid=c.confrelid
+			WHERE child.relname='support_ticket_ai_reviews'
+			  AND parent.relname='support_tickets' AND c.contype='f'
+		)
+	`).Scan(&aiReviewFK))
+	require.True(t, aiReviewFK)
+	var keyProbeCheck bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_constraint c
+			JOIN pg_class r ON r.oid=c.conrelid
+			WHERE r.relname='mature_providers' AND c.conname='mature_providers_auth_mode_check'
+			  AND pg_get_constraintdef(c.oid) LIKE '%key_probe%'
+		)
+	`).Scan(&keyProbeCheck))
+	require.True(t, keyProbeCheck)
+}
+
 func TestMigrationRechargeIndexesRetryAndLegacyOrders(t *testing.T) {
 	ctx := t.Context()
 	db := newMigrationCheckDatabase(t)

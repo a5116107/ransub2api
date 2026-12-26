@@ -9015,3 +9015,13 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 修复 `usage_billing_repo.go` 的真实结算谓词，允许已删除且存在已退役 binding 的 `sk-app.%` Key 进入迟到用量结算；未删除 Key 仍正常结算，已删除普通/未绑定/未退役绑定 Key 仍返回 `API_KEY_NOT_FOUND`。同步 sqlmock 断言并补齐两类 channel Key 负例。
 - PG 18.1/Redis 8.4 隔离专项 6/6 通过，包含 441 撤销、迟到用量转记与负例；`go test ./migrations ./internal/repository -run 'Migration|NonTransactional' -count=1`、`go test -tags=unit ./internal/repository -run 'UsageBilling' -count=1`、`go vet -tags integration ./internal/repository` 均通过。独立子代理复审确认 SQL 优先级、迁移顺序和真实仓储入口无阻断。
 - 本项完成不代表 S32-03 全部完成；442–444、回退/复升和外部托管验收仍在办。
+
+### 2026-12-26 · S32-03 442–444 迁移与结构验收完成
+- 按 `origin/upstream/stable` 原字节加入 442 OAuth app stats、442 support ticket AI reviews、442 user support ticket ban、443 support ticket punishment、444 mature providers key probe auth mode 五份迁移；Git blob 分别为 `3fbe50e0966840a85251f23c184fab39ac315846`、`7a67391ff45928b1b13a3312d83bad72813f594e`、`b458939ee57b6007712f0939077ebf8583dcabf7`、`4e41cff343bc6c805bf8e0058084d461e5fe6e25`、`3194ffffce7c53ca0103ebacda2a83f3a4fef0a6`，均与来源一致。
+- 新增 `TestMigrationOAuthAndSupportTicketStructures`，覆盖完整迁移重查 journal 不变、OAuth/工单/处罚索引与表、users 处罚字段及默认值、AI review 外键和 `key_probe` 约束。PG 18.1/Redis 8.4 隔离专项中的 7 项迁移测试全部通过。
+- 回归命令 `go test ./migrations ./internal/repository -run 'Migration|NonTransactional' -count=1`、`go vet -tags integration ./internal/repository`、`go test -tags=unit ./internal/repository -run 'UsageBilling' -count=1` 全部通过；Astra 子代理复审确认官方 SQL 原样、迁移顺序、重复应用、约束/索引及测试误报风险无提交前阻断。
+- 442–444 本批任务完成；S32-03 仍不宣称全部完成，制品回退/复升、生产副本和托管审批仍是外部验收门槛。
+
+### 2026-12-26 · S32-03 442–444 复审修正
+- Astra 复审发现此前只纳入迁移与结构测试，不足以宣称功能批次完成：444 的 `key_probe` 运行时提交 `7de78cc12`/`45ebe6ef4` 尚未在当前分支祖先中；442/443 支持工单迁移对应的 `0568a0a30`/`42193e73b` 运行时提交也尚未纳入。
+- 已将 S32-03 当前状态修正为“442–444 结构已验，运行时依赖待纳入”；本轮不把结构测试通过误报为完整功能验收。下一步纳入这些已审查的上游功能提交，处理同名迁移冲突后重跑服务、迁移和集成回归。
