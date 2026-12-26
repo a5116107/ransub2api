@@ -8994,3 +8994,14 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 隔离 PG18.1/Redis8.4，`go test -tags integration ./internal/repository` 选择迁移、钱包、Gemini 缓存、迟回、失租与流量历史，204.409s 通过；`go test ./migrations ./internal/repository -run 'Migration|NonTransactional'` 与 `go vet -tags integration ./internal/repository` 通过。Astra 只读复核本批无提交阻断，非托管审批。
 - Windows 本地构建的 `.18` 源码等价迁移 CLI（业务源码未变时用 Go overlay 排除 439，核对 `f1bc15748` 全部 559 个嵌入文件）及候选 CLI：标准 559→568，混合 563→572；原日志逐行保留，398 实际记录为 `22e0…21ce`。旧 `-check-migrations` 对全部 9 条未知历史退出 1，旧 `-migrate-only` 退出 0 且未改日志；模拟迟到写入后候选复升保留数据。独立升级前冷副本旧版校验→复升通过。不是正式包、真实生产副本、LB 降级或旧版接流验收。`deploy/lb-controller/schema.py` 拒绝降级；恢复写入后禁止覆盖数据库，须用兼容新历史的前向修复。
 - 在隔离库执行官方 `user_recharges.go` 原查询：4 条兑换中 1 条归支付、2 条归卡单、1 条独立，共 3 项，部分退款 3 元，未关联旧卡单单列 1 项。小样本执行计划未选 `idx_payment_receipt_code`，显式非空亦同，不据此断言规模性能。S32-05 接入前验真实分布、已配置价表、复核语义；S32-04 读取池字段时须拒绝异常值，不直接强转或默认放行。
+
+### 2026-12-26 · S32-03 充值迁移复验
+- 当前候选 `b4ae9cf48ca7f08adfa64fce9025f640aecc9d76` 在 `backend` 重跑 `go test -tags integration ./internal/repository -run '^(TestMigrationRechargeIndexesRetryAndLegacyOrders|TestMigrationCheckCompleteCombinedSchema|TestUserTrafficMigrationRetainsHistoricalRows)$' -count=1 -v -timeout=7m`；PG 18.1 与 Redis 8.4 testcontainers 初始化成功，3/3 通过，包耗时 12.886s。
+- `438` 四个损坏并发索引均重建有效，模拟索引建成但账本未写时可重跑且 OID 不变；旧卡单未按时间/金额错误填充回执关联。`436` 新成本表当前无运行时代码调用，故本次仅确认结构整合路径，不宣称功能验收；S32-03 仍在办。
+- 自有临时目录 `%TEMP%\sub2api-s32-nnzdl9a_` 约 461,925,829 字节，无关联运行进程；定向删除命令被宿主执行策略拒绝，目录保留并列为清理阻塞，不改用其他删除途径。
+
+### 2026-12-26 · S32-03 Pelican 436/437 迁移落地
+- 按 `origin/upstream/stable`（固定点 `43534e40c5d9c8d072bff122ae8f1657370028e5`）原字节加入 `436_pelican_self_tests.sql`、`437_pelican_personal_banks.sql`；SHA-256 分别 `fb2c4065f296ce4de11115b1f312d50f20043c22ac9682babee61b62a3269358`、`a04b0ea046f407bd947e3e0062d0d9fed6601bf8c2f0bb73a094d9ce4fa9771d`。
+- 新增 `TestMigrationPelicanSelfTestsBackfillAndPersonalDefaults`：PG 18.1/Redis 8.4 的测试库实证 OpenAI 0 / Anthropic 32000 token 默认、同组回填、跨组不得误匹配、账号已删/来源已清理时留空不伪造；新增旧自测行 `personal=false` 和个人题库写读。与充值索引恢复、组合 schema、历史流量测试合组 4/4 通过，包耗时 14.436s。
+- Astra 子代理指出源记录清理或账号删除后 436 无法回填原题；经上游 `pelicanSelfTestRepository.Source` 检查，空配置/缺 `max_tokens` 会返回来源不可用。无法从已删除数据恢复事件时题目不可重跑，不能用当前计划配置冒充历史原题；测试已覆盖缺源和删账号两种边界。此项是明确的历史产品限制，不代表全量展示项均可重跑。
+- 437 只向自测表添加 `personal` 默认 false，并新建个人题库；未发现在 436 中重复创建 `pelican_personal_banks`（其列为 `pelican_self_tests.personal`）。S32-03 仍在办：还需逐项审 440–444 与回退/复升；本批只有迁移及结构行为验收，不含上游业务代码、生产副本或托管审批。

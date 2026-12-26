@@ -120,6 +120,74 @@ func TestMigrationRechargeIndexesRetryAndLegacyOrders(t *testing.T) {
 	require.True(t, untouched, "matching timestamps and amounts are not a receipt identity")
 }
 
+func TestMigrationPelicanSelfTestsBackfillAndPersonalDefaults(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	const selfMigration = "436_pelican_self_tests.sql"
+	const banksMigration = "437_pelican_personal_banks.sql"
+	legacy := historicalMigrations(t, func(name string) bool { return name < selfMigration })
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+
+	var userID, openAIGroupID, anthropicGroupID, openAIAccountID, anthropicAccountID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES ('pelican-migration@example.invalid','fixture') RETURNING id`).Scan(&userID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ('pelican-openai-migration','openai') RETURNING id`).Scan(&openAIGroupID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ('pelican-anthropic-migration','anthropic') RETURNING id`).Scan(&anthropicGroupID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES ('pelican-openai-migration','openai','apikey') RETURNING id`).Scan(&openAIAccountID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES ('pelican-anthropic-migration','anthropic','apikey') RETURNING id`).Scan(&anthropicAccountID))
+
+	var openAIPlanID, anthropicPlanID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO pelican_group_test_plans(group_id,pelican_config) VALUES ($1,'{"prompt":"openai question"}') RETURNING id`, openAIGroupID).Scan(&openAIPlanID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO pelican_group_test_plans(group_id,pelican_config) VALUES ($1,'{"prompt":"anthropic question"}') RETURNING id`, anthropicGroupID).Scan(&anthropicPlanID))
+	var openAIResultID, anthropicResultID, deletedAccountResultID, deletedAccountID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO pelican_group_test_results(plan_id,account_id,status,started_at,finished_at,pelican_config) VALUES ($1,$2,'success',now(),now(),'{"prompt":"openai question"}') RETURNING id`, openAIPlanID, openAIAccountID).Scan(&openAIResultID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO pelican_group_test_results(plan_id,account_id,status,started_at,finished_at,pelican_config) VALUES ($1,$2,'success',now(),now(),'{"prompt":"anthropic question"}') RETURNING id`, anthropicPlanID, anthropicAccountID).Scan(&anthropicResultID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES ('pelican-deleted-account','openai','apikey') RETURNING id`).Scan(&deletedAccountID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO pelican_group_test_results(plan_id,account_id,status,started_at,finished_at,pelican_config) VALUES ($1,$2,'success',now(),now(),'{"prompt":"unrecoverable question"}') RETURNING id`, openAIPlanID, deletedAccountID).Scan(&deletedAccountResultID))
+	_, err := db.ExecContext(ctx, `DELETE FROM accounts WHERE id=$1`, deletedAccountID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO pelican_showcase_items(group_id,source_result_id,model_id,reasoning_effort,response_text,generated_at)
+ VALUES ($1,$2,'gpt-test','high','openai response',now()),($3,$4,'claude-test','medium','anthropic response',now()),
+ ($3,$2,'wrong-group','low','must stay unbackfilled',now()),($1,$5,'deleted-account','low','must stay unbackfilled',now()),
+ ($1,999999999,'missing-result','low','must stay unbackfilled',now())`,
+		openAIGroupID, openAIResultID, anthropicGroupID, anthropicResultID, deletedAccountResultID)
+	require.NoError(t, err)
+
+	selfSQL, err := migrations.FS.ReadFile(selfMigration)
+	require.NoError(t, err)
+	legacy[selfMigration] = &fstest.MapFile{Data: selfSQL}
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	var backfilled int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM pelican_showcase_items WHERE question_config IS NOT NULL`).Scan(&backfilled))
+	require.Equal(t, 2, backfilled, "only source results matched to the same group should be snapshotted")
+	var openAIConfig, anthropicConfig string
+	var unavailableRowsClean bool
+	var openAITokens, anthropicTokens int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT question_config::text,max_tokens FROM pelican_showcase_items WHERE source_result_id=$1 AND group_id=$2`, openAIResultID, openAIGroupID).Scan(&openAIConfig, &openAITokens))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT question_config::text,max_tokens FROM pelican_showcase_items WHERE source_result_id=$1 AND group_id=$2`, anthropicResultID, anthropicGroupID).Scan(&anthropicConfig, &anthropicTokens))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)=3 AND bool_and(question_config IS NULL AND max_tokens IS NULL)
+ FROM pelican_showcase_items WHERE model_id IN ('wrong-group','deleted-account','missing-result')`).Scan(&unavailableRowsClean))
+	require.Contains(t, openAIConfig, "openai question")
+	require.Contains(t, anthropicConfig, "anthropic question")
+	require.True(t, unavailableRowsClean, "group mismatches or deleted sources must not receive fabricated question snapshots")
+	require.Zero(t, openAITokens)
+	require.Equal(t, 32000, anthropicTokens)
+
+	_, err = db.ExecContext(ctx, `INSERT INTO pelican_self_tests(user_id,api_key_id,group_id,model_id,batch_id,sample,request_id,question_config,question_name,max_tokens,status)
+ VALUES ($1,1,$2,'gpt-test','00000000-0000-4000-8000-000000000001',1,'pelican-migration-request','{}','fixture',0,'success')`, userID, openAIGroupID)
+	require.NoError(t, err)
+	bankSQL, err := migrations.FS.ReadFile(banksMigration)
+	require.NoError(t, err)
+	require.NoError(t, applyMigrationsFS(ctx, db, fstest.MapFS{banksMigration: &fstest.MapFile{Data: bankSQL}}))
+	var personal bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT personal FROM pelican_self_tests WHERE request_id='pelican-migration-request'`).Scan(&personal))
+	require.False(t, personal, "existing self-test rows must remain non-personal by default")
+	_, err = db.ExecContext(ctx, `INSERT INTO pelican_personal_banks(user_id,revision,questions) VALUES ($1,1,ARRAY['saved question'])`, userID)
+	require.NoError(t, err)
+	var savedQuestions string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT questions[1] FROM pelican_personal_banks WHERE user_id=$1`, userID).Scan(&savedQuestions))
+	require.Equal(t, "saved question", savedQuestions)
+}
+
 func TestMigrationEstimateShapeDriftFailsClosed(t *testing.T) {
 	ctx := t.Context()
 	db := newMigrationCheckDatabase(t)
