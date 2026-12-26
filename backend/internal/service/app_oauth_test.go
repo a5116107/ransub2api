@@ -125,3 +125,59 @@ func TestAppOAuthRetention(t *testing.T) {
 	require.Equal(t, 1002, digest)
 	require.Equal(t, 1002, id)
 }
+
+func TestAppOAuthRetentionScheduled(t *testing.T) {
+	dsn := os.Getenv("APP_OAUTH_TEST_POSTGRES")
+	if dsn == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	exec := func(t *testing.T, q string) {
+		t.Helper()
+		_, err := db.ExecContext(t.Context(), q)
+		require.NoError(t, err)
+	}
+	exec(t, `SET search_path TO pg_temp;
+ CREATE TEMP TABLE oauth_app_codes(digest int PRIMARY KEY, expires_at timestamptz);
+ CREATE TEMP TABLE oauth_app_sessions(id int PRIMARY KEY, deadline timestamptz)`)
+	for _, tt := range []struct {
+		name, policy     string
+		enabled, invalid bool
+	}{
+		{"disabled with zero retention", `{"request_retention_days":0}`, false, false},
+		{"enabled with invalid policy", `{broken`, true, true},
+		{"disabled with invalid policy", `{"request_retention_days":-1}`, false, true},
+		{"enabled with zero retention", `{"request_retention_days":0}`, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			exec(t, `INSERT INTO oauth_app_codes SELECT i,now()-interval '1 minute' FROM generate_series(1,1000) i;
+   INSERT INTO oauth_app_sessions SELECT i,now()-interval '1 minute' FROM generate_series(1,2000) i`)
+			settings := newRuntimeSettingRepoStub()
+			settings.values[SettingKeyOpsRuntimeLogConfig] = tt.policy
+			repo := &dashboardAggregationRepoTestStub{}
+			svc := &DashboardAggregationService{repo: repo, settingRepo: settings, db: db, lockCache: &fakeLeaderLockCache{}}
+			svc.cfg.Enabled = tt.enabled
+			if tt.enabled {
+				svc.runScheduledAggregation()
+			} else {
+				svc.runScheduledRetention()
+			}
+			var n int
+			require.NoError(t, db.QueryRow(`SELECT (SELECT count(*) FROM oauth_app_codes)+(SELECT count(*) FROM oauth_app_sessions)`).Scan(&n))
+			require.Zero(t, n)
+			require.Zero(t, repo.cleanupUsageCalls)
+			require.Zero(t, repo.cleanupDedupCalls)
+			require.Equal(t, tt.invalid, svc.lastRetentionCleanup.Load() == nil)
+		})
+	}
+	exec(t, `ALTER TABLE oauth_app_sessions RENAME TO unavailable_sessions`)
+	svc := &DashboardAggregationService{db: db, repo: &dashboardAggregationRepoTestStub{}, lockCache: &fakeLeaderLockCache{}}
+	svc.runScheduledRetention()
+	require.Nil(t, svc.lastRetentionCleanup.Load())
+	exec(t, `ALTER TABLE unavailable_sessions RENAME TO oauth_app_sessions`)
+	svc.runScheduledRetention()
+	require.NotNil(t, svc.lastRetentionCleanup.Load())
+}

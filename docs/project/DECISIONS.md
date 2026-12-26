@@ -9037,3 +9037,7 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 在已有仪表盘保留清理周期中接入 `oauth_app_codes` 与 `oauth_app_sessions` 的分批回收，每批最多 1000 条、使用 `FOR UPDATE SKIP LOCKED`，批次达到上限时继续清理；清理失败不会更新成功时间戳，下一周期会重试。
 - 新增 `TestAppOAuthRetention`，使用一次性 PostgreSQL 18 容器验证 1001 条过期记录分批删除、未过期 code 与未到期 session 保留；服务包测试、vet 和 diff 检查通过。
 - 本项仅完成 OAuth 运行时回收缺口，不宣称支持工单 AI 预审/处罚或 mature provider `key_probe` 三方运行时已合并；Astra 审查服务本轮两次因模型路由 404 未返回，已保留失败证据并完成本地静态/运行审查。
+
+### 2026-12-27 · S32-03 OAuth 后台回收复核
+- Astra 复查 `1078a3efc` 发现错误日志配置会提前返回。隔离 PG 18.1 上实际调度复现残留 3000 条；将 OAuth 回收前移到读取日志策略之前，保留错误不推进成功时间、异常配置不删日志的约束。
+- `TestAppOAuthRetentionScheduled` 验证开关两种调度、零天、非法 JSON、越界配置、1000+2000 条归零及 SQL 失败重试；原 1001 条回归、聚合/日志测试和 service vet 过。Astra 复核此修复通过；不代表托管审批。结构提交 `bf961f176` 已在远端集成分支历史，纠正此前未推送的旧记录。

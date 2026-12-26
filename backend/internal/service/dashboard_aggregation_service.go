@@ -387,6 +387,15 @@ func (s *DashboardAggregationService) maybeCleanupRetentionInLocation(ctx contex
 		}
 	}
 
+	// OAuth expiry is independent of the operator's log retention policy.
+	var oauthErr error
+	if s.db != nil {
+		oauthErr = cleanupExpiredAppOAuth(ctx, s.db)
+		if oauthErr != nil {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] OAuth 清理失败: %v", oauthErr)
+		}
+	}
+
 	usageDays, err := s.requestRetentionDays(ctx)
 	if err != nil {
 		// Never fall back to a shorter window after a settings read failure.
@@ -426,13 +435,6 @@ func (s *DashboardAggregationService) maybeCleanupRetentionInLocation(ctx contex
 	}
 	if dedupErr != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] usage_billing_dedup 保留清理失败: %v", dedupErr)
-	}
-	var oauthErr error
-	if s.db != nil {
-		oauthErr = cleanupExpiredAppOAuth(ctx, s.db)
-		if oauthErr != nil {
-			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] OAuth 清理失败: %v", oauthErr)
-		}
 	}
 	if aggErr == nil && usageErr == nil && dedupErr == nil && oauthErr == nil {
 		s.lastRetentionCleanup.Store(now)
