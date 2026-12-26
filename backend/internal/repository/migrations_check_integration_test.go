@@ -71,20 +71,127 @@ func historicalMigrations(t *testing.T, include func(string) bool) fstest.MapFS 
 	return legacy
 }
 
+func TestMigrationRechargeIndexesRetryAndLegacyOrders(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	const migration = "438_user_recharge_indexes_notx.sql"
+	before := historicalMigrations(t, func(name string) bool { return name < "437_user_recharge_provenance.sql" })
+	require.NoError(t, applyMigrationsFS(ctx, db, before))
+	_, err := db.Exec(`INSERT INTO users(email,password_hash) VALUES ('order@example.invalid','fixture');
+ INSERT INTO catfk_orders(trade_no,user_id,shop_url,goods_key,quantity,visitor_id,status,amount,redeemed_at)
+ SELECT n::text,id,'shop','item',1,'visitor','redeemed',10,now() FROM users CROSS JOIN generate_series(1,2) n;
+ INSERT INTO redeem_codes(code,type,value,status,used_by,used_at)
+ SELECT 'credit-'||n,'balance',10,'used',id,now() FROM users CROSS JOIN generate_series(1,2) n;
+ INSERT INTO payment_orders(user_id,amount,pay_amount,recharge_code,payment_type,order_type,status,expires_at,paid_at)
+ SELECT id,10,10,'credit-'||n,'alipay','balance','COMPLETED',now(),now() FROM users CROSS JOIN generate_series(1,2) n`)
+	require.NoError(t, err)
+	// Interrupted concurrent builds leave catalog entries that IF NOT EXISTS skips.
+	for index, table := range map[string]string{
+		"idx_redeem_positive_receipts": "redeem_codes",
+		"idx_payment_receipt_code":     "payment_orders",
+		"idx_catfk_receipt_ids":        "catfk_orders",
+		"idx_catfk_receipt_time":       "catfk_orders",
+	} {
+		_, err := db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY ` + index + ` ON ` + table + ` ((1))`)
+		require.ErrorContains(t, err, "could not create unique index")
+	}
+	const indexes = `SELECT array_agg(indexrelid ORDER BY indexrelid)::text, count(*) FILTER (WHERE indisvalid AND indisready)
+ FROM pg_index WHERE indexrelid IN ('idx_redeem_positive_receipts'::regclass,'idx_payment_receipt_code'::regclass,
+ 'idx_catfk_receipt_ids'::regclass,'idx_catfk_receipt_time'::regclass)`
+	var built, replayed string
+	var valid int
+	require.NoError(t, db.QueryRow(indexes).Scan(&built, &valid))
+	require.Zero(t, valid)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(indexes).Scan(&built, &valid))
+	require.Equal(t, 4, valid)
+	// Simulate loss of the process after all four builds but before journaling.
+	_, err = db.Exec(`DELETE FROM schema_migrations WHERE filename=$1`, migration)
+	require.NoError(t, err)
+	require.ErrorContains(t, CheckMigrations(ctx, db), migration)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(indexes).Scan(&replayed, &valid))
+	require.Equal(t, built, replayed)
+	require.Equal(t, 4, valid)
+	var untouched bool
+	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(status='redeemed' AND amount=10
+ AND cardinality(receipt_redeem_ids)=0 AND receipt_paid_amount IS NULL) FROM catfk_orders`).Scan(&untouched))
+	require.True(t, untouched, "matching timestamps and amounts are not a receipt identity")
+}
+
+func TestMigrationEstimateShapeDriftFailsClosed(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	const guard = "435_ransub_validate_estimates.sql"
+	legacy := historicalMigrations(t, func(name string) bool { return name < "435_personal_transfer_estimates.sql" })
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	_, err := db.Exec(`ALTER TABLE personal_transfer_leases ADD COLUMN estimated_amount NUMERIC(10,2)`)
+	require.NoError(t, err)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "incompatible personal_transfer_leases.estimated_amount shape")
+	var recorded bool
+	require.NoError(t, db.QueryRow(`SELECT EXISTS(SELECT FROM schema_migrations WHERE filename=$1)`, guard).Scan(&recorded))
+	require.False(t, recorded)
+	// Simulate operator repair without changing the already journaled upstream SQL.
+	_, err = db.Exec(`ALTER TABLE personal_transfer_leases ALTER COLUMN estimated_amount TYPE numeric(20,8)`)
+	require.NoError(t, err)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "estimated_amount check")
+	_, err = db.Exec(`ALTER TABLE personal_transfer_leases ADD CONSTRAINT existing_estimate
+ CHECK (estimated_amount > 0 AND estimated_amount < 'Infinity'::numeric)`)
+	require.NoError(t, err)
+	ddl, err := migrations.FS.ReadFile(guard)
+	require.NoError(t, err)
+	for _, change := range []string{
+		`ALTER COLUMN estimated_amount SET NOT NULL`, `ALTER COLUMN estimated_amount SET DEFAULT 1`,
+		`DROP CONSTRAINT existing_estimate, ADD CHECK (estimated_amount > 0 OR estimated_amount < 'Infinity'::numeric)`,
+		`DROP CONSTRAINT existing_estimate, ADD CHECK (estimated_amount > 0 AND estimated_amount < 'Infinity'::numeric) NOT VALID`,
+	} {
+		t.Run(change, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, tx.Rollback()) }()
+			_, err = tx.Exec(`ALTER TABLE personal_transfer_leases ` + change)
+			require.NoError(t, err)
+			_, err = tx.Exec(string(ddl))
+			require.ErrorContains(t, err, "incompatible personal_transfer_leases.estimated_amount")
+		})
+	}
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+}
+
+func releasedRansub18Migrations(t *testing.T) fstest.MapFS {
+	t.Helper()
+	// The last .18 file sorts after the incoming 431 and 432, not before them.
+	legacy := historicalMigrations(t, func(name string) bool {
+		return name < "431_" || name == "433_announcement_show_in_header.sql"
+	})
+	require.Len(t, legacy, 559)
+	return legacy
+}
+
 func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
 	const migration = "439_upstream_pools.sql"
 	ctx := t.Context()
 	db := newMigrationCheckDatabase(t)
-	legacy := historicalMigrations(t, func(name string) bool { return name < migration })
+	legacy := releasedRansub18Migrations(t)
 	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
 	_, err := db.ExecContext(ctx, `INSERT INTO accounts(name,platform,type,credentials,extra,status,schedulable,concurrency)
- VALUES ('existing','openai','apikey','{}','{"local_setting":"retained"}','active',true,3)`)
+ VALUES ('existing','openai','apikey','{}','{"local_setting":"retained"}','active',true,3),
+ ('invalid-pool','openai','apikey','{}','{"upstream_pool_id":"not-a-number","upstream_pool_concurrency":"NaN"}','active',true,1)`)
 	require.NoError(t, err)
-	const account = `SELECT to_jsonb(a)::text FROM accounts a WHERE name='existing'`
-	const oldJournal = `SELECT jsonb_object_agg(filename, to_jsonb(s))::text FROM schema_migrations s WHERE filename < $1`
+	_, err = db.Exec(`INSERT INTO users(email,password_hash,balance) VALUES ('hold@example.invalid','fixture',90);
+ INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) SELECT 'fixed',id,'bounded',2.5 FROM users`)
+	require.NoError(t, err)
+	const account = `SELECT jsonb_agg(a ORDER BY id)::text FROM accounts a`
+	const oldJournal = `SELECT jsonb_object_agg(filename, to_jsonb(s))::text FROM schema_migrations s WHERE filename=ANY($1)`
+	files := make([]string, 0, len(legacy))
+	for name := range legacy {
+		files = append(files, name)
+	}
 	var before, after, journalBefore, journalAfter string
 	require.NoError(t, db.QueryRowContext(ctx, account).Scan(&before))
-	require.NoError(t, db.QueryRowContext(ctx, oldJournal, migration).Scan(&journalBefore))
+	require.NoError(t, db.QueryRowContext(ctx, oldJournal, pq.Array(files)).Scan(&journalBefore))
 	require.ErrorContains(t, CheckMigrations(ctx, db), migration)
 
 	require.NoError(t, ApplyMigrations(ctx, db))
@@ -92,8 +199,23 @@ func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
 	require.NoError(t, CheckMigrations(ctx, db))
 	require.NoError(t, db.QueryRowContext(ctx, account).Scan(&after))
 	require.Equal(t, before, after)
-	require.NoError(t, db.QueryRowContext(ctx, oldJournal, migration).Scan(&journalAfter))
+	require.NoError(t, db.QueryRowContext(ctx, oldJournal, pq.Array(files)).Scan(&journalAfter))
 	require.Equal(t, journalBefore, journalAfter)
+	// The old writer still omits estimates and review metadata after upgrade.
+	_, err = db.Exec(`INSERT INTO personal_transfer_leases(id,user_id) SELECT 'old-writer',id FROM users`)
+	require.NoError(t, err)
+	var preserved bool
+	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(u.balance=90 AND l.estimated_amount IS NULL
+ AND l.origin_api_key_id IS NULL AND l.origin_client_request_id IS NULL AND l.origin_turn IS NULL)
+ AND count(*) FILTER (WHERE l.id='fixed' AND l.funding_state='bounded' AND l.reserved_amount=2.5)=1
+ AND count(*) FILTER (WHERE l.id='old-writer' AND l.funding_state='legacy' AND l.reserved_amount IS NULL)=1
+ FROM personal_transfer_leases l JOIN users u ON u.id=l.user_id`).Scan(&preserved))
+	require.True(t, preserved)
+	require.NoError(t, db.QueryRow(`SELECT NOT EXISTS (SELECT FROM personal_transfer_reviews)
+ AND NOT EXISTS (SELECT FROM channel_cost_records) AND NOT EXISTS (SELECT FROM global_price_catalog_audit)
+ AND EXISTS (SELECT FROM global_price_catalog WHERE id=1 AND revision=0 AND active IS NULL AND pending IS NULL
+ AND manual='{}'::jsonb AND source_url='' AND check_minutes=0)`).Scan(&preserved))
+	require.True(t, preserved)
 	var pools, records int
 	var indexValid bool
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM upstream_pools`).Scan(&pools))
@@ -103,7 +225,11 @@ func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT indisvalid FROM pg_index
  WHERE indexrelid='idx_accounts_upstream_pool'::regclass AND indrelid='accounts'::regclass`).Scan(&indexValid))
 	require.True(t, indexValid)
-	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s): "+migration)
+	var added string
+	require.NoError(t, db.QueryRow(`SELECT string_agg(filename, ', ' ORDER BY filename COLLATE "C")
+ FROM schema_migrations WHERE NOT filename=ANY($1)`, pq.Array(files)).Scan(&added))
+	require.Contains(t, added, migration)
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s): "+added+";")
 }
 
 func TestMigrationTeamDepositBoundsUpgradeAndRollback(t *testing.T) {
@@ -535,12 +661,15 @@ var mixedV2255History string
 func TestMigrationCheckPostgresMixedUpstreamHistory(t *testing.T) {
 	db := newMigrationCheckDatabase(t)
 	ctx := t.Context()
-	require.NoError(t, ApplyMigrations(ctx, db))
+	legacy := releasedRansub18Migrations(t)
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
 	_, err := db.Exec(mixedV2255History)
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO groups (name, platform, allow_image_generation) VALUES
         ('operator-gemini', 'gemini', false), ('operator-antigravity', 'antigravity', false)`)
 	require.NoError(t, err)
+	require.NoError(t, checkMigrationsFS(ctx, db, legacy))
+	require.NoError(t, ApplyMigrations(ctx, db))
 	const history = "SELECT json_agg(s ORDER BY filename)::text FROM schema_migrations s"
 	var before, after string
 	require.NoError(t, db.QueryRow(history).Scan(&before))

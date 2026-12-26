@@ -8983,3 +8983,14 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 官方新增 SQL 23 项逐条在空库执行，21 成功、上述 2 项失败；这是一次性 DDL 筛查，不代表混合历史生产升级、回退或全部 DML 语义通过。`431/432/434/435/436/437/438/439/440/441/442/443/444` 均仍待业务调用和测试适用性审查，特别 `434` 会插入默认价表行，`436_pelican_self_tests` 会更新已有展示题，`441_oauth_channel_key` 会退役 Key 并删除性停用账号。不得把“SQL 成功”写成无行为变化。
 - 官方 `439_upstream_pools.sql` 经字节级对比和隔离 PG18.1/Redis8.4 集成测试验证后已原样加入候选：存量账号整行与自有迁移日志摘要不变；池表空、不自动分配、不激活账号；重复应用仅一条迁移记录，管理索引有效；旧版迁移校验以明确 unknown migration 拒绝新候选历史。该处不改 `extra`、账号授权、组或请求行为。候选当前提交仍不是生产发行。
 - `go test -tags integration ./internal/repository -run '^(TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned|TestMigrationCheckCompleteCombinedSchema|TestMigrationTeamDepositIndexesRetryAndRollback|TestMigrationTeamDepositBoundsDrift|TestUserTrafficMigrationRetainsHistoricalRows)$' -count=1 -v -timeout=7m`：PG18.1/Redis8.4 临时服务 5 项通过，24.315s；临时容器自动清理。与已记录的 `398` 护栏同候选叠加后，候选继续覆盖范围仍不含实际生产副本及回退。
+
+### S32-02/03 · 复审更正与资金迁移边界
+- 更正上一节：23 份 SQL 筛查的起点是**自有完整迁移历史加合成边界数据**，不是空库，也不是由官方其余文件建立的历史。`441_oauth_channel_key` 安装触发器，后续授权撤销、绑定退役等操作会触发相关 API Key 的停用/软删除，不是在升级时删除账号。
+- `.18`、候选及工作区 `398_drop_user_traffic.sql` 均为 150 字节；原始 SHA-256 `3a4d476f…35a9ec4`，`readMigrationSQL` 使用 `strings.TrimSpace` 后的摘要 `22e0eb55…26421ce`。独立复审所见差异为口径不同；`TestCheckMigrationsRetainsReleasedUserTrafficHistory` 双分支复跑通过。保持文件与校验规则不变。
+
+### S32-03 · 回执、价格、占款结构及双历史 CLI 验证
+- 自有候选原样引入官方 `431/432/434/435/436_channel/437_user/438`，连同先前 `439_upstream_pools`，共 8 份官方 SQL。另加 `435_ransub_validate_estimates`：只核对可空、无默认值的 numeric(20,8) 与已验证的正数有限约束。按 430 的同库表达式对比，拒绝 OR、未验证和缺失约束。官方 435 与校验分开记账；校验失败须停写核对，修复后重试，不删日志。独占锁耗时仍须在目标规模副本核实。
+- 438 实测修复前 4 个并发构建失败后，重跑错误登记成功而有效数为 0；按文件名接入现有清理后 4/4 有效，已完成重跑 OID 不变。`.18` 测试固定包含 433 的 559 份历史；混合先植入四条旧日志再升级。账号、非数字池字段、旧余额和占款保留，价表默认不激活，未启用新资金业务。
+- 隔离 PG18.1/Redis8.4，`go test -tags integration ./internal/repository` 选择迁移、钱包、Gemini 缓存、迟回、失租与流量历史，204.409s 通过；`go test ./migrations ./internal/repository -run 'Migration|NonTransactional'` 与 `go vet -tags integration ./internal/repository` 通过。Astra 只读复核本批无提交阻断，非托管审批。
+- Windows 本地构建的 `.18` 源码等价迁移 CLI（业务源码未变时用 Go overlay 排除 439，核对 `f1bc15748` 全部 559 个嵌入文件）及候选 CLI：标准 559→568，混合 563→572；原日志逐行保留，398 实际记录为 `22e0…21ce`。旧 `-check-migrations` 对全部 9 条未知历史退出 1，旧 `-migrate-only` 退出 0 且未改日志；模拟迟到写入后候选复升保留数据。独立升级前冷副本旧版校验→复升通过。不是正式包、真实生产副本、LB 降级或旧版接流验收。`deploy/lb-controller/schema.py` 拒绝降级；恢复写入后禁止覆盖数据库，须用兼容新历史的前向修复。
+- 在隔离库执行官方 `user_recharges.go` 原查询：4 条兑换中 1 条归支付、2 条归卡单、1 条独立，共 3 项，部分退款 3 元，未关联旧卡单单列 1 项。小样本执行计划未选 `idx_payment_receipt_code`，显式非空亦同，不据此断言规模性能。S32-05 接入前验真实分布、已配置价表、复核语义；S32-04 读取池字段时须拒绝异常值，不直接强转或默认放行。
