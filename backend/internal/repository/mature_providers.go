@@ -10,7 +10,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-const matureProviderColumns = `refresh_interval_seconds,auth_mode,account,user_id,(credential_cipher<>''),last_error,id,revision,name,site_type,base_url,notes,cost_multiplier,low_balance_threshold,suppress_low_balance_alert,status,metrics,observed_at,updated_at`
+const matureProviderColumns = `refresh_interval_seconds,auth_mode,account,user_id,(credential_cipher<>''),` + matureProviderFields
+const providerReadColumns = `refresh_interval_seconds,auth_mode,account,user_id,has_credential,` + matureProviderFields
+const matureProviderFields = `last_error,id,revision,name,site_type,base_url,notes,cost_multiplier,low_balance_threshold,suppress_low_balance_alert,status,metrics,observed_at,updated_at`
 
 func scanMatureProvider(row interface{ Scan(...any) error }, extra ...any) (*service.MatureProvider, error) {
 	var p service.MatureProvider
@@ -43,10 +45,10 @@ func (r *channelRepository) ListMatureProviders(parent context.Context, search, 
 	}
 	defer func() { _ = tx.Rollback() }()
 	where := ` WHERE ($1='' OR strpos(lower(name),lower($1))>0) AND ($2='' OR status=$2)`
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mature_providers`+where, search, status).Scan(&out.Total); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+providerReadSource+where, search, status).Scan(&out.Total); err != nil {
 		return out, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+matureProviderColumns+` FROM mature_providers`+where+` ORDER BY id DESC LIMIT $3 OFFSET $4`, search, status, size, (page-1)*size)
+	rows, err := tx.QueryContext(ctx, `SELECT `+providerReadColumns+` FROM `+providerReadSource+where+` ORDER BY id DESC LIMIT $3 OFFSET $4`, search, status, size, (page-1)*size)
 	if err != nil {
 		return out, err
 	}
@@ -70,7 +72,7 @@ func (r *channelRepository) ListMatureProviders(parent context.Context, search, 
 func (r *channelRepository) GetMatureProvider(parent context.Context, id int64) (*service.MatureProvider, error) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
-	return scanMatureProvider(r.db.QueryRowContext(ctx, `SELECT `+matureProviderColumns+` FROM mature_providers WHERE id=$1`, id))
+	return scanMatureProvider(r.db.QueryRowContext(ctx, `SELECT `+providerReadColumns+` FROM `+providerReadSource+` WHERE id=$1`, id))
 }
 
 func (r *channelRepository) CreateMatureProvider(parent context.Context, in service.MatureProviderInput) (*service.MatureProvider, error) {
@@ -119,9 +121,16 @@ func (r *channelRepository) UpdateMatureProvider(parent context.Context, id int6
 	if err != nil {
 		return nil, err
 	}
+	// A threshold edit must not notify from a detached or expired observation.
+	if p.AuthMode == service.MatureProviderAuthModeKeyProbe && p.Status == "connected" {
+		p, err = scanMatureProvider(tx.QueryRowContext(ctx, `SELECT `+providerReadColumns+` FROM `+providerReadSource+` WHERE id=$1`, id))
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Identity/credential changes invalidate observations and their episode.
 	// Resolve old alerts in the same transaction as the configuration update.
-	if p.Status == "unknown" || p.LowBalanceThreshold == nil || p.SuppressLowBalanceAlert {
+	if (p.Status == "unknown" && p.LastError == "") || p.LowBalanceThreshold == nil || p.SuppressLowBalanceAlert {
 		if _, err = tx.ExecContext(ctx, `UPDATE mature_provider_alerts SET resolved_at=clock_timestamp() WHERE provider_id=$1 AND resolved_at IS NULL`, id); err != nil {
 			return nil, err
 		}

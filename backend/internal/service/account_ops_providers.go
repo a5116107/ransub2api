@@ -65,6 +65,9 @@ func (s *AccountOpsService) opsBalanceAccount(ctx context.Context, a *Account, c
 	item.Unit = p.Metrics.Currency
 	item.ReceivedAt = p.ObservedAt
 	item.ProbeEnabled = p.RefreshIntervalSeconds > 0
+	if p.AuthMode == MatureProviderAuthModeKeyProbe && p.Status == "unknown" {
+		return item
+	}
 	if p.Status != "connected" {
 		item.BalanceStatus = "failed"
 		return item
@@ -73,7 +76,9 @@ func (s *AccountOpsService) opsBalanceAccount(ctx context.Context, a *Account, c
 		return item
 	}
 	ttl := time.Hour
-	if p.RefreshIntervalSeconds > 0 {
+	if p.AuthMode == MatureProviderAuthModeKeyProbe {
+		ttl = KeyProbeBalanceMaxAge
+	} else if p.RefreshIntervalSeconds > 0 {
 		ttl = 2 * time.Duration(p.RefreshIntervalSeconds) * time.Second
 	}
 	if p.ObservedAt.After(now) {

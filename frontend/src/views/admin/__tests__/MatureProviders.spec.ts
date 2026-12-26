@@ -65,4 +65,43 @@ describe('mature provider operations', () => {
     expect(api.post).toHaveBeenCalledWith('/admin/providers/7/refresh', { revision: 3 })
     w.unmount()
   })
+  it('clears login fields on mode changes and saves member balance without credentials', async () => {
+    const w = mount(UpstreamChannelOperationsView, { global: { stubs: { NewFeatureBadge: true } } })
+    await flushPromises()
+    await w.get('[data-testid="provider-7-edit"]').trigger('click')
+    const mode = w.get('option[value="key_probe"]').element.parentElement as HTMLSelectElement
+    const site = w.get('option[value="newapi"]').element.parentElement as HTMLSelectElement
+    const change = async (select: HTMLSelectElement, value: string) => {
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushPromises()
+    }
+    for (const field of w.findAll('input[type="password"]')) await field.setValue('discarded')
+    await change(mode, 'key_probe')
+    expect(w.find('input[type="password"]').exists()).toBe(false)
+    await change(site, 'newapi')
+    expect(mode.value).toBe('token')
+    expect(w.find('option[value="key_probe"]').exists()).toBe(false)
+    expect((w.get('input[type="password"]').element as HTMLInputElement).value).toBe('')
+    await change(site, 'sub2api')
+    await change(mode, 'key_probe')
+    await w.get('[data-testid="provider-save"]').trigger('submit')
+    await flushPromises()
+    const input = api.put.mock.calls[0][1]
+    expect(input).toMatchObject({ auth_mode: 'key_probe', account: '', user_id: '' })
+    for (const key of ['password', 'access_token', 'refresh_token']) expect(input).not.toHaveProperty(key)
+    w.unmount()
+  })
+  it('refreshes a member wallet without login and explains missing readings', async () => {
+    const p = { ...provider, auth_mode: 'key_probe', last_error: 'key_probe_no_fresh_snapshot' }
+    api.get.mockResolvedValue({ data: { items: [p], total: 1, page: 1, page_size: 20 } })
+    const w = mount(UpstreamChannelOperationsView, { global: { stubs: { NewFeatureBadge: true } } })
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(api.post).toHaveBeenCalledWith('/admin/providers/7/refresh', { revision: 3 })
+    expect(w.text()).toContain('matureProviders.noBalance')
+    expect(w.text()).not.toContain('key_probe_no_fresh_snapshot')
+    expect(w.get('[data-testid="provider-7-balance"]').text()).toContain('matureProviders.unknown')
+    w.unmount()
+  })
 })

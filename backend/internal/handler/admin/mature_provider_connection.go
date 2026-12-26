@@ -121,6 +121,20 @@ func (h *ChannelHandler) refreshMatureProvider(ctx context.Context, id, revision
 	if err != nil {
 		return nil, err
 	}
+	current, err := r.GetMatureProvider(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if current.AuthMode == service.MatureProviderAuthModeKeyProbe {
+		// Refreshing a key_probe provider re-derives its balance from member
+		// account snapshots. It must not fall into the credential session
+		// path, which would demand a cipher this mode never has.
+		kr, kErr := h.channelService.KeyProbeBalanceRepository()
+		if kErr != nil {
+			return nil, kErr
+		}
+		return kr.RefreshKeyProbeProviderBalance(ctx, id, revision)
+	}
 	return r.WithMatureProviderSession(ctx, id, revision, func(operationCtx context.Context, p *service.MatureProvider, cipher string) (service.ProviderSessionUpdate, error) {
 		u := service.ProviderSessionUpdate{}
 		if h.providerEncryptor == nil || cipher == "" {

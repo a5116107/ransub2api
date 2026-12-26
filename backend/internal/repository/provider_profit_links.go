@@ -13,15 +13,15 @@ import (
 
 // Select individual public fields; never select raw metrics, dashboard account,
 // observations' errors, URL, key provenance, or encrypted credentials.
-const providerProfitLinkSelect = `SELECT l.cost_mode,p.id,p.name,p.site_type,c.id,c.name,l.revision,p.observed_at,p.status,
+const providerProfitLinkSelect = `SELECT l.cost_mode,p.id,p.name,p.site_type,p.auth_mode,c.id,c.name,l.revision,p.observed_at,p.status,
  CASE WHEN jsonb_typeof(p.metrics->'today_spend')='number' THEN p.metrics->>'today_spend' END,
  CASE WHEN jsonb_typeof(p.metrics->'total_spend')='number' THEN p.metrics->>'total_spend' END,
  CASE WHEN p.metrics->>'currency' IN ('USD','CNY','quota_units') THEN p.metrics->>'currency' ELSE '' END
- FROM provider_profit_links l JOIN mature_providers p ON p.id=l.provider_id JOIN upstream_channels c ON c.id=l.channel_id`
+ FROM provider_profit_links l JOIN ` + providerReadSource + ` ON p.id=l.provider_id JOIN upstream_channels c ON c.id=l.channel_id`
 
 func scanProviderProfitLink(row interface{ Scan(...any) error }) (*service.ProviderProfitLink, error) {
 	var v service.ProviderProfitLink
-	err := row.Scan(&v.CostMode, &v.ProviderID, &v.ProviderName, &v.SiteType, &v.ChannelID, &v.ChannelName, &v.Revision, &v.ObservedAt, &v.Status, &v.Metrics.TodaySpend, &v.Metrics.TotalSpend, &v.Metrics.Currency)
+	err := row.Scan(&v.CostMode, &v.ProviderID, &v.ProviderName, &v.SiteType, &v.AuthMode, &v.ChannelID, &v.ChannelName, &v.Revision, &v.ObservedAt, &v.Status, &v.Metrics.TodaySpend, &v.Metrics.TotalSpend, &v.Metrics.Currency)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrProviderProfitLinkNotFound
 	}
@@ -88,9 +88,19 @@ func (r *channelRepository) SetProviderProfitLink(ctx context.Context, id int64,
 	defer cancel()
 	var out *service.ProviderProfitLink
 	err := r.runInTx(ctx, func(tx *sql.Tx) error {
+		// Match the provider -> link lock order used by identity changes.
+		// A concurrent refresh must not publish the previous channel's balance.
+		var mode string
+		err := tx.QueryRowContext(ctx, `SELECT auth_mode FROM mature_providers WHERE id=$1 FOR UPDATE`, id).Scan(&mode)
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrProviderProfitLinkNotFound
+		}
+		if err != nil {
+			return err
+		}
 		var channel, revision int64
 		var costMode string
-		err := tx.QueryRowContext(ctx, `SELECT channel_id,revision,cost_mode FROM provider_profit_links WHERE provider_id=$1 FOR UPDATE`, id).Scan(&channel, &revision, &costMode)
+		err = tx.QueryRowContext(ctx, `SELECT channel_id,revision,cost_mode FROM provider_profit_links WHERE provider_id=$1 FOR UPDATE`, id).Scan(&channel, &revision, &costMode)
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrProviderProfitLinkNotFound
 		}
@@ -112,6 +122,17 @@ func (r *channelRepository) SetProviderProfitLink(ctx context.Context, id int64,
 				return service.ErrProviderProfitLinkNotFound
 			}
 			if err != nil {
+				return err
+			}
+		}
+		if m.ChannelID != channel && mode == service.MatureProviderAuthModeKeyProbe {
+			_, err = tx.ExecContext(ctx, `UPDATE mature_providers SET metrics=DEFAULT, status='unknown', observed_at=NULL,
+                last_error=$2, revision=revision+1, updated_at=clock_timestamp(), next_refresh_at=NOW() WHERE id=$1`, id, service.KeyProbeBalanceNoSnapshot)
+			if err != nil {
+				return err
+			}
+			// Relinking replaces the wallet identity, ending its old alert episode.
+			if _, err = tx.ExecContext(ctx, `UPDATE mature_provider_alerts SET resolved_at=clock_timestamp() WHERE provider_id=$1 AND resolved_at IS NULL`, id); err != nil {
 				return err
 			}
 		}

@@ -13,7 +13,7 @@ func (r *accountRepository) ReadAccountOpsProviders(ctx context.Context, ids []i
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.sql.QueryContext(ctx, `SELECT id,name,status,metrics,observed_at,refresh_interval_seconds FROM mature_providers WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb)::bigint)`, string(raw))
+	rows, err := r.sql.QueryContext(ctx, `SELECT id,name,status,metrics,observed_at,refresh_interval_seconds,auth_mode FROM `+providerReadSource+` WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb)::bigint)`, string(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -22,7 +22,7 @@ func (r *accountRepository) ReadAccountOpsProviders(ctx context.Context, ids []i
 	for rows.Next() {
 		var p service.MatureProvider
 		var data []byte
-		if err = rows.Scan(&p.ID, &p.Name, &p.Status, &data, &p.ObservedAt, &p.RefreshIntervalSeconds); err != nil {
+		if err = rows.Scan(&p.ID, &p.Name, &p.Status, &data, &p.ObservedAt, &p.RefreshIntervalSeconds, &p.AuthMode); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(data, &p.Metrics); err != nil {

@@ -27,6 +27,9 @@ func (r *channelRepository) WithMatureProviderSession(parent context.Context, id
 	if revision > 0 && p.Revision != revision {
 		return nil, service.ErrMatureProviderConflict
 	}
+	if p.AuthMode == service.MatureProviderAuthModeKeyProbe {
+		return nil, service.ErrMatureProviderValidation
+	}
 	if err = parent.Err(); err != nil {
 		return nil, err
 	}
