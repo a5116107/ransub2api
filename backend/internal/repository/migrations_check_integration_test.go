@@ -188,6 +188,35 @@ func TestMigrationPelicanSelfTestsBackfillAndPersonalDefaults(t *testing.T) {
 	require.Equal(t, "saved question", savedQuestions)
 }
 
+func TestMigrationGroupImagePrice8KRemainsUnpriced(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	const migration = "440_group_image_price_8k.sql"
+	legacy := historicalMigrations(t, func(name string) bool { return name < migration })
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	var existingGroupID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ('image-price-existing','openai') RETURNING id`).Scan(&existingGroupID))
+
+	ddl, err := migrations.FS.ReadFile(migration)
+	require.NoError(t, err)
+	legacy[migration] = &fstest.MapFile{Data: ddl}
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	var newGroupID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ('image-price-new','openai') RETURNING id`).Scan(&newGroupID))
+	var columnValid bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT data_type='numeric' AND numeric_precision=20 AND numeric_scale=8 AND column_default IS NULL AND is_nullable='YES'
+ FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='groups' AND column_name='image_price_8k'`).Scan(&columnValid))
+	require.True(t, columnValid)
+	var nullPriceRows int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM groups WHERE id IN ($1,$2) AND image_price_8k IS NULL`, existingGroupID, newGroupID).Scan(&nullPriceRows))
+	require.Equal(t, 2, nullPriceRows, "migration must not activate a new image price for existing or new groups")
+	_, err = db.ExecContext(ctx, `UPDATE groups SET image_price_8k=0.125 WHERE id=$1`, existingGroupID)
+	require.NoError(t, err)
+	var configuredPrice float64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT image_price_8k FROM groups WHERE id=$1`, existingGroupID).Scan(&configuredPrice))
+	require.InDelta(t, 0.125, configuredPrice, 0.00000001)
+}
+
 func TestMigrationEstimateShapeDriftFailsClosed(t *testing.T) {
 	ctx := t.Context()
 	db := newMigrationCheckDatabase(t)

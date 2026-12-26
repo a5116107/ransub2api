@@ -9005,3 +9005,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 新增 `TestMigrationPelicanSelfTestsBackfillAndPersonalDefaults`：PG 18.1/Redis 8.4 的测试库实证 OpenAI 0 / Anthropic 32000 token 默认、同组回填、跨组不得误匹配、账号已删/来源已清理时留空不伪造；新增旧自测行 `personal=false` 和个人题库写读。与充值索引恢复、组合 schema、历史流量测试合组 4/4 通过，包耗时 14.436s。
 - Astra 子代理指出源记录清理或账号删除后 436 无法回填原题；经上游 `pelicanSelfTestRepository.Source` 检查，空配置/缺 `max_tokens` 会返回来源不可用。无法从已删除数据恢复事件时题目不可重跑，不能用当前计划配置冒充历史原题；测试已覆盖缺源和删账号两种边界。此项是明确的历史产品限制，不代表全量展示项均可重跑。
 - 437 只向自测表添加 `personal` 默认 false，并新建个人题库；未发现在 436 中重复创建 `pelican_personal_banks`（其列为 `pelican_self_tests.personal`）。S32-03 仍在办：还需逐项审 440–444 与回退/复升；本批只有迁移及结构行为验收，不含上游业务代码、生产副本或托管审批。
+
+### 2026-12-26 · S32-03 440 图片价格列
+- 从 `origin/upstream/stable` 固定点 `43534e40c5d9c8d072bff122ae8f1657370028e5` 原字节加入 `440_group_image_price_8k.sql`；205 字节，SHA-256 `50556891b462e123d40c02d5f1cacc41de52ad07e17b1732cd8834e2b2ea5cec`。
+- 新增 `TestMigrationGroupImagePrice8KRemainsUnpriced`：PG18.1/Redis8.4 验证列为可空 numeric(20,8)、无默认值，迁移前已有组与迁移后新组均保持 NULL；显式设置 0.125 可读回。此处只接结构，不代表图像收费业务已接入。
+- 含 Pelican、充值索引、组合 schema、历史流量在内的专项 5 项复跑全过（包耗时 16.352s）。独立 Astra 子代理复审未发现列定义或未定价断言的阻断；检查当前候选代码，除迁移和测试外尚无 image_price_8k 运行时引用。S32-03 仍在办，下一批为 441–444 与回退验收。
