@@ -868,4 +868,33 @@ func TestMigrationAppBindingRetirementAndLateUsage(t *testing.T) {
 	assertBlockers(`[]`)
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)=2 AND bool_and(retired_at IS NOT NULL) FROM oauth_app_bindings`).Scan(&ok))
 	require.True(t, ok)
+
+	exec(`INSERT INTO oauth_apps(id,client_id,config,secret_hash) VALUES (402,'channel','{}','fixture'),(403,'channel-late','{}','fixture'),(404,'channel-unbound','{}','fixture');
+ INSERT INTO oauth_app_grants(id,app_id,user_id) VALUES (502,402,101),(503,403,101),(504,404,101);
+ INSERT INTO api_keys(id,user_id,key,name,group_id,status,quota,quota_used,deleted_at) VALUES
+ (607,101,'sk-app.late-old','old channel',201,'disabled',100,2,now()),
+ (608,101,'sk-app.late-new','new channel',201,'active',100,7,NULL),
+ (605,101,'sk-app.channel','channel',201,'active',100,0,NULL),
+ (609,101,'sk-app.unbound','deleted unbound channel',201,'disabled',100,0,now()),
+ (610,101,'sk-app.not-retired','deleted active binding',201,'disabled',100,0,now());
+ INSERT INTO oauth_app_bindings(grant_id,api_key_id,group_id,retired_at) VALUES(503,607,201,now());
+ INSERT INTO oauth_app_bindings(grant_id,api_key_id,group_id) VALUES(503,608,201),(502,605,201),(504,610,201);
+`)
+	lateChannel, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = incrementUsageBillingAPIKeyQuota(ctx, lateChannel, 607, 3)
+	require.NoError(t, err)
+	for _, id := range []int64{609, 610} {
+		_, err = incrementUsageBillingAPIKeyQuota(ctx, lateChannel, id, 1)
+		require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+	}
+	require.NoError(t, lateChannel.Commit())
+	var lateQuota float64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_used FROM api_keys WHERE id=608`).Scan(&lateQuota))
+	require.Equal(t, float64(10), lateQuota, "late usage on a retired channel key must carry to the latest key")
+	exec(`UPDATE oauth_app_grants SET revoked_at=now(),version=version+1 WHERE id=502`)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT b.retired_at IS NOT NULL AND k.status='disabled' AND k.deleted_at IS NOT NULL
+ FROM oauth_app_bindings b JOIN api_keys k ON k.id=b.api_key_id WHERE b.grant_id=502`).Scan(&ok))
+	require.True(t, ok, "revoking a channel grant must retire only its bound channel key")
+	assertBlockers(`[]`)
 }

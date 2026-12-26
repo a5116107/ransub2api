@@ -615,9 +615,9 @@ func userExistsForBilling(ctx context.Context, tx *sql.Tx, userID int64) (bool, 
 
 // Migration 421 carries late usage forward to the latest binding. Deleted
 // personal keys and unbound records remain ineligible for late charges.
-const billableAPIKey = `(deleted_at IS NULL OR (key LIKE 'app:%' AND EXISTS (
+const billableAPIKey = `(deleted_at IS NULL OR (key LIKE 'app:%' OR key LIKE 'sk-app.%') AND EXISTS (
  SELECT 1 FROM oauth_app_bindings b WHERE b.api_key_id=api_keys.id AND b.retired_at IS NOT NULL
-)))`
+))`
 
 // usageBillingAPIKeyQuotaUpdate 累加 Key 已用额度（$1），本次累加从未达额度跨到达到额度时把 active 状态置为额度耗尽。
 // 参数：$1=金额 $2=api_key_id $3=active 状态 $4=额度耗尽状态。

@@ -9010,3 +9010,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 从 `origin/upstream/stable` 固定点 `43534e40c5d9c8d072bff122ae8f1657370028e5` 原字节加入 `440_group_image_price_8k.sql`；205 字节，SHA-256 `50556891b462e123d40c02d5f1cacc41de52ad07e17b1732cd8834e2b2ea5cec`。
 - 新增 `TestMigrationGroupImagePrice8KRemainsUnpriced`：PG18.1/Redis8.4 验证列为可空 numeric(20,8)、无默认值，迁移前已有组与迁移后新组均保持 NULL；显式设置 0.125 可读回。此处只接结构，不代表图像收费业务已接入。
 - 含 Pelican、充值索引、组合 schema、历史流量在内的专项 5 项复跑全过（包耗时 16.352s）。独立 Astra 子代理复审未发现列定义或未定价断言的阻断；检查当前候选代码，除迁移和测试外尚无 image_price_8k 运行时引用。S32-03 仍在办，下一批为 441–444 与回退验收。
+### 2026-12-26 · S32-03 441 OAuth channel key 完成
+- 按 `origin/upstream/stable` 原字节加入 `441_oauth_channel_key.sql`；Git blob `c914d852927bc9d792c3a5f7ce0806ca5a494515`，与来源完全一致。
+- 修复 `usage_billing_repo.go` 的真实结算谓词，允许已删除且存在已退役 binding 的 `sk-app.%` Key 进入迟到用量结算；未删除 Key 仍正常结算，已删除普通/未绑定/未退役绑定 Key 仍返回 `API_KEY_NOT_FOUND`。同步 sqlmock 断言并补齐两类 channel Key 负例。
+- PG 18.1/Redis 8.4 隔离专项 6/6 通过，包含 441 撤销、迟到用量转记与负例；`go test ./migrations ./internal/repository -run 'Migration|NonTransactional' -count=1`、`go test -tags=unit ./internal/repository -run 'UsageBilling' -count=1`、`go vet -tags integration ./internal/repository` 均通过。独立子代理复审确认 SQL 优先级、迁移顺序和真实仓储入口无阻断。
+- 本项完成不代表 S32-03 全部完成；442–444、回退/复升和外部托管验收仍在办。
