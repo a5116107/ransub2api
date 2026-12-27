@@ -360,7 +360,7 @@ func (s *SchedulerSnapshotService) ExportRegionalScheduler(ctx context.Context, 
 		}
 		for i := range accounts {
 			a := &accounts[i]
-			if allowed[a.ID] && a.IsSchedulable() {
+			if allowed[a.ID] && !a.hasUpstreamPoolBinding() && a.IsSchedulable() {
 				if !seenAvailability[a.ID] {
 					reader, ok := s.accountRepo.(AccountAvailabilityReader)
 					if !ok {
@@ -386,7 +386,7 @@ func (s *SchedulerSnapshotService) ExportRegionalScheduler(ctx context.Context, 
 			}
 			for i := range candidates {
 				a := &candidates[i]
-				if allowed[a.ID] && group != nil && group.ID == bucket.GroupID && group.IsActive() && ValidateGatewayAccountGroup(a, group) == nil {
+				if allowed[a.ID] && !a.hasUpstreamPoolBinding() && group != nil && group.ID == bucket.GroupID && group.IsActive() && ValidateGatewayAccountGroup(a, group) == nil {
 					entry.Accounts = append(entry.Accounts, a)
 				}
 			}

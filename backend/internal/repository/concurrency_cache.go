@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -555,6 +556,7 @@ var (
 )
 
 type concurrencyCache struct {
+	liveAccounts         *sql.DB
 	rdb                  *redis.Client
 	slotTTLSeconds       int // 槽位过期时间（秒）
 	waitQueueTTLSeconds  int // 等待队列过期时间（秒）
@@ -1347,6 +1349,31 @@ func (c *concurrencyCache) ReleaseOpenAIWSIngressLease(ctx context.Context, apiK
 		return nil
 	}
 	return c.rdb.ZRem(ctx, openAIWSIngressLeaseKey(apiKeyID), leaseID).Err()
+}
+
+// WithLiveAccount serializes Redis ownership transfer with binding changes.
+// The transaction is read-only apart from row locks: never reinterpret a
+// completed Redis transfer as failed because of a later SQL commit error.
+func (c *concurrencyCache) WithLiveAccount(ctx context.Context, id int64, move func() (bool, error)) (bool, error) {
+	if c.liveAccounts == nil {
+		return false, service.ErrLiveUnavailable
+	}
+	tx, err := c.liveAccounts.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var pooled bool
+	if err = tx.QueryRowContext(ctx, `SELECT `+poolBindingSQL+` FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable FOR SHARE`, id).Scan(&pooled); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, service.ErrLiveAccountIneligible
+		}
+		return false, err
+	}
+	if pooled {
+		return false, service.ErrLiveAccountIneligible
+	}
+	return move()
 }
 
 func (c *concurrencyCache) AcquireLiveLease(

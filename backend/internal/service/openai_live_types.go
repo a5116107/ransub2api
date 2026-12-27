@@ -16,6 +16,7 @@ const (
 
 var (
 	ErrLiveUnavailable            = errors.New("live is unavailable")
+	ErrLiveAccountIneligible      = errors.New("live account no longer eligible")
 	ErrLiveConcurrencyFull        = errors.New("live concurrency is full")
 	ErrLiveCallNotFound           = errors.New("live call not found")
 	ErrLiveIdentityMismatch       = errors.New("live call identity mismatch")

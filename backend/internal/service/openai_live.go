@@ -167,7 +167,10 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 		joint = liveJointLease{}
 	}
 
-	for attempt := 0; attempt <= 3; attempt++ {
+	// A binding change before ownership transfer is not an SDP attempt.
+	// Bound stale snapshot scans separately even under continual churn.
+	const maxStaleSelections = 64
+	for attempts := 0; attempts < 4 && len(excluded) < maxStaleSelections; {
 		selection, _, selectErr := s.SelectAccountWithSchedulerForCapability(
 			ctx,
 			identity.GroupID,
@@ -204,6 +207,21 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 				return nil, err
 			}
 		}
+		// Moderation can outlive the signed snapshot used by selection.
+		// Recheck both initial and migration targets on the subscriber itself.
+		if snapshot := s.schedulerSnapshot; snapshot != nil && snapshot.localSnapshotReader != nil {
+			current, err := snapshot.GetAccount(ctx, account.ID)
+			if err != nil {
+				selection.ReleaseFunc()
+				releaseJoint()
+				return nil, err
+			}
+			if current == nil || !current.IsSchedulable() || !current.supportsOpenAIEndpointCapabilityForRequest(ctx, OpenAIEndpointCapabilityLive) {
+				selection.ReleaseFunc()
+				excluded[account.ID] = struct{}{}
+				continue
+			}
+		}
 		if joint.leaseID == "" {
 			leaseID := generateRequestID()
 			acquireCtx, cancelAcquire := context.WithTimeout(ctx, liveRedisOperationTimeout)
@@ -224,6 +242,11 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			cancelAcquire()
 			if acquireErr != nil || !acquired {
 				selection.ReleaseFunc()
+				if errors.Is(acquireErr, ErrLiveAccountIneligible) {
+					// No member moved. Keep the exact ordinary Key/user reservations.
+					excluded[account.ID] = struct{}{}
+					continue
+				}
 				if acquireErr != nil {
 					s.releaseLiveLease(account.ID, identity.UserID, identity.APIKeyID, leaseID)
 					if identity.KeyReservation != nil {
@@ -256,8 +279,13 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			if migrateErr != nil || !migrated {
 				selection.ReleaseFunc()
 				if migrateErr != nil {
+					if errors.Is(migrateErr, ErrLiveAccountIneligible) {
+						excluded[account.ID] = struct{}{}
+						continue
+					}
 					if errors.Is(migrateErr, ErrLiveConcurrencyFull) {
 						excluded[account.ID] = struct{}{}
+						attempts++ // preserve the existing capacity retry bound
 						lastErr = migrateErr
 						continue
 					}
@@ -270,6 +298,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			joint.accountID = account.ID
 			joint.ownerAccountID = account.ID
 		}
+		attempts++
 		leaseID := joint.leaseID
 
 		// SDP establishment already owns the Live member. Renew it before the
@@ -356,6 +385,17 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 	return nil, ErrLiveUnavailable
 }
 
+// Redis handoff runs under the account row lock. Regional SQL checks the
+// binding in its own transfer transaction, not in a second transaction here.
+func withLiveAccount(ctx context.Context, cache LiveConcurrencyCache, id int64, move func() (bool, error)) (bool, error) {
+	if guard, ok := cache.(interface {
+		WithLiveAccount(context.Context, int64, func() (bool, error)) (bool, error)
+	}); ok {
+		return guard.WithLiveAccount(ctx, id, move)
+	}
+	return move()
+}
+
 // acquireLiveLeaseForIdentity atomically moves the exact ordinary account,
 // user and key members into one joint Live lease, so no dimension is counted
 // twice. A cache without transfer support falls back to the legacy allowance
@@ -407,10 +447,12 @@ func acquireLiveLeaseForIdentity(
 		}
 		// Stop the ordinary key watchdog before the atomic transfer: once the
 		// regular member is gone it must not be reported as a lost lease.
-		if keyRequestID != "" {
-			keyReservation.PauseRenewal()
-		}
-		acquired, err := transfer.AcquireLiveLeaseTransferring(ctx, request)
+		acquired, err := withLiveAccount(ctx, liveCache, accountID, func() (bool, error) {
+			if keyRequestID != "" {
+				keyReservation.PauseRenewal()
+			}
+			return transfer.AcquireLiveLeaseTransferring(ctx, request)
+		})
 		if err == nil && acquired {
 			if keyRequestID != "" {
 				keyReservation.Consume()
@@ -470,7 +512,9 @@ func migrateLiveLeaseAccount(
 		LeaseID:           leaseID,
 		ReplacedAccountID: replacedAccountID,
 	}
-	acquired, err := transfer.MigrateLiveLeaseAccount(ctx, request)
+	acquired, err := withLiveAccount(ctx, liveCache, account.ID, func() (bool, error) {
+		return transfer.MigrateLiveLeaseAccount(ctx, request)
+	})
 	if err != nil {
 		if errors.Is(err, ErrLiveLeaseTransferUncertain) {
 			cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), liveRedisOperationTimeout)

@@ -2166,6 +2166,13 @@ func (a *Account) GetOpenAISessionID() string {
 	return strings.TrimSpace(a.GetExtraString("openai_session_id"))
 }
 
+// A partial, null or malformed binding is not proof of independent capacity.
+func (a *Account) hasUpstreamPoolBinding() bool {
+	_, id := a.Extra["upstream_pool_id"]
+	_, limit := a.Extra["upstream_pool_concurrency"]
+	return id || limit
+}
+
 func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapability) bool {
 	if a.HasManagedOpenAIConnections() && a.AuthConnectionID == "" {
 		return a.managedConnectionSupports(string(capability))

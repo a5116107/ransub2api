@@ -381,10 +381,18 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 		}
 	}
 	if maxConcurrency <= 0 {
-		return &AcquireResult{
-			Acquired:    true,
-			ReleaseFunc: func() {}, // no-op
-		}, nil
+		if guard, ok := s.cache.(interface {
+			AllowUnlimitedAccount(context.Context, int64) (bool, error)
+		}); ok {
+			allowed, err := guard.AllowUnlimitedAccount(ctx, accountID)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				return &AcquireResult{}, nil
+			}
+		}
+		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
 	}
 
 	// Generate unique request ID for this slot

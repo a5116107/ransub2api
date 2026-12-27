@@ -68,8 +68,31 @@ func (c *regionalConcurrencyCache) count(ctx context.Context, kind string, id in
 	}
 	return c.local.Count(ctx, r)
 }
+
+// Unlimited accounts bypass AcquireTx. Check their binding without opening
+// a second connection inside the regular SQL allocation transaction.
+func (c *regionalConcurrencyCache) AllowUnlimitedAccount(ctx context.Context, id int64) (bool, error) {
+	if c.runtimeFailed.Load() {
+		return false, errors.New("regional runtime unavailable")
+	}
+	if c.primary == nil {
+		// Subscriber permission comes only from the signed local snapshot.
+		return true, nil
+	}
+	var eligible bool
+	err := c.primary.DB.QueryRowContext(ctx, `SELECT EXISTS (
+        SELECT 1 FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable
+        AND concurrency<=0 AND NOT `+poolBindingSQL+`
+        AND NOT EXISTS (SELECT 1 FROM account_performance_monitors m WHERE m.account_id=accounts.id AND m.paused))`, id).Scan(&eligible)
+	return eligible, err
+}
+
 func (c *regionalConcurrencyCache) AcquireAccountSlot(ctx context.Context, id int64, _ int, request string) (bool, error) {
-	return c.acquire(ctx, "account", id, request)
+	ok, err := c.acquire(ctx, "account", id, request)
+	if errors.Is(err, errRegionalPoolBinding) {
+		return false, nil
+	}
+	return ok, err
 }
 func (c *regionalConcurrencyCache) ReleaseAccountSlot(ctx context.Context, id int64, request string) error {
 	return c.release(ctx, "account", id, request)

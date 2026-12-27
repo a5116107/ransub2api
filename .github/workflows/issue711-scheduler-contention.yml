@@ -55,7 +55,8 @@ jobs:
           mkdir -p evidence
           git rev-parse HEAD | tee evidence/head.txt
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          sha256sum backend/internal/integration/issue711/snapshot_contention_test.go \
+          sha256sum backend/internal/integration/issue711/{snapshot_contention,pool_admission}_test.go \
+            backend/internal/service/{api_key_queue_live,account_performance_release_regression}_test.go \
             backend/internal/service/scheduler_snapshot_retired_group_batch_test.go > evidence/tests.sha256
           go version | tee evidence/toolchain.txt
       - name: Restore exact defective production blob in isolated RED job
@@ -118,11 +119,14 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -tags=unit ./internal/service ./internal/repository \
-            -run '^(TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish)' \
+            -run '^(TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/unit-green.log
           ! grep -Eq 'no tests to run|--- SKIP:' ../evidence/unit-green.log
           for name in ReconcilesOnce RechecksNextCall DoesNotCacheFailure CapturesConcurrentReopen; do
             grep -F -- "--- PASS: TestSchedulerRetiredGroupBatch$name" ../evidence/unit-green.log
+          done
+          for name in RegionalPoolAccountCannotUseIndependentGrants CreateLiveCallSkipsPoolBindingsBeforeTransfer CreateLiveCallRechecksPoolOnTransferAndMigration CreateLiveCallSkipsFourStaleSelectionsWithoutSpendingSDPAttempts CreateLiveCallRechecksLocalSnapshotAfterModeration LiveSidebandReconnectAfterPoolBinding; do
+            grep -F -- "--- PASS: Test$name" ../evidence/unit-green.log
           done
       - name: Retired-group behavioral RED against exact baseline
         if: matrix.mode == 'red-retirement'
@@ -171,7 +175,7 @@ jobs:
           fi
           if [ "$MODE" = green ]; then
             test "$result" -eq 0
-            for name in BatchedPublicationContention StaleRebuildCannotRestoreAccount PublicationFailureKeepsActiveAndFencesOldWriter TwoWritersDrainAccountChanges; do
+            for name in BatchedPublicationContention StaleRebuildCannotRestoreAccount PublicationFailureKeepsActiveAndFencesOldWriter TwoWritersDrainAccountChanges RegionalPoolAdmission RedisLiveBindingLock; do
               grep -F -- "--- PASS: TestIssue711$name" ../evidence/integration.log
             done
           else

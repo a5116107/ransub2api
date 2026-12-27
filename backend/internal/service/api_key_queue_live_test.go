@@ -445,6 +445,134 @@ func TestCreateLiveCallSafeRetryRetainsJointLease(t *testing.T) {
 	require.Equal(t, 1, store.saves)
 }
 
+func TestCreateLiveCallSkipsPoolBindingsBeforeTransfer(t *testing.T) {
+	for _, allBound := range []bool{false, true} {
+		upstream := &liveLoopUpstreamStub{}
+		svc, cache, store := newLiveLoopFixture(t, upstream, true)
+		snapshot := svc.schedulerSnapshot.cache.(*snapshotHydrationCache)
+		for i, a := range snapshot.snapshot {
+			if !allBound && i == 5 {
+				continue
+			}
+			a.Extra = []map[string]any{
+				{"upstream_pool_id": 7, "upstream_pool_concurrency": 2},
+				{"upstream_pool_id": nil}, {"upstream_pool_concurrency": 0},
+				{"upstream_pool_id": "bad"}, {"upstream_pool_id": 0}, {"upstream_pool_id": 8},
+			}[i]
+			require.False(t, a.supportsOpenAIEndpointCapabilityForRequest(t.Context(), OpenAIEndpointCapabilityLive))
+			require.True(t, a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityLive), "in-flight sideband remains supported")
+		}
+		identity := liveLoopIdentity()
+		created, err := svc.CreateLiveCall(context.Background(), liveLoopRequest(), identity, 1)
+		if allBound {
+			require.Error(t, err)
+			require.Nil(t, created)
+			require.Zero(t, cache.transferCalls)
+			require.Zero(t, upstream.calls)
+			require.Zero(t, store.saves)
+			require.Equal(t, "key-req", identity.KeyReservation.RequestID())
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, int64(6), created.Account.ID)
+		require.Equal(t, int64(6), cache.lastTransfer.AccountID)
+		require.Equal(t, 1, cache.transferCalls)
+		require.Equal(t, 1, upstream.calls)
+		require.Equal(t, 1, store.saves)
+	}
+}
+
+type liveBindingChangeCache struct {
+	*liveTransferCacheStub
+	checked     []int64
+	denyAt      int
+	denyThrough int
+}
+
+func (c *liveBindingChangeCache) WithLiveAccount(_ context.Context, id int64, move func() (bool, error)) (bool, error) {
+	c.checked = append(c.checked, id)
+	if len(c.checked) == c.denyAt || len(c.checked) <= c.denyThrough {
+		return false, ErrLiveAccountIneligible
+	}
+	return move()
+}
+
+func TestCreateLiveCallRechecksPoolOnTransferAndMigration(t *testing.T) {
+	for _, denyAt := range []int{1, 2} {
+		upstream := &liveLoopUpstreamStub{failures: denyAt - 1}
+		svc, inner, store := newLiveLoopFixture(t, upstream, true)
+		cache := &liveBindingChangeCache{liveTransferCacheStub: inner, denyAt: denyAt}
+		svc.concurrencyService.cache = cache
+		identity := liveLoopIdentity()
+		identity.KeyReservation.pauseRenewal = func() {
+			if denyAt == 1 {
+				require.Greater(t, len(cache.checked), 1, "do not pause the original key on a pre-transfer refusal")
+			}
+		}
+		created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), identity, 1)
+		require.NoError(t, err)
+		require.Len(t, cache.checked, denyAt+1)
+		denied := cache.checked[denyAt-1]
+		require.NotEqual(t, denied, created.Account.ID)
+		require.NotEqual(t, denied, cache.lastTransfer.AccountID)
+		require.NotContains(t, cache.migratedAccounts, denied)
+		require.Contains(t, cache.releasedAccountIDs, denied)
+		require.Equal(t, []string{"key-req"}, cache.transferredKeys)
+		require.Equal(t, denyAt-1, cache.migrateCalls)
+		require.Zero(t, cache.releaseLeaseCall)
+		require.Equal(t, denyAt, upstream.calls)
+		require.Equal(t, 1, store.saves)
+	}
+}
+
+func TestCreateLiveCallSkipsFourStaleSelectionsWithoutSpendingSDPAttempts(t *testing.T) {
+	upstream := &liveLoopUpstreamStub{}
+	svc, inner, store := newLiveLoopFixture(t, upstream, true)
+	cache := &liveBindingChangeCache{liveTransferCacheStub: inner, denyThrough: 4}
+	svc.concurrencyService.cache = cache
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), liveLoopIdentity(), 1)
+	require.NoError(t, err)
+	require.Len(t, cache.checked, 5)
+	require.NotContains(t, cache.checked[:4], created.Account.ID)
+	require.Equal(t, 1, cache.transferCalls)
+	require.Equal(t, 1, upstream.calls)
+	require.Equal(t, 1, store.saves)
+}
+
+func TestCreateLiveCallRechecksLocalSnapshotAfterModeration(t *testing.T) {
+	upstream := &liveLoopUpstreamStub{}
+	svc, cache, store := newLiveLoopFixture(t, upstream, true)
+	identity := liveLoopIdentity()
+	var selected int64
+	identity.BeforeGeneration = func(_ context.Context, a *Account) error {
+		selected = a.ID
+		// The new signed view no longer contains any of the old candidates.
+		svc.schedulerSnapshot.SetLocalSnapshotReader(performanceLocalReader{account: &Account{ID: 999}})
+		return nil
+	}
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), identity, 1)
+	require.Error(t, err)
+	require.Nil(t, created)
+	require.NotZero(t, selected)
+	require.Contains(t, cache.releasedAccountIDs, selected)
+	require.Equal(t, "key-req", identity.KeyReservation.RequestID())
+	require.Zero(t, cache.transferCalls)
+	require.Zero(t, upstream.calls)
+	require.Zero(t, store.saves)
+}
+
+func TestLiveSidebandReconnectAfterPoolBinding(t *testing.T) {
+	a := &Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{"upstream_pool_id": 7}, Credentials: map[string]any{"access_token": "test-token", "chatgpt_account_id": "acct_test"}}
+	cipher := newLiveAttestationCipher(&config.Config{JWT: config.JWTConfig{Secret: "live-reconnect-test"}})
+	encrypted, err := cipher.Encrypt(`{"v":1,"s":0,"t":"v1.sideband"}`)
+	require.NoError(t, err)
+	dialer := &liveTestDialer{conn: newLiveTestFrameConn()}
+	svc := &OpenAIGatewayService{accountRepo: &liveTestAccountRepo{account: a}, openaiWSPassthroughDialer: dialer, liveAttestationCipher: cipher}
+	conn, err := svc.dialLiveSideband(t.Context(), &LiveCallRecord{CallID: "call_reconnect", AccountID: a.ID, AttestationCiphertext: encrypted})
+	require.NoError(t, err)
+	require.Same(t, dialer.conn, conn)
+}
+
 type liveKeyHTTPUpstreamStub struct {
 	liveHTTPUpstreamStub
 	lease           *PersistentUpstreamKeyLease

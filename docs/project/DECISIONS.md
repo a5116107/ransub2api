@@ -9073,3 +9073,10 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 提交 `b0b66db9d8e20597add0b6c8e265543d3df9b98d` 只含 STATE、方案和决策文档；自有分支与 PR #22 精确指向该头，工作区干净。PR 保持 draft，reviews 0。
 - 托管专项 run `52136971758` 锁定该 head；green、red-locks、red-state、red-retirement 四作业全部 success。green 证明清单中既有 69 项 unit 选择器和 4 项 PG18/双 Redis issue711 行为检查；red 作业确认缺陷基线仍按预期失败。该检查不等于 PR 全部平台 checks 或维护者批准。
 - production 仍 `f8f983c4368a48f11172137326955be75feddf64`；本次只推集成分支，不合并、不发行、不部署。
+
+### 2026-12-28 · S32-04 区域独立容量保护与 Live 备选（本批 done）
+- 修复前两项回归实测失败：区域导出应为 1 个账号实际 2 个，Live 误接纳池绑定。沿用官方 `upstream_pool_id` / `upstream_pool_concurrency`，任一键存在（含 null、单边和非法值）都不视为独立。区域主库在原分配事务检查，有限槽、无限槽、授权签发及续期均覆盖；区域导出过滤两类来源，订阅端不回查主库，审核后再读本地签名视图。已发授权按原排空协议退还，不宣称瞬时跨区撤权。
+- Live 新建过滤与已有通话重连分开。Redis 交接期间持账号行共享锁，区域主库复用交接事务；确定未移交的失效账号可跳过，保留原用户/Key，未知交接仍走原终止路径。Astra 首审指出重连、订阅视图和重试预算问题，已修复并复审通过；连续 4 个旧候选被拒后，第 5 个只发 1 次；已建立通话改绑后仍可重连。技术复审不等于托管审批。
+- Go 1.27.4：工作流 green 单测选择器 `go test -race -tags=unit` 86 项，扩大 Live/区域/并发/缓存三包过；专用 PG 18.1、独立 Redis 8.4.10 ×2，`go test -race -tags=integration ./internal/integration/issue711 -run '^TestIssue711'` 6/6，10.021s；含单连接、行锁冲突 55P03、交接幂等、解绑重取及释放归零。unit 与 integration 的 go vet 均过；3 个临时容器回收后 0。工作流保留旧 RED，green 强制核对新测试名。
+- 本批只关闭上述子验收，未接标准 Redis 共享池、失租取消和官方池管理，不开放池配置。全局仍 40 项（26 完成、13 在办、1 待开始）。PR #22 保持草稿，生产未动。
+- 历史清理：`.4/image-context` 复查已不在；另一 `image-context`、仓库内四夹具及 `%TEMP%/sub2api-s32-nnzdl9a_`、`%TEMP%/sub2api-s32-03-8a05daa28` 无重解析点或进程路径引用。宿主在 `Remove-Item -WhatIf` 启动前返回 `blocked by policy`；复查 7 处共 818 文件、1,372,546,633 字节仍在。待宿主放行定点清理，不改用其他删除工具。

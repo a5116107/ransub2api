@@ -1668,6 +1668,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		service.AccountCostMultiplierExtraKey,
 		service.AccountProbePenaltyExtraKey,
 		service.OpenAIPoolWeightExtraKey,
+		"upstream_pool_id", "upstream_pool_concurrency",
 		// Anthropic shared-window and Fable-only threshold checks run on this
 		// projection. UpdateExtra refreshes both payloads without a bucket rebuild.
 		"session_window_utilization",
@@ -1764,7 +1765,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 	}
 	filtered := make(map[string]any)
 	for _, key := range keys {
-		if value, ok := extra[key]; ok && (value != nil || key == "openai_excel_bps_models" || key == service.OpenAIProxyModeKey) {
+		if value, ok := extra[key]; ok && (value != nil || key == "upstream_pool_id" || key == "upstream_pool_concurrency" || key == "openai_excel_bps_models" || key == service.OpenAIProxyModeKey) {
 			if key == service.UpstreamBillingProbeExtraKey {
 				filteredProbe := filterSchedulerUpstreamBillingProbe(value)
 				if filteredProbe == nil {
