@@ -9080,3 +9080,9 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - Go 1.27.4：工作流 green 单测选择器 `go test -race -tags=unit` 86 项，扩大 Live/区域/并发/缓存三包过；专用 PG 18.1、独立 Redis 8.4.10 ×2，`go test -race -tags=integration ./internal/integration/issue711 -run '^TestIssue711'` 6/6，10.021s；含单连接、行锁冲突 55P03、交接幂等、解绑重取及释放归零。unit 与 integration 的 go vet 均过；3 个临时容器回收后 0。工作流保留旧 RED，green 强制核对新测试名。
 - 本批只关闭上述子验收，未接标准 Redis 共享池、失租取消和官方池管理，不开放池配置。全局仍 40 项（26 完成、13 在办、1 待开始）。PR #22 保持草稿，生产未动。
 - 历史清理：`.4/image-context` 复查已不在；另一 `image-context`、仓库内四夹具及 `%TEMP%/sub2api-s32-nnzdl9a_`、`%TEMP%/sub2api-s32-03-8a05daa28` 无重解析点或进程路径引用。宿主在 `Remove-Item -WhatIf` 启动前返回 `blocked by policy`；复查 7 处共 818 文件、1,372,546,633 字节仍在。待宿主放行定点清理，不改用其他删除工具。
+
+### 2026-12-28 · S32-05 合成账务回放和 S32-07 候选托管专项
+- 应用提交 `6f134735f4d625af83a36b24bf1ab4c744334f87`，托管 `52177346672` 四作业全部成功，PR #22 正文已读回。平台聚合 checks 0、reviews 0，仍为草稿；官方固定点 `a2f36b52d` 尚非祖先。
+- 第二套独立 PG18.1（578 迁移）+ Redis8.4，`go test -race -tags=integration ./internal/repository -count=1 -timeout=18m` 按以下选择器运行：顶层 92 项通过（含区域保护和 Live 14 项），279.922s。不是仓库全量测试。测试私库剩余 0，另两容器回收后 0。
+- `-run '^(TestAccountPerformancePostgresRegionalSlots|TestRegionalAdmissionLive|TestUserLiveLoadRegional|TestUsageBilling|TestApplyUsage|TestBalanceSettlement|TestUsageFunding|TestStagedBilling|TestProcurementSnapshot|TestFreeFastCustomerCost|TestFreeUltrafastCustomerCost|TestHostedSearchHTTPPostgres|TestTeamWalletBoundedPersonalReceipts|TestTeamWalletLegacyPersonalReceipts)'`
+- 合成逐笔回放子验收 done：原报价 0.000078125，重复提交两次仅扣 0.00007813，余额 1→0.99992187；8 笔批结算保留 8 条用量/报价，总扣 0.8。采购倍率快照 0.7 的重放中用户扣 3 而非 7，余额 100→97；跨目标缺证成本为未知，改价不倒改历史。覆盖并发领取、回滚恢复、团队/个人资金、托管搜索与客户端函数区分；不替代供应商实际支出、正式包与生产对账。S32-05/07 保持在办。
