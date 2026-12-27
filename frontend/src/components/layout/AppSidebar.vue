@@ -133,6 +133,13 @@
                 :compact="sidebarCollapsed"
                 :class="sidebarCollapsed ? 'absolute right-2 top-2 z-10' : 'absolute right-2 top-1/2 z-10 -translate-y-1/2'"
               />
+              <NewFeatureBadge
+                v-if="authStore.isAdmin && item.path === '/admin/support-tickets'"
+                :notice-id="NEW_FEATURE_NOTICES.supportTicketAIReview"
+                :user-id="authStore.user?.id"
+                :compact="sidebarCollapsed"
+                :class="sidebarCollapsed ? 'absolute right-2 top-2 z-10' : 'absolute right-10 top-1/2 z-10 -translate-y-1/2'"
+              />
             </div>
           </template>
         </div>

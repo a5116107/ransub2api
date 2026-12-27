@@ -58219,85 +58219,89 @@ func (m *UsageLogMutation) ResetEdge(name string) error {
 // UserMutation represents an operation that mutates the User nodes in the graph.
 type UserMutation struct {
 	config
-	op                            Op
-	typ                           string
-	id                            *int64
-	created_at                    *time.Time
-	updated_at                    *time.Time
-	deleted_at                    *time.Time
-	email                         *string
-	password_hash                 *string
-	observer_group_ids            *[]int64
-	appendobserver_group_ids      []int64
-	role                          *string
-	balance                       *float64
-	addbalance                    *float64
-	frozen_balance                *float64
-	addfrozen_balance             *float64
-	concurrency                   *int
-	addconcurrency                *int
-	status                        *string
-	username                      *string
-	notes                         *string
-	totp_secret_encrypted         *string
-	totp_enabled                  *bool
-	totp_enabled_at               *time.Time
-	signup_source                 *string
-	last_login_at                 *time.Time
-	last_active_at                *time.Time
-	restrict_public_groups        *bool
-	balance_notify_enabled        *bool
-	balance_notify_threshold_type *string
-	balance_notify_threshold      *float64
-	addbalance_notify_threshold   *float64
-	balance_notify_extra_emails   *string
-	total_recharged               *float64
-	addtotal_recharged            *float64
-	rpm_limit                     *int
-	addrpm_limit                  *int
-	clearedFields                 map[string]struct{}
-	api_keys                      map[int64]struct{}
-	removedapi_keys               map[int64]struct{}
-	clearedapi_keys               bool
-	redeem_codes                  map[int64]struct{}
-	removedredeem_codes           map[int64]struct{}
-	clearedredeem_codes           bool
-	subscriptions                 map[int64]struct{}
-	removedsubscriptions          map[int64]struct{}
-	clearedsubscriptions          bool
-	assigned_subscriptions        map[int64]struct{}
-	removedassigned_subscriptions map[int64]struct{}
-	clearedassigned_subscriptions bool
-	announcement_reads            map[int64]struct{}
-	removedannouncement_reads     map[int64]struct{}
-	clearedannouncement_reads     bool
-	allowed_groups                map[int64]struct{}
-	removedallowed_groups         map[int64]struct{}
-	clearedallowed_groups         bool
-	usage_logs                    map[int64]struct{}
-	removedusage_logs             map[int64]struct{}
-	clearedusage_logs             bool
-	attribute_values              map[int64]struct{}
-	removedattribute_values       map[int64]struct{}
-	clearedattribute_values       bool
-	promo_code_usages             map[int64]struct{}
-	removedpromo_code_usages      map[int64]struct{}
-	clearedpromo_code_usages      bool
-	payment_orders                map[int64]struct{}
-	removedpayment_orders         map[int64]struct{}
-	clearedpayment_orders         bool
-	auth_identities               map[int64]struct{}
-	removedauth_identities        map[int64]struct{}
-	clearedauth_identities        bool
-	pending_auth_sessions         map[int64]struct{}
-	removedpending_auth_sessions  map[int64]struct{}
-	clearedpending_auth_sessions  bool
-	platform_quotas               map[int64]struct{}
-	removedplatform_quotas        map[int64]struct{}
-	clearedplatform_quotas        bool
-	done                          bool
-	oldValue                      func(context.Context) (*User, error)
-	predicates                    []predicate.User
+	op                               Op
+	typ                              string
+	id                               *int64
+	created_at                       *time.Time
+	updated_at                       *time.Time
+	deleted_at                       *time.Time
+	email                            *string
+	password_hash                    *string
+	observer_group_ids               *[]int64
+	appendobserver_group_ids         []int64
+	role                             *string
+	balance                          *float64
+	addbalance                       *float64
+	frozen_balance                   *float64
+	addfrozen_balance                *float64
+	concurrency                      *int
+	addconcurrency                   *int
+	status                           *string
+	username                         *string
+	notes                            *string
+	totp_secret_encrypted            *string
+	totp_enabled                     *bool
+	totp_enabled_at                  *time.Time
+	signup_source                    *string
+	last_login_at                    *time.Time
+	last_active_at                   *time.Time
+	restrict_public_groups           *bool
+	balance_notify_enabled           *bool
+	balance_notify_threshold_type    *string
+	balance_notify_threshold         *float64
+	addbalance_notify_threshold      *float64
+	balance_notify_extra_emails      *string
+	total_recharged                  *float64
+	addtotal_recharged               *float64
+	rpm_limit                        *int
+	addrpm_limit                     *int
+	support_ticket_banned            *bool
+	support_ticket_temp_banned_until *time.Time
+	support_ticket_penalty_stage     *int
+	addsupport_ticket_penalty_stage  *int
+	clearedFields                    map[string]struct{}
+	api_keys                         map[int64]struct{}
+	removedapi_keys                  map[int64]struct{}
+	clearedapi_keys                  bool
+	redeem_codes                     map[int64]struct{}
+	removedredeem_codes              map[int64]struct{}
+	clearedredeem_codes              bool
+	subscriptions                    map[int64]struct{}
+	removedsubscriptions             map[int64]struct{}
+	clearedsubscriptions             bool
+	assigned_subscriptions           map[int64]struct{}
+	removedassigned_subscriptions    map[int64]struct{}
+	clearedassigned_subscriptions    bool
+	announcement_reads               map[int64]struct{}
+	removedannouncement_reads        map[int64]struct{}
+	clearedannouncement_reads        bool
+	allowed_groups                   map[int64]struct{}
+	removedallowed_groups            map[int64]struct{}
+	clearedallowed_groups            bool
+	usage_logs                       map[int64]struct{}
+	removedusage_logs                map[int64]struct{}
+	clearedusage_logs                bool
+	attribute_values                 map[int64]struct{}
+	removedattribute_values          map[int64]struct{}
+	clearedattribute_values          bool
+	promo_code_usages                map[int64]struct{}
+	removedpromo_code_usages         map[int64]struct{}
+	clearedpromo_code_usages         bool
+	payment_orders                   map[int64]struct{}
+	removedpayment_orders            map[int64]struct{}
+	clearedpayment_orders            bool
+	auth_identities                  map[int64]struct{}
+	removedauth_identities           map[int64]struct{}
+	clearedauth_identities           bool
+	pending_auth_sessions            map[int64]struct{}
+	removedpending_auth_sessions     map[int64]struct{}
+	clearedpending_auth_sessions     bool
+	platform_quotas                  map[int64]struct{}
+	removedplatform_quotas           map[int64]struct{}
+	clearedplatform_quotas           bool
+	done                             bool
+	oldValue                         func(context.Context) (*User, error)
+	predicates                       []predicate.User
 }
 
 var _ ent.Mutation = (*UserMutation)(nil)
@@ -59548,6 +59552,147 @@ func (m *UserMutation) ResetRpmLimit() {
 	m.addrpm_limit = nil
 }
 
+// SetSupportTicketBanned sets the "support_ticket_banned" field.
+func (m *UserMutation) SetSupportTicketBanned(b bool) {
+	m.support_ticket_banned = &b
+}
+
+// SupportTicketBanned returns the value of the "support_ticket_banned" field in the mutation.
+func (m *UserMutation) SupportTicketBanned() (r bool, exists bool) {
+	v := m.support_ticket_banned
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSupportTicketBanned returns the old "support_ticket_banned" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldSupportTicketBanned(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSupportTicketBanned is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSupportTicketBanned requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSupportTicketBanned: %w", err)
+	}
+	return oldValue.SupportTicketBanned, nil
+}
+
+// ResetSupportTicketBanned resets all changes to the "support_ticket_banned" field.
+func (m *UserMutation) ResetSupportTicketBanned() {
+	m.support_ticket_banned = nil
+}
+
+// SetSupportTicketTempBannedUntil sets the "support_ticket_temp_banned_until" field.
+func (m *UserMutation) SetSupportTicketTempBannedUntil(t time.Time) {
+	m.support_ticket_temp_banned_until = &t
+}
+
+// SupportTicketTempBannedUntil returns the value of the "support_ticket_temp_banned_until" field in the mutation.
+func (m *UserMutation) SupportTicketTempBannedUntil() (r time.Time, exists bool) {
+	v := m.support_ticket_temp_banned_until
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSupportTicketTempBannedUntil returns the old "support_ticket_temp_banned_until" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldSupportTicketTempBannedUntil(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSupportTicketTempBannedUntil is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSupportTicketTempBannedUntil requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSupportTicketTempBannedUntil: %w", err)
+	}
+	return oldValue.SupportTicketTempBannedUntil, nil
+}
+
+// ClearSupportTicketTempBannedUntil clears the value of the "support_ticket_temp_banned_until" field.
+func (m *UserMutation) ClearSupportTicketTempBannedUntil() {
+	m.support_ticket_temp_banned_until = nil
+	m.clearedFields[user.FieldSupportTicketTempBannedUntil] = struct{}{}
+}
+
+// SupportTicketTempBannedUntilCleared returns if the "support_ticket_temp_banned_until" field was cleared in this mutation.
+func (m *UserMutation) SupportTicketTempBannedUntilCleared() bool {
+	_, ok := m.clearedFields[user.FieldSupportTicketTempBannedUntil]
+	return ok
+}
+
+// ResetSupportTicketTempBannedUntil resets all changes to the "support_ticket_temp_banned_until" field.
+func (m *UserMutation) ResetSupportTicketTempBannedUntil() {
+	m.support_ticket_temp_banned_until = nil
+	delete(m.clearedFields, user.FieldSupportTicketTempBannedUntil)
+}
+
+// SetSupportTicketPenaltyStage sets the "support_ticket_penalty_stage" field.
+func (m *UserMutation) SetSupportTicketPenaltyStage(i int) {
+	m.support_ticket_penalty_stage = &i
+	m.addsupport_ticket_penalty_stage = nil
+}
+
+// SupportTicketPenaltyStage returns the value of the "support_ticket_penalty_stage" field in the mutation.
+func (m *UserMutation) SupportTicketPenaltyStage() (r int, exists bool) {
+	v := m.support_ticket_penalty_stage
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSupportTicketPenaltyStage returns the old "support_ticket_penalty_stage" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldSupportTicketPenaltyStage(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSupportTicketPenaltyStage is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSupportTicketPenaltyStage requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSupportTicketPenaltyStage: %w", err)
+	}
+	return oldValue.SupportTicketPenaltyStage, nil
+}
+
+// AddSupportTicketPenaltyStage adds i to the "support_ticket_penalty_stage" field.
+func (m *UserMutation) AddSupportTicketPenaltyStage(i int) {
+	if m.addsupport_ticket_penalty_stage != nil {
+		*m.addsupport_ticket_penalty_stage += i
+	} else {
+		m.addsupport_ticket_penalty_stage = &i
+	}
+}
+
+// AddedSupportTicketPenaltyStage returns the value that was added to the "support_ticket_penalty_stage" field in this mutation.
+func (m *UserMutation) AddedSupportTicketPenaltyStage() (r int, exists bool) {
+	v := m.addsupport_ticket_penalty_stage
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSupportTicketPenaltyStage resets all changes to the "support_ticket_penalty_stage" field.
+func (m *UserMutation) ResetSupportTicketPenaltyStage() {
+	m.support_ticket_penalty_stage = nil
+	m.addsupport_ticket_penalty_stage = nil
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by ids.
 func (m *UserMutation) AddAPIKeyIDs(ids ...int64) {
 	if m.api_keys == nil {
@@ -60284,7 +60429,7 @@ func (m *UserMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserMutation) Fields() []string {
-	fields := make([]string, 0, 26)
+	fields := make([]string, 0, 29)
 	if m.created_at != nil {
 		fields = append(fields, user.FieldCreatedAt)
 	}
@@ -60363,6 +60508,15 @@ func (m *UserMutation) Fields() []string {
 	if m.rpm_limit != nil {
 		fields = append(fields, user.FieldRpmLimit)
 	}
+	if m.support_ticket_banned != nil {
+		fields = append(fields, user.FieldSupportTicketBanned)
+	}
+	if m.support_ticket_temp_banned_until != nil {
+		fields = append(fields, user.FieldSupportTicketTempBannedUntil)
+	}
+	if m.support_ticket_penalty_stage != nil {
+		fields = append(fields, user.FieldSupportTicketPenaltyStage)
+	}
 	return fields
 }
 
@@ -60423,6 +60577,12 @@ func (m *UserMutation) Field(name string) (ent.Value, bool) {
 		return m.TotalRecharged()
 	case user.FieldRpmLimit:
 		return m.RpmLimit()
+	case user.FieldSupportTicketBanned:
+		return m.SupportTicketBanned()
+	case user.FieldSupportTicketTempBannedUntil:
+		return m.SupportTicketTempBannedUntil()
+	case user.FieldSupportTicketPenaltyStage:
+		return m.SupportTicketPenaltyStage()
 	}
 	return nil, false
 }
@@ -60484,6 +60644,12 @@ func (m *UserMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldTotalRecharged(ctx)
 	case user.FieldRpmLimit:
 		return m.OldRpmLimit(ctx)
+	case user.FieldSupportTicketBanned:
+		return m.OldSupportTicketBanned(ctx)
+	case user.FieldSupportTicketTempBannedUntil:
+		return m.OldSupportTicketTempBannedUntil(ctx)
+	case user.FieldSupportTicketPenaltyStage:
+		return m.OldSupportTicketPenaltyStage(ctx)
 	}
 	return nil, fmt.Errorf("unknown User field %s", name)
 }
@@ -60675,6 +60841,27 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetRpmLimit(v)
 		return nil
+	case user.FieldSupportTicketBanned:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSupportTicketBanned(v)
+		return nil
+	case user.FieldSupportTicketTempBannedUntil:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSupportTicketTempBannedUntil(v)
+		return nil
+	case user.FieldSupportTicketPenaltyStage:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSupportTicketPenaltyStage(v)
+		return nil
 	}
 	return fmt.Errorf("unknown User field %s", name)
 }
@@ -60701,6 +60888,9 @@ func (m *UserMutation) AddedFields() []string {
 	if m.addrpm_limit != nil {
 		fields = append(fields, user.FieldRpmLimit)
 	}
+	if m.addsupport_ticket_penalty_stage != nil {
+		fields = append(fields, user.FieldSupportTicketPenaltyStage)
+	}
 	return fields
 }
 
@@ -60721,6 +60911,8 @@ func (m *UserMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedTotalRecharged()
 	case user.FieldRpmLimit:
 		return m.AddedRpmLimit()
+	case user.FieldSupportTicketPenaltyStage:
+		return m.AddedSupportTicketPenaltyStage()
 	}
 	return nil, false
 }
@@ -60772,6 +60964,13 @@ func (m *UserMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddRpmLimit(v)
 		return nil
+	case user.FieldSupportTicketPenaltyStage:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSupportTicketPenaltyStage(v)
+		return nil
 	}
 	return fmt.Errorf("unknown User numeric field %s", name)
 }
@@ -60797,6 +60996,9 @@ func (m *UserMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(user.FieldBalanceNotifyThreshold) {
 		fields = append(fields, user.FieldBalanceNotifyThreshold)
+	}
+	if m.FieldCleared(user.FieldSupportTicketTempBannedUntil) {
+		fields = append(fields, user.FieldSupportTicketTempBannedUntil)
 	}
 	return fields
 }
@@ -60829,6 +61031,9 @@ func (m *UserMutation) ClearField(name string) error {
 		return nil
 	case user.FieldBalanceNotifyThreshold:
 		m.ClearBalanceNotifyThreshold()
+		return nil
+	case user.FieldSupportTicketTempBannedUntil:
+		m.ClearSupportTicketTempBannedUntil()
 		return nil
 	}
 	return fmt.Errorf("unknown User nullable field %s", name)
@@ -60915,6 +61120,15 @@ func (m *UserMutation) ResetField(name string) error {
 		return nil
 	case user.FieldRpmLimit:
 		m.ResetRpmLimit()
+		return nil
+	case user.FieldSupportTicketBanned:
+		m.ResetSupportTicketBanned()
+		return nil
+	case user.FieldSupportTicketTempBannedUntil:
+		m.ResetSupportTicketTempBannedUntil()
+		return nil
+	case user.FieldSupportTicketPenaltyStage:
+		m.ResetSupportTicketPenaltyStage()
 		return nil
 	}
 	return fmt.Errorf("unknown User field %s", name)

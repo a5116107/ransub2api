@@ -6,6 +6,7 @@ import (
 	"context"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -203,4 +204,168 @@ func TestSupportTicketRepositoryLifecycle(t *testing.T) {
 	deleted, err = repo.DeleteTicket(ctx, third)
 	require.NoError(t, err)
 	require.False(t, deleted)
+}
+
+func TestSupportTicketRepositoryPenaltyLifecycle(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	repo := NewSupportTicketRepository(integrationDB)
+	user := mustCreateUser(t, client, &service.User{Email: "st-penalty-" + uuid.NewString() + "@example.com"})
+	t.Cleanup(func() {
+		for _, query := range []string{
+			`DELETE FROM support_ticket_penalty_events WHERE user_id = $1`,
+			`DELETE FROM support_ticket_violations WHERE user_id = $1`,
+			`DELETE FROM users WHERE id = $1`,
+		} {
+			_, err := integrationDB.ExecContext(ctx, query, user.ID)
+			require.NoError(t, err)
+		}
+	})
+
+	cfg := service.SupportTicketViolationConfig{Limit: 3, WindowHours: 24, TempBanHours: 24}
+	kind := service.SupportTicketViolationMessageTooLong
+	_, err := integrationDB.ExecContext(ctx, `INSERT INTO support_ticket_violations (user_id, kind, created_at)
+		VALUES ($1, $2, NOW() - INTERVAL '25 hours')`, user.ID, kind)
+	require.NoError(t, err)
+	trigger := func(wantStage int) service.SupportTicketViolationOutcome {
+		t.Helper()
+		var outcome service.SupportTicketViolationOutcome
+		for n := 1; n <= cfg.Limit; n++ {
+			var err error
+			outcome, err = repo.RecordTicketViolation(ctx, user.ID, kind, cfg)
+			require.NoError(t, err)
+			require.Equal(t, n, outcome.Count)
+			if n < cfg.Limit {
+				require.Zero(t, outcome.Stage)
+			}
+		}
+		require.Equal(t, wantStage, outcome.Stage)
+		return outcome
+	}
+
+	create := service.SupportTicketCreateInput{UserID: user.ID, Category: "其他", Title: "penalty check", Body: "hello"}
+	first := trigger(1)
+	require.NotNil(t, first.TempBannedUntil)
+	require.WithinDuration(t, time.Now().Add(24*time.Hour), *first.TempBannedUntil, time.Minute)
+	state, err := repo.UserTicketWriteState(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, state.PenaltyStage)
+	require.False(t, state.Banned)
+	require.Equal(t, first.TempBannedUntil, state.TempBannedUntil)
+	_, err = repo.CreateTicket(ctx, create)
+	require.ErrorIs(t, err, service.ErrSupportTicketBanned)
+
+	found, err := repo.ClearUserTicketTempBan(ctx, user.ID)
+	require.NoError(t, err)
+	require.True(t, found)
+	_, err = repo.CreateTicket(ctx, create)
+	require.NoError(t, err)
+
+	require.Nil(t, trigger(2).TempBannedUntil)
+	state, err = repo.UserTicketWriteState(ctx, user.ID)
+	require.NoError(t, err)
+	require.True(t, state.Banned)
+	require.Equal(t, 2, state.PenaltyStage)
+	require.Nil(t, state.TempBannedUntil)
+	_, err = repo.CreateTicket(ctx, create)
+	require.ErrorIs(t, err, service.ErrSupportTicketBanned)
+
+	found, err = repo.SetUserTicketBanned(ctx, user.ID, false)
+	require.NoError(t, err)
+	require.True(t, found)
+	_, err = repo.CreateTicket(ctx, create)
+	require.NoError(t, err)
+	events, err := repo.ListUserPenaltyEvents(ctx, user.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 4)
+	require.Equal(t, service.SupportTicketPenaltyEventAdminUnban, events[0].Kind)
+	require.Equal(t, service.SupportTicketPenaltyEventStage2Permanent, events[1].Kind)
+	require.Equal(t, kind, events[1].Reason)
+	require.Equal(t, service.SupportTicketPenaltyEventAdminTempClear, events[2].Kind)
+	require.Equal(t, service.SupportTicketPenaltyEventStage1TempBan, events[3].Kind)
+	require.Equal(t, first.TempBannedUntil, events[3].ExpiresAt)
+}
+
+// TestSupportTicketRepositoryAttachments covers the upload-first attachment
+// flow (#1418): rows start unbound, binding is atomic with the message write
+// and restricted to the uploader, and ticket deletion cascades the rows.
+func TestSupportTicketRepositoryAttachments(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	repo := NewSupportTicketRepository(integrationDB)
+	alice := mustCreateUser(t, client, &service.User{Email: "st-att-alice-" + uuid.NewString() + "@example.com", Username: "alice"})
+	bob := mustCreateUser(t, client, &service.User{Email: "st-att-bob-" + uuid.NewString() + "@example.com", Username: "bob"})
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(ctx, `DELETE FROM users WHERE id = ANY($1)`, pq.Array([]int64{alice.ID, bob.ID}))
+		require.NoError(t, err)
+	})
+	limits := service.SupportTicketLimits{MaxOpen: 5, MessagesPerMinute: 10, TicketsPerDay: 5}
+
+	attID, err := repo.CreateAttachment(ctx, service.SupportTicketAttachment{
+		UploaderUserID: alice.ID, FileName: "shot.png", ContentType: "image/png", SizeBytes: 123, StoragePath: "2026/12/x.png",
+	})
+	require.NoError(t, err)
+	require.Positive(t, attID)
+
+	// Another user cannot bind Alice's upload; the whole create rolls back.
+	_, err = repo.CreateTicket(ctx, service.SupportTicketCreateInput{
+		UserID: bob.ID, Category: "其他", Title: "stolen image", Body: "hi", AttachmentIDs: []int64{attID}, Limits: limits,
+	})
+	require.ErrorIs(t, err, service.ErrSupportTicketAttachmentInvalid)
+
+	// The uploader binds it to her opening message.
+	ticketID, err := repo.CreateTicket(ctx, service.SupportTicketCreateInput{
+		UserID: alice.ID, Category: "其他", Title: "with image", Body: "see attached", AttachmentIDs: []int64{attID}, Limits: limits,
+	})
+	require.NoError(t, err)
+
+	_, messages, err := repo.GetTicket(ctx, ticketID, alice.ID, false)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	require.Len(t, messages[0].Attachments, 1)
+	require.Equal(t, attID, messages[0].Attachments[0].ID)
+	require.Equal(t, "shot.png", messages[0].Attachments[0].FileName)
+
+	att, err := repo.GetAttachment(ctx, attID)
+	require.NoError(t, err)
+	require.Equal(t, alice.ID, att.TicketOwnerID)
+	require.Equal(t, ticketID, att.TicketID)
+
+	// A bound attachment is part of a sent message and cannot be draft-deleted.
+	_, deleted, err := repo.DeleteAttachment(ctx, attID)
+	require.NoError(t, err)
+	require.False(t, deleted)
+
+	// Quota counters see the upload.
+	since, err := repo.CountAttachmentsSince(ctx, alice.ID, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, since)
+	total, err := repo.SumAttachmentBytes(ctx, alice.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 123, total)
+
+	paths, err := repo.ListAttachmentPaths(ctx, ticketID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"2026/12/x.png"}, paths)
+
+	// A second upload binds to a reply; rebinding it must fail.
+	att2, err := repo.CreateAttachment(ctx, service.SupportTicketAttachment{
+		UploaderUserID: alice.ID, FileName: "more.png", ContentType: "image/png", SizeBytes: 10, StoragePath: "2026/12/y.png",
+	})
+	require.NoError(t, err)
+	require.NoError(t, repo.AddMessage(ctx, service.SupportTicketMessageInput{
+		TicketID: ticketID, OwnerID: alice.ID, AuthorRole: service.SupportTicketRoleUser, AuthorUserID: alice.ID,
+		Body: "one more", AttachmentIDs: []int64{att2}, NextStatus: service.SupportTicketStatusPending, Limits: limits,
+	}))
+	require.ErrorIs(t, repo.AddMessage(ctx, service.SupportTicketMessageInput{
+		TicketID: ticketID, OwnerID: alice.ID, AuthorRole: service.SupportTicketRoleUser, AuthorUserID: alice.ID,
+		Body: "reuse", AttachmentIDs: []int64{att2}, NextStatus: service.SupportTicketStatusPending, Limits: limits,
+	}), service.ErrSupportTicketAttachmentInvalid)
+
+	// Deleting the ticket cascades the attachment rows away.
+	deletedTicket, err := repo.DeleteTicket(ctx, ticketID)
+	require.NoError(t, err)
+	require.True(t, deletedTicket)
+	_, err = repo.GetAttachment(ctx, attID)
+	require.ErrorIs(t, err, service.ErrSupportTicketAttachmentNotFound)
 }
