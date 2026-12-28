@@ -556,7 +556,7 @@ var (
 )
 
 type concurrencyCache struct {
-	liveAccounts         *sql.DB
+	accountAuthority     *sql.DB
 	rdb                  *redis.Client
 	slotTTLSeconds       int // 槽位过期时间（秒）
 	waitQueueTTLSeconds  int // 等待队列过期时间（秒）
@@ -863,18 +863,51 @@ func runScriptInt64Pair(ctx context.Context, rdb *redis.Client, script *redis.Sc
 
 // Account slot operations
 
-func (c *concurrencyCache) AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
-	key := accountSlotKey(accountID)
-	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取，确保多实例时钟一致
-	result, now, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, []string{key, liveAccountSlotKey(accountID)}, maxConcurrency, c.slotTTLSeconds, requestID)
-	if err != nil {
-		return false, err
+// AllowUnlimitedAccount denies stale unlimited snapshots and bound accounts
+// even when the service would otherwise skip the Redis reservation entirely.
+func (c *concurrencyCache) AllowUnlimitedAccount(ctx context.Context, accountID int64) (bool, error) {
+	if c.accountAuthority == nil {
+		return true, nil
 	}
-	if result == 1 {
-		// 成功占槽后标记活跃账号，后台清理即可从索引定位候选账号。
+	ctx, cancel := context.WithTimeout(ctx, accountAdmissionTimeout)
+	defer cancel()
+	var allowed bool
+	err := c.accountAuthority.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable
+		AND concurrency<=0 AND NOT `+poolBindingSQL+`)`, accountID).Scan(&allowed)
+	return allowed, err
+}
+
+func (c *concurrencyCache) AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
+	var now int64
+	reserve := func(limit int) (bool, error) {
+		if limit > 0 && maxConcurrency > limit {
+			maxConcurrency = limit
+		}
+		// Redis TIME keeps the reservation and index expiration on the same clock.
+		result, timestamp, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, []string{accountSlotKey(accountID), liveAccountSlotKey(accountID)}, maxConcurrency, c.slotTTLSeconds, requestID)
+		now = timestamp
+		return result == 1, err
+	}
+	var ok bool
+	var err error
+	if c.accountAuthority == nil {
+		ok, err = reserve(0)
+	} else {
+		checkCtx, cancel := context.WithTimeout(ctx, accountAdmissionTimeout)
+		defer cancel()
+		ctx = checkCtx
+		ok, err = c.withIndependentAccount(checkCtx, accountID, reserve)
+		if errors.Is(err, errIndependentAccountIneligible) {
+			return false, nil
+		}
+	}
+	if err == nil && ok {
+		// Active indexing is best effort; do not hold the account row or
+		// database connection for this extra Redis round trip.
 		c.touchActiveIndexAt(ctx, accountActiveIndexKey, accountID, now+int64(c.slotTTLSeconds))
 	}
-	return result == 1, nil
+	return ok, err
 }
 
 func (c *concurrencyCache) ReleaseAccountSlot(ctx context.Context, accountID int64, requestID string) error {
@@ -1349,29 +1382,42 @@ func (c *concurrencyCache) ReleaseOpenAIWSIngressLease(ctx context.Context, apiK
 	return c.rdb.ZRem(ctx, openAIWSIngressLeaseKey(apiKeyID), leaseID).Err()
 }
 
-// WithLiveAccount serializes Redis ownership transfer with binding changes.
-// The transaction is read-only apart from row locks: never reinterpret a
-// completed Redis transfer as failed because of a later SQL commit error.
-func (c *concurrencyCache) WithLiveAccount(ctx context.Context, id int64, move func() (bool, error)) (bool, error) {
-	if c.liveAccounts == nil {
-		return false, service.ErrLiveUnavailable
-	}
-	tx, err := c.liveAccounts.BeginTx(ctx, nil)
+const accountAdmissionTimeout = 2 * time.Second
+
+var errIndependentAccountIneligible = errors.New("account no longer eligible for independent capacity")
+
+// Hold the current account row through the Redis operation so rebinding
+// cannot slip between the eligibility check and the reservation. This
+// transaction writes no SQL state; a later rollback cannot undo Redis.
+func (c *concurrencyCache) withIndependentAccount(ctx context.Context, id int64, reserve func(int) (bool, error)) (bool, error) {
+	tx, err := c.accountAuthority.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var pooled bool
-	if err = tx.QueryRowContext(ctx, `SELECT `+poolBindingSQL+` FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable FOR SHARE`, id).Scan(&pooled); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, service.ErrLiveAccountIneligible
-		}
+	var limit int
+	err = tx.QueryRowContext(ctx, `SELECT `+poolBindingSQL+`, concurrency
+		FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable FOR SHARE`, id).Scan(&pooled, &limit)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && pooled) {
+		return false, errIndependentAccountIneligible
+	}
+	if err != nil {
 		return false, err
 	}
-	if pooled {
+	return reserve(limit)
+}
+
+// WithLiveAccount serializes Redis ownership transfer with binding changes.
+func (c *concurrencyCache) WithLiveAccount(ctx context.Context, id int64, move func() (bool, error)) (bool, error) {
+	if c.accountAuthority == nil {
+		return false, service.ErrLiveUnavailable
+	}
+	ok, err := c.withIndependentAccount(ctx, id, func(int) (bool, error) { return move() })
+	if errors.Is(err, errIndependentAccountIneligible) {
 		return false, service.ErrLiveAccountIneligible
 	}
-	return move()
+	return ok, err
 }
 
 func (c *concurrencyCache) AcquireLiveLease(

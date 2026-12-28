@@ -1,7 +1,7 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-hk2 .18；40项26完。S32-04只读池列表过；待共享容量/失租、PR22精确头专项。
+hk2 .18；40项26完。S32-04只读/普通拒池过；待共享容量/失租、PR22新头专项。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
@@ -86,10 +86,10 @@ hk2 .18；40项26完。S32-04只读池列表过；待共享容量/失租、PR22�
 |PR21候选|done|调度69+4、菜单42、.14/.9双史、.17标准史过|
 |S32-01/02|done|固定基线、510冲突；398保留|
 |S32-03|in_progress|工单/本地包双史过；待正式包和生产副本|
-|S32-04|in_progress|区域拒池/Live备选及重连过（race 86+6）；只读池列表 done，PG/Redis及Astra复审过；待官版写管理、共享容量/失租|
+|S32-04|in_progress|区域/普通拒池、Live备选与重连、只读池列表过；普通回归 PG/双 Redis 8/8＋Astra；待官版写管理/共享容量/失租|
 |S32-05|in_progress|占款/去重、合成逐笔扣款/成本回放过；待实支及正式包核对|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
-|S32-07|in_progress|PR22草稿；上一头专项4/4；待新头专项、上游祖先、独立审批、发行和线上验收|
+|S32-07|in_progress|PR22草稿；上一头专项4/4；待新头专项、官方祖先、独立审批、发行和线上验收|
 ## 外部等待
 - S32-03：上线启用前由运维验跨副本附件和回收，由管理员确认预审模型及数据外发（§13.5）。
 - PR19留项：直更/跨主机/431/432/434、跨区和其他协议待核。
