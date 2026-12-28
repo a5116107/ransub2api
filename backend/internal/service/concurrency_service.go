@@ -392,6 +392,9 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 				return &AcquireResult{}, nil
 			}
 		}
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
 		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
 	}
 
@@ -402,8 +405,13 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 	release := func() {
 		releaseConcurrencySlot(ctx, "account", accountID, requestID, s.cache.ReleaseAccountSlot)
 	}
+	if err == nil && acquired {
+		// A confirmed reservation still belongs to admission until the
+		// live request can adopt it; do not hand it to canceled forwarding.
+		err = context.Cause(ctx)
+	}
 	if err != nil {
-		// A lost reply does not prove the server rejected the reservation.
+		// Both ambiguous and canceled successful replies require cleanup.
 		release()
 		return nil, err
 	}

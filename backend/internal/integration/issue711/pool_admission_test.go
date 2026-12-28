@@ -290,6 +290,51 @@ func TestIssue711RedisRegularPoolLostReply(t *testing.T) {
 	require.False(t, denied.Acquired)
 }
 
+func TestIssue711RedisCanceledAccountGrant(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	f.db.SetMaxOpenConns(1)
+	id := f.ids[0]
+	_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=2 WHERE id=$1`, id)
+	require.NoError(t, err)
+	for _, client := range f.redis {
+		cache, err := repository.ProvideConcurrencyCache(client, &config.Config{}, f.db)
+		require.NoError(t, err)
+		svc := service.NewConcurrencyService(cache)
+		t.Cleanup(svc.StopAPIKeyQueue)
+		peer, err := svc.AcquireAccountSlot(ctx, id, 2)
+		require.NoError(t, err)
+		require.True(t, peer.Acquired)
+		t.Cleanup(peer.ReleaseFunc)
+
+		request, stop := context.WithCancelCause(ctx)
+		cause := errors.New("forwarding stopped before adopting account slot")
+		t.Cleanup(func() { stop(nil) })
+		canceled := false
+		client.AddHook(regularPoolLockHook{after: func(cmd redis.Cmder) error {
+			// Cancel only after Redis reports the successful reservation.
+			if !canceled && (cmd.Name() == "eval" || cmd.Name() == "evalsha") && cmd.Err() == nil {
+				canceled = true
+				stop(cause)
+			}
+			return nil
+		}})
+		grant, err := svc.AcquireAccountSlot(request, id, 2)
+		require.True(t, canceled)
+		require.ErrorIs(t, err, cause)
+		require.Nil(t, grant)
+		key := fmt.Sprintf("concurrency:account:%d", id)
+		members, err := client.ZRange(ctx, key, 0, -1).Result()
+		require.NoError(t, err)
+		require.Equal(t, []string{peer.RequestID}, members)
+		peer.ReleaseFunc()
+		count, err := client.ZCard(ctx, key).Result()
+		require.NoError(t, err)
+		require.Zero(t, count)
+	}
+}
+
 type regularPoolLockHook struct {
 	check func(redis.Cmder)
 	after func(redis.Cmder) error
