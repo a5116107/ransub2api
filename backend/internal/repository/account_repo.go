@@ -11,6 +11,7 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -101,24 +102,44 @@ func ensureCodexFingerprintSeedSQL(extraExpr string) string {
 		"ELSE " + extraExpr + " END"
 }
 
-func stripCodexFingerprintSeedFromExtraUpdate(extra map[string]any) map[string]any {
-	if extra == nil {
-		return nil
+// The pool transaction owns these fields. Ordinary imports, account edits and
+// runtime patches must not bind, unbind or replace pool decisions.
+var upstreamPoolManagedKeys = [...]string{
+	"upstream_pool_id", "upstream_pool_concurrency", "upstream_cost_first", "upstream_model_costs",
+	"upstream_capability_hold", "upstream_pool_quote", "upstream_model_routes", "upstream_pool_scheduling",
+}
+
+func stripPoolFields(extra map[string]any) {
+	for _, key := range upstreamPoolManagedKeys {
+		delete(extra, key)
 	}
-	_, seedExists := extra["codex_fingerprint_seed"]
-	_, admissionExists := extra[service.OpenAITwoFAAdmissionExtraKey]
-	_, degradationExists := extra[service.OAuthDegradationActionExtraKey]
-	if !seedExists && !admissionExists && !degradationExists {
+}
+
+func stripCodexFingerprintSeedFromExtraUpdate(extra map[string]any) map[string]any {
+	if len(extra) == 0 {
 		return extra
 	}
-	stripped := make(map[string]any, len(extra)-1)
-	for key, value := range extra {
-		if key == "codex_fingerprint_seed" || key == service.OpenAITwoFAAdmissionExtraKey || key == service.OAuthDegradationActionExtraKey {
-			continue
-		}
-		stripped[key] = value
+	_, seed := extra["codex_fingerprint_seed"]
+	_, admission := extra[service.OpenAITwoFAAdmissionExtraKey]
+	_, degradation := extra[service.OAuthDegradationActionExtraKey]
+	if !seed && !admission && !degradation && !hasPoolFields(extra) {
+		return extra
 	}
+	stripped := maps.Clone(extra)
+	stripPoolFields(stripped)
+	delete(stripped, "codex_fingerprint_seed")
+	delete(stripped, service.OpenAITwoFAAdmissionExtraKey)
+	delete(stripped, service.OAuthDegradationActionExtraKey)
 	return stripped
+}
+
+func hasPoolFields(extra map[string]any) bool {
+	for _, key := range upstreamPoolManagedKeys {
+		if _, exists := extra[key]; exists {
+			return true
+		}
+	}
+	return false
 }
 
 // NewAccountRepository 创建账户仓储实例。
@@ -198,6 +219,7 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 	}
 
 	account.Extra = copyJSONMap(account.Extra)
+	stripPoolFields(account.Extra)
 	delete(account.Extra, service.OAuthDegradationActionExtraKey)
 	builder := client.Account.Create().
 		SetName(account.Name).
@@ -939,6 +961,11 @@ func lockAndMergeAccountProbeExtra(
 	var currentExtra map[string]any
 	if len(currentExtraJSON) > 0 {
 		if err := json.Unmarshal(currentExtraJSON, &currentExtra); err != nil {
+			// A JSONB object that failed decoding (e.g. numeric overflow) is
+			// not evidence that a protected field was absent.
+			if bytes.HasPrefix(bytes.TrimSpace(currentExtraJSON), []byte("{")) {
+				return nil, err
+			}
 			logger.LegacyPrintf("repository.account",
 				"[Account] current extra unmarshal failed, codex ticket preservation skipped: id=%d err=%v",
 				account.ID, err)
@@ -1173,6 +1200,25 @@ func lockAndMergeAccountProbeExtra(
 			}
 		}
 	}
+	// Restore only the locked row's pool fields, after platform portability.
+	// Decoding via float64 would silently change large IDs and precise quotes.
+	stripPoolFields(extra)
+	if hasPoolFields(currentExtra) {
+		var exact map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(currentExtraJSON))
+		decoder.UseNumber()
+		if err := decoder.Decode(&exact); err != nil {
+			return nil, err
+		}
+		if extra == nil {
+			extra = make(map[string]any)
+		}
+		for _, key := range upstreamPoolManagedKeys {
+			if value, exists := exact[key]; exists {
+				extra[key] = value
+			}
+		}
+	}
 	mergedManual, err := service.MergeUpstreamBillingManualApplicability(ctx, currentExtra, extra)
 	if err != nil {
 		return nil, err
@@ -1344,6 +1390,7 @@ func (r *accountRepository) ApplyOpenAIOAuthReauth(
 		return false, err
 	}
 	extra = copyJSONMap(extra)
+	stripPoolFields(extra)
 	delete(extra, service.OpenAITwoFAAdmissionExtraKey)
 	delete(extra, service.OAuthDegradationActionExtraKey)
 	extraJSON, err := json.Marshal(normalizeJSONMap(extra))

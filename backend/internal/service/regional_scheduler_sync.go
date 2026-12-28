@@ -360,7 +360,7 @@ func (s *SchedulerSnapshotService) ExportRegionalScheduler(ctx context.Context, 
 		}
 		for i := range accounts {
 			a := &accounts[i]
-			if allowed[a.ID] && !a.hasUpstreamPoolBinding() && a.IsSchedulable() {
+			if allowed[a.ID] && a.IsSchedulable() {
 				if !seenAvailability[a.ID] {
 					reader, ok := s.accountRepo.(AccountAvailabilityReader)
 					if !ok {

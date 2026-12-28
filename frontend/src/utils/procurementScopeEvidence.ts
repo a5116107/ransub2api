@@ -169,7 +169,7 @@ function validAccountControls(controls: ProductPreview['account_controls'], obse
   if (typeof controls.valid_until !== 'string' || !Number.isFinite(Date.parse(controls.valid_until)) ||
     Date.parse(controls.valid_until) <= Date.parse(observedAt) || Date.parse(controls.valid_until) > Date.parse(observedAt) + 30000) return false
   return controls.state === 'pass' ? controls.reason === 'account_controls_passed' :
-    ['account_inactive', 'scheduling_disabled', 'performance_paused', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded'].includes(controls.reason)
+    ['account_inactive', 'scheduling_disabled', 'performance_paused', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded', 'shared_capacity_unavailable'].includes(controls.reason)
 }
 
 function validProductCache(item: ProcurementClassification, observedAt: string): boolean {

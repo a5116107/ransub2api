@@ -1011,7 +1011,7 @@ describe('catalog editing and scope classification in the original operations pa
     await vi.advanceTimersByTimeAsync(300000)
     expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.unknown')
   })
-  it.each(['scheduling_disabled', 'performance_paused', 'account_inactive', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded'])('keeps price and protection independent, then expires the protection snapshot (%s)', async reason => {
+  it.each(['scheduling_disabled', 'performance_paused', 'account_inactive', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded', 'shared_capacity_unavailable'])('keeps price and protection independent, then expires the protection snapshot (%s)', async reason => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)

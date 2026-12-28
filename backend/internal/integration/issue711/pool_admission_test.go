@@ -310,3 +310,73 @@ func (h regularPoolLockHook) ProcessHook(next redis.ProcessHook) redis.ProcessHo
 		return h.after(cmd)
 	}
 }
+
+// An ordinary account save must neither manufacture pool membership nor turn a
+// pooled account back into an independent source of capacity.
+func TestIssue711PoolFieldOwnership(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	f.db.SetMaxOpenConns(1)
+	id := f.ids[0]
+	repo := f.repo[0]
+	stale, err := repo.GetByID(ctx, id)
+	require.NoError(t, err)
+	const managed = `{"upstream_pool_id":9007199254740993,"upstream_pool_concurrency":2,"upstream_cost_first":true,"upstream_model_costs":{"m":0.123456789012345678},"upstream_capability_hold":{"mode":"model"},"upstream_pool_quote":{"revision":3},"upstream_model_routes":[{"model":"m"}],"upstream_pool_scheduling":{"window_minutes":5}}`
+	patch := map[string]any{"upstream_pool_id": 99, "upstream_pool_concurrency": nil, "upstream_cost_first": false, "upstream_model_costs": nil, "upstream_capability_hold": nil, "upstream_pool_quote": nil, "upstream_model_routes": nil, "upstream_pool_scheduling": nil, "ordinary": "ok"}
+	check := func(id int64, want string) {
+		t.Helper()
+		var same bool
+		require.NoError(t, f.db.QueryRowContext(ctx, `SELECT extra->>'ordinary'='ok' AND
+			(SELECT COALESCE(jsonb_object_agg(key,value),'{}'::jsonb) FROM jsonb_each(extra) WHERE $2::jsonb ? key)=$3::jsonb
+			FROM accounts WHERE id=$1`, id, managed, want).Scan(&same))
+		require.True(t, same, "pool fields changed on ordinary write for %d", id)
+	}
+	a := &service.Account{Name: "pool-ownership", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Concurrency: 2, Extra: patch}
+	require.NoError(t, repo.Create(ctx, a))
+	check(a.ID, `{}`)
+	require.Contains(t, patch, "upstream_pool_id")
+	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra=$2::jsonb WHERE id=$1`, id, managed)
+	require.NoError(t, err)
+	stale.Extra = map[string]any{"ordinary": "ok"}
+	require.NoError(t, repo.Update(ctx, stale))
+	check(id, managed)
+	require.NoError(t, f.repo[1].UpdateExtra(ctx, id, patch))
+	check(id, managed)
+	_, err = repo.BulkUpdate(ctx, []int64{id, a.ID}, service.AccountBulkUpdate{Extra: patch})
+	require.NoError(t, err)
+	check(id, managed)
+	check(a.ID, `{}`)
+	patch["codex_5h_used_percent"] = 42
+	require.NoError(t, repo.UpdateExtra(ctx, id, patch))
+	check(id, managed)
+	var taskID int64
+	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO openai_oauth_reauth_tasks
+        (account_id,status,worker_id,expected_credentials_hash) VALUES ($1,'callback_processing','worker','synthetic') RETURNING id`, id).Scan(&taskID))
+	applied, err := repo.(service.OpenAIOAuthReauthCredentialUpdater).ApplyOpenAIOAuthReauth(ctx, taskID, "worker", id, stale.Credentials, stale.Credentials, patch)
+	require.NoError(t, err)
+	require.True(t, applied)
+	check(id, managed)
+	for i, client := range f.redis {
+		require.NoError(t, f.publish(ctx, i, []int64{id}, nil))
+		cached, err := f.cache[i].GetAccount(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, cached)
+		require.Contains(t, cached.Extra, "upstream_pool_id")
+		require.False(t, cached.IsSchedulable())
+		cache, err := repository.ProvideConcurrencyCache(client, &config.Config{}, f.db)
+		require.NoError(t, err)
+		ok, err := cache.AcquireAccountSlot(ctx, id, 1, "must-not-admit")
+		require.NoError(t, err)
+		require.False(t, ok)
+	}
+	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra='{"upstream_pool_concurrency":null}' WHERE id=$1`, id)
+	require.NoError(t, err)
+	stale.Extra = patch
+	require.NoError(t, repo.Update(ctx, stale))
+	check(id, `{"upstream_pool_concurrency":null}`)
+	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra='{}' WHERE id=$1`, id)
+	require.NoError(t, err)
+	require.NoError(t, repo.Update(ctx, stale))
+	check(id, `{}`)
+}

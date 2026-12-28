@@ -165,3 +165,17 @@ func TestSelectAccountWithLoadAwareness_RestrictModelsDisabledKeepsPriorityOrder
 	require.NotNil(t, result.Account)
 	require.Equal(t, int64(1), result.Account.ID, "未开启限制时不应因定价列表过滤账号")
 }
+
+func TestGatewaySelectionSkipsPoolBeforeRoutedStickyWait(t *testing.T) {
+	f := newLoadAwareRestrictionFixture(t, false, map[string]int64{"sticky": 1}, map[string][]int64{"claude-fable-5-1": {1}})
+	repo := f.svc.accountRepo.(*mockAccountRepoForPlatform)
+	repo.accounts[0].Extra = map[string]any{"upstream_pool_concurrency": nil}
+	result, err := f.svc.SelectAccountWithLoadAwareness(f.ctx, &f.groupID, "sticky", "claude-fable-5-1", nil, "", 0)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, int64(2), result.Account.ID)
+	require.Equal(t, int64(2), f.cache.sessionBindings["sticky"])
+	require.Nil(t, result.WaitPlan)
+	require.True(t, result.Acquired)
+	result.ReleaseFunc()
+}

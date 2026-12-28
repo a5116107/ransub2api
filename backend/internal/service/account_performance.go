@@ -253,7 +253,7 @@ func (r localPerformancePauseReader) PerformancePaused(ctx context.Context, ids 
 	paused := make(map[int64]bool, len(ids))
 	for _, id := range ids {
 		a := accounts[id]
-		paused[id] = a == nil || !a.IsSchedulable() || a.hasUpstreamPoolBinding()
+		paused[id] = a == nil || !a.IsSchedulable()
 	}
 	return paused, nil
 }

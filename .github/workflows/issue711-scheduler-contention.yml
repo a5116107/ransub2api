@@ -119,13 +119,13 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -tags=unit ./internal/service ./internal/repository \
-            -run '^(TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
+            -run '^(TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/unit-green.log
           ! grep -Eq 'no tests to run|--- SKIP:' ../evidence/unit-green.log
           for name in ReconcilesOnce RechecksNextCall DoesNotCacheFailure CapturesConcurrentReopen; do
             grep -F -- "--- PASS: TestSchedulerRetiredGroupBatch$name" ../evidence/unit-green.log
           done
-          for name in RegionalPoolAccountCannotUseIndependentGrants CreateLiveCallSkipsPoolBindingsBeforeTransfer CreateLiveCallRechecksPoolOnTransferAndMigration CreateLiveCallSkipsFourStaleSelectionsWithoutSpendingSDPAttempts CreateLiveCallRechecksLocalSnapshotAfterModeration LiveSidebandReconnectAfterPoolBinding; do
+          for name in OpenAISelectionSkipsPoolBeforeStickyWait GatewaySelectionSkipsPoolBeforeRoutedStickyWait ProcurementAccountControlsRejectProtectedAccounts RegionalPoolAccountCannotUseIndependentGrants CreateLiveCallSkipsPoolBindingsBeforeTransfer CreateLiveCallRechecksPoolOnTransferAndMigration CreateLiveCallSkipsFourStaleSelectionsWithoutSpendingSDPAttempts CreateLiveCallRechecksLocalSnapshotAfterModeration LiveSidebandReconnectAfterPoolBinding; do
             grep -F -- "--- PASS: Test$name" ../evidence/unit-green.log
           done
       - name: Retired-group behavioral RED against exact baseline
@@ -175,7 +175,7 @@ jobs:
           fi
           if [ "$MODE" = green ]; then
             test "$result" -eq 0
-            for name in BatchedPublicationContention StaleRebuildCannotRestoreAccount PublicationFailureKeepsActiveAndFencesOldWriter TwoWritersDrainAccountChanges RegionalPoolAdmission RedisLiveBindingLock RedisRegularPoolAdmission RedisRegularPoolLostReply; do
+            for name in BatchedPublicationContention StaleRebuildCannotRestoreAccount PublicationFailureKeepsActiveAndFencesOldWriter TwoWritersDrainAccountChanges RegionalPoolAdmission RedisLiveBindingLock RedisRegularPoolAdmission RedisRegularPoolLostReply PoolFieldOwnership; do
               grep -F -- "--- PASS: TestIssue711$name" ../evidence/integration.log
             done
           else

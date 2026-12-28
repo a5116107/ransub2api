@@ -328,6 +328,11 @@ func (a *Account) schedulingBlockReasonAt(now time.Time) string {
 	if a.PerformancePaused {
 		return "performance_paused"
 	}
+	// Pool bindings cannot use independent slots. Do not turn an ineligible
+	// candidate into a sticky wait plan while shared capacity is unavailable.
+	if a.hasUpstreamPoolBinding() {
+		return "shared_capacity_unavailable"
+	}
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
 		return "account_expired"
 	}

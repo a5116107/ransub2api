@@ -339,6 +339,7 @@ func TestProcurementAccountControlsRejectProtectedAccounts(t *testing.T) {
 	}{
 		{"manual pause", func(a *Account) { a.Schedulable = false }},
 		{"performance pause", func(a *Account) { a.PerformancePaused = true }},
+		{"pool requires shared capacity", func(a *Account) { a.Extra["upstream_pool_id"] = 7 }},
 		{"inactive", func(a *Account) { a.Status = StatusDisabled }},
 		{"expired", func(a *Account) { a.AutoPauseOnExpired = true; a.ExpiresAt = &at }},
 		{"overloaded", func(a *Account) { until := at.Add(time.Minute); a.OverloadUntil = &until }},

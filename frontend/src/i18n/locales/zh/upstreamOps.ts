@@ -631,7 +631,7 @@ export default {
     evaluatedGatesLegacy: '缺少账号保护或价格有效期，请重新核对。',
     accountControlsTitle: '账号保护',
     accountControlsStates: { pass: '核对时通过', fail: '账号保护拒绝', unknown: '未核对或已到期' },
-    accountControlsReasons: { account_controls_passed: '核对时未触发账号保护；不代表已取得并发槽位。', account_unavailable: '账号未读取到，保持未知。', account_state_unconfirmed: '账号状态未识别，保持未知。', account_inactive: '账号未启用或处于错误状态。', scheduling_disabled: '账号已停止调度；不会因价格通过自动恢复。', performance_paused: '性能或 AI 运维保护已暂停此账号。', account_expired: '账号已到期且启用了到期暂停。', account_overloaded: '账号处于过载保护期。', account_rate_limited: '账号限流尚未恢复。', account_cooldown: '账号处于临时冷却期。', account_quota_exceeded: '账号原生额度已用尽。', expired: '保护快照已到期，请重新预演；到期不代表已恢复。', not_checked: '服务未返回账号保护核对，保持未知。' },
+    accountControlsReasons: { shared_capacity_unavailable: '账号有上游池配置，共享容量尚未启用，暂不接单。', account_controls_passed: '核对时未触发账号保护；不代表已取得并发槽位。', account_unavailable: '账号未读取到，保持未知。', account_state_unconfirmed: '账号状态未识别，保持未知。', account_inactive: '账号未启用或处于错误状态。', scheduling_disabled: '账号已停止调度；不会因价格通过自动恢复。', performance_paused: '性能或 AI 运维保护已暂停此账号。', account_expired: '账号已到期且启用了到期暂停。', account_overloaded: '账号处于过载保护期。', account_rate_limited: '账号限流尚未恢复。', account_cooldown: '账号处于临时冷却期。', account_quota_exceeded: '账号原生额度已用尽。', expired: '保护快照已到期，请重新预演；到期不代表已恢复。', not_checked: '服务未返回账号保护核对，保持未知。' },
     evaluatedGatesBoundary: '结果最多保留 30 秒，不预留容量。供货资格见上方。',
 
     availabilityTitle: '当前范围的最新可用状态',
