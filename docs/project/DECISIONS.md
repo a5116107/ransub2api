@@ -9091,3 +9091,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 ### 2026-12-28 · S32-07 候选 a7d15ce88 托管专项复验
 - PR #22 head 精确为 `a7d15ce8872919aa7904f1328072638b89404815`。托管工作流 `52178550172` 在该 SHA 上完成，green、red-locks、red-state、red-retirement 四作业均成功；red 作业是预期缺陷基线检查，不等同平台通用 PR checks。
 - PR 聚合 checks 当前仍报告 0、reviews 0，保持 draft；该专项只关闭 exact-head 专项复验，不关闭 S32-07，也不替代独立维护者审批。production 仍为 `f8f983c4368a48f11172137326955be75feddf64`，生产未变。
+
+### 2026-12-28 · S32-07 当前候选 b859adb exact-head 托管复验
+- 工作流 run `52195851530` 固定 head `b859adb97db367c0a4834d722d97aca9a0b7e9c5`，结论 success；green、red-locks、red-state、red-retirement 四作业全部成功。green 的精确候选单测/race 及真实 PostgreSQL 18 + 两套独立 Redis 行为作业通过；RED 作业验证历史缺陷基线，不作为产品行为通过。
+- 完成 exact-head 专项复验子项。PR #22 仍为 draft；聚合 checks 0、reviews 0。S32-07 仍在办，不代表通用 CI、维护者审批、合并、发行或生产验收。
+- Astra 只读评审确认官方 GET 池列表可单独验收，但不是完整池管理/调度；需真实路由角色拒绝、密钥排除、成功和依赖错误行为测试。当前本地无池列表实现，未引入不完整 API；S32-04 保持在办。
