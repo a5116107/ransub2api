@@ -9096,3 +9096,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 工作流 run `52195851530` 固定 head `b859adb97db367c0a4834d722d97aca9a0b7e9c5`，结论 success；green、red-locks、red-state、red-retirement 四作业全部成功。green 的精确候选单测/race 及真实 PostgreSQL 18 + 两套独立 Redis 行为作业通过；RED 作业验证历史缺陷基线，不作为产品行为通过。
 - 完成 exact-head 专项复验子项。PR #22 仍为 draft；聚合 checks 0、reviews 0。S32-07 仍在办，不代表通用 CI、维护者审批、合并、发行或生产验收。
 - Astra 只读评审确认官方 GET 池列表可单独验收，但不是完整池管理/调度；需真实路由角色拒绝、密钥排除、成功和依赖错误行为测试。当前本地无池列表实现，未引入不完整 API；S32-04 保持在办。
+
+### 2026-12-28 · S32-04 只读池列表子验收完成
+- 按官方 `a2f36b52d` 接入管理员 GET，池 ID/修订由数据库列决定，渠道绑定读现有目录，不重复入库；未接官方写管理、外部探测或共享租约。共享池用量及缺样线路显示未知。现有 Redis 批量计数改为只计有效普通和 Live 槽，不回收成员；保留原清理机制。历史含凭证或参数的 URL 不返回、不改库。
+- Astra 独立初审指出 Redis 读副作用、存量 URL 和受限账号读 Key 验收缺口，修复后复审无阻断。补分阶段断言防普通与 Live 过期时间对调。14 个路由场景通过（1.474s）；真实 PG18.1 单连接 + Redis8.4 验证绑定修订、两类槽、Redis 成员及分数不变、池 JSONB 不变（`TestUpstreamPoolListCurrentBindingHTTP`，12.444s），容器回收；并发容量回归及相关 Go vet 通过。
+- 只关 S32-04 子验收，父项仍在办；统一统计 40 项：26 完成、13 在办、1 待开始。不以子代理审查代替远端维护者审批。

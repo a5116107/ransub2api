@@ -10,6 +10,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const upstreamPoolsPath = "/upstream-pools"
+
 // RegisterAdminRoutes 注册管理员路由
 func RegisterAdminRoutes(
 	v1 *gin.RouterGroup,
@@ -30,6 +32,13 @@ func RegisterAdminRoutes(
 	}
 
 	admin := v1.Group("/admin")
+	poolListPath := admin.BasePath() + "/accounts" + upstreamPoolsPath
+	admin.Use(func(c *gin.Context) {
+		// Set before authorization rejects a restricted key or observer.
+		if c.Request.Method == "GET" && c.FullPath() == poolListPath {
+			c.Header("Cache-Control", "no-store")
+		}
+	})
 	admin.Use(gin.HandlerFunc(adminAuth))
 	// 面板全局按用户限流（默认管理员豁免，可在系统设置中关闭豁免）
 	admin.Use(panelRateLimiter.Global())
@@ -453,6 +462,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("", h.Admin.Account.List)
 		accounts.GET("/concurrency-summary", h.Admin.Account.GetConcurrencySummary)
 		accounts.GET("/management-capabilities", h.Admin.Setting.GetAccountManagementCapabilities)
+		accounts.GET(upstreamPoolsPath, h.Admin.Account.ListUpstreamPools)
 		accounts.GET("/upstream-billing-rates", h.Admin.Account.GetUpstreamBillingRates)
 		accounts.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
 		accounts.GET("/upstream-billing-probe/budget", h.Admin.Account.GetMonitoringProbeBudget)

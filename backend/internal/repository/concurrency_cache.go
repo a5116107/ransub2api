@@ -897,6 +897,7 @@ func (c *concurrencyCache) GetAccountConcurrency(ctx context.Context, accountID 
 	return result, nil
 }
 
+// GetAccountConcurrencyBatch counts active slots without reaping expired members.
 func (c *concurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error) {
 	if len(accountIDs) == 0 {
 		return map[int64]int{}, nil
@@ -906,24 +907,21 @@ func (c *concurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, accou
 	if err != nil {
 		return nil, fmt.Errorf("redis TIME: %w", err)
 	}
-	cutoffTime := now.Unix() - int64(c.slotTTLSeconds)
-
+	// Exclusive lower bounds match the cleanup worker's inclusive cutoff.
+	regularMin := "(" + strconv.FormatInt(now.Unix()-int64(c.slotTTLSeconds), 10)
+	liveMin := "(" + strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10)
 	pipe := c.rdb.Pipeline()
 	type accountCmd struct {
-		accountID int64
-		zcardCmd  *redis.IntCmd
-		liveCmd   *redis.IntCmd
+		accountID  int64
+		regularCmd *redis.IntCmd
+		liveCmd    *redis.IntCmd
 	}
 	cmds := make([]accountCmd, 0, len(accountIDs))
 	for _, accountID := range accountIDs {
-		slotKey := accountSlotKeyPrefix + strconv.FormatInt(accountID, 10)
-		liveKey := liveAccountSlotKeyPrefix + strconv.FormatInt(accountID, 10)
-		pipe.ZRemRangeByScore(ctx, slotKey, "-inf", strconv.FormatInt(cutoffTime, 10))
-		pipe.ZRemRangeByScore(ctx, liveKey, "-inf", strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10))
 		cmds = append(cmds, accountCmd{
-			accountID: accountID,
-			zcardCmd:  pipe.ZCard(ctx, slotKey),
-			liveCmd:   pipe.ZCard(ctx, liveKey),
+			accountID:  accountID,
+			regularCmd: pipe.ZCount(ctx, accountSlotKey(accountID), regularMin, "+inf"),
+			liveCmd:    pipe.ZCount(ctx, liveAccountSlotKey(accountID), liveMin, "+inf"),
 		})
 	}
 
@@ -933,7 +931,7 @@ func (c *concurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, accou
 
 	result := make(map[int64]int, len(accountIDs))
 	for _, cmd := range cmds {
-		result[cmd.accountID] = int(cmd.zcardCmd.Val() + cmd.liveCmd.Val())
+		result[cmd.accountID] = int(cmd.regularCmd.Val() + cmd.liveCmd.Val())
 	}
 	return result, nil
 }
