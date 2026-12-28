@@ -309,6 +309,8 @@ interface NavItem {
   children?: NavItem[]
   section?: string
   noticeId?: string
+  /** Extra words that feature search matches, such as a former name. */
+  keywords?: string
   /**
    * When true, the parent item only toggles the expand/collapse state and
    * does NOT navigate to its `path`. The `path` is purely a stable key.
@@ -1056,6 +1058,7 @@ const adminNavItems = computed((): NavItem[] => {
       children: [
         { path: '/admin/price-catalog', label: t('priceCatalog.title'), icon: PriceTagIcon, noticeId: NEW_FEATURE_NOTICES.globalPriceCatalog },
         { path: '/admin/channels/pricing', label: t('nav.channelPricing'), icon: PriceTagIcon },
+        { path: '/admin/custom-upstream', label: t('customUpstream.nav'), icon: ServerIcon, noticeId: NEW_FEATURE_NOTICES.customUpstream },
         monitor,
       ],
     },
@@ -1068,7 +1071,7 @@ const adminNavItems = computed((): NavItem[] => {
       { path: '/admin/auto-config', label: t('autoConfig.title'), icon: AccountOpsIcon, noticeId: NEW_FEATURE_NOTICES.oauthInitialModelSelection },
       { path: '/admin/priority-scheduling', label: t('priorityScheduling.title'), icon: AccountOpsIcon, noticeId: NEW_FEATURE_NOTICES.prioritySchedulingDashboard },
       { path: '/admin/qqbot/overview', label: t('qqbot.title'), icon: AccountOpsIcon, noticeId: NEW_FEATURE_NOTICES.qqCommunity },
-      { path: '/admin/channel-config', label: t('channelConfig.title'), icon: ChannelRouteIcon, noticeId: NEW_FEATURE_NOTICES.channelConfig },
+      { path: '/admin/channel-config', label: t('channelConfig.title'), keywords: t('channelConfig.formerTitle'), icon: ChannelRouteIcon, noticeId: NEW_FEATURE_NOTICES.upstreamConnect },
       { path: '/admin/profit-operations', label: t('profitOps.title'), icon: ProfitBoardIcon },
       { path: '/admin/account-quality', label: t('qualityOps.title'), icon: QualityOpsIcon, noticeId: NEW_FEATURE_NOTICES.qualityRetestRest },
       { path: '/admin/controlled-experiments', label: t('controlledExperiments.title'), icon: QualityOpsIcon },

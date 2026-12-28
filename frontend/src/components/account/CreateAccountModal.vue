@@ -3448,23 +3448,45 @@
         </p>
       </div>
 
+      <UpstreamRoutesEditor
+        v-if="upstreamRoutesSupported"
+        v-model="upstreamRoutes"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+        :user-id="authStore.user?.id"
+      />
+
       <UpstreamRequestIdHeaderField
         v-model="upstreamRequestIdHeader"
         :platform="form.platform"
         :type="form.type"
       />
 
-      <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
-          <input v-model.number="form.concurrency" type="number" min="1" class="input"
-            @input="form.concurrency = Math.max(1, form.concurrency || 1)" />
+          <input
+            v-model.number="form.concurrency"
+            type="number"
+            inputmode="numeric"
+            min="1"
+            step="1"
+            placeholder="1"
+            class="input"
+            @blur="form.concurrency = normalizePositiveIntOnBlur(form.concurrency)"
+          />
         </div>
         <div>
           <label class="input-label">{{ t('admin.accounts.loadFactor') }}</label>
-          <input v-model.number="form.load_factor" type="number" min="1"
-            class="input" :placeholder="String(form.concurrency || 1)"
-            @input="form.load_factor = (form.load_factor &amp;&amp; form.load_factor >= 1) ? form.load_factor : null" />
+          <input
+            v-model.number="form.load_factor"
+            type="number"
+            inputmode="numeric"
+            min="1"
+            step="1"
+            class="input"
+            :placeholder="String(resolvedConcurrency)"
+            @blur="form.load_factor = resolveOptionalPositiveIntInput(form.load_factor)"
+          />
           <p class="input-hint">{{ t('admin.accounts.loadFactorHint') }}</p>
         </div>
         <div>
@@ -3472,15 +3494,28 @@
           <input
             v-model.number="form.priority"
             type="number"
+            inputmode="numeric"
             min="1"
+            step="1"
+            placeholder="1"
             class="input"
             data-tour="account-form-priority"
+            @blur="form.priority = normalizePositiveIntOnBlur(form.priority)"
           />
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
         <div>
           <label class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
-          <input v-model.number="form.rate_multiplier" type="number" min="0" step="0.001" class="input" />
+          <input
+            v-model.number="form.rate_multiplier"
+            type="number"
+            inputmode="decimal"
+            min="0"
+            step="0.001"
+            placeholder="1"
+            class="input"
+            @blur="form.rate_multiplier = normalizeNonNegativeNumberOnBlur(form.rate_multiplier)"
+          />
           <p class="input-hint">{{ t('admin.accounts.billingRateMultiplierHint') }}</p>
         </div>
         <div>
@@ -4710,11 +4745,15 @@ import UpstreamPoolNotice from './UpstreamPoolNotice.vue'
 import OpenAIProxySettings from '@/components/account/OpenAIProxySettings.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import UpstreamRoutesEditor from '@/components/account/UpstreamRoutesEditor.vue'
+import { UPSTREAM_ROUTES_EXTRA_KEY, buildUpstreamRoutes, findUpstreamRouteProblem, supportsUpstreamRoutes, type UpstreamRouteRow } from '@/utils/upstreamRoutes'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import { useAccountProxies } from '@/composables/useAccountProxies'
+import { useCustomApiOptions } from '@/composables/useCustomApiOptions'
+import { normalizeCapabilities } from '@/utils/openaiCapabilities'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
@@ -4785,6 +4824,14 @@ import {
   type OpenAIWSMode
 } from '@/utils/openaiWsMode'
 import OAuthAuthorizationFlow from './OAuthAuthorizationFlow.vue'
+import {
+  normalizeNonNegativeNumberOnBlur,
+  normalizePositiveIntOnBlur,
+  resolveNonNegativeNumberInput,
+  resolveOptionalPositiveIntInput,
+  resolvePositiveIntInput,
+  type NumericInputValue
+} from '@/utils/numberInput'
 
 // Type for exposed OAuthAuthorizationFlow component
 // Note: defineExpose automatically unwraps refs, so we use the unwrapped types
@@ -4819,12 +4866,23 @@ const oauthStepTitle = computed(() => {
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
 const costMultiplier = ref(DEFAULT_ACCOUNT_COST_MULTIPLIER)
 const upstreamRequestIdHeader = ref('')
+const upstreamRoutes = ref<UpstreamRouteRow[]>([])
+const upstreamRoutesSupported = computed(() => supportsUpstreamRoutes(form.platform, form.type))
 const withAccountExtraSettings = (extra?: Record<string, unknown>): Record<string, unknown> => {
   if (!isValidAccountCostMultiplier(costMultiplier.value)) {
     throw new Error(t('admin.accounts.costMultiplierInvalid'))
   }
   const name = upstreamRequestIdHeader.value.trim()
-  return { ...(extra || {}), cost_multiplier: costMultiplier.value, ...(name ? { upstream_request_id_header: name } : {}) }
+  const routes = upstreamRoutesSupported.value ? upstreamRoutes.value : []
+  if (findUpstreamRouteProblem(routes)) {
+    throw new Error(t('admin.accounts.upstreamRoutes.fixProblems'))
+  }
+  return {
+    ...(extra || {}),
+    cost_multiplier: costMultiplier.value,
+    ...(name ? { upstream_request_id_header: name } : {}),
+    ...(routes.length ? { [UPSTREAM_ROUTES_EXTRA_KEY]: buildUpstreamRoutes(routes) } : {})
+  }
 }
 
 const baseUrlHint = computed(() => {
@@ -5586,21 +5644,17 @@ const openAITextEndpointCapabilityLabel = computed(() => {
   }
   return t('admin.accounts.openai.capabilityTextAuto')
 })
+const customApis = useCustomApiOptions(computed(() => props.show && form.platform === 'openai' && accountCategory.value === 'apikey'))
 const openAIEndpointCapabilityOptions = computed<{ value: OpenAIEndpointCapability; label: string }[]>(() => [
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
   { value: 'seedance', label: 'Seedance (Ark)' },
-  { value: 'videos', label: 'OpenAI Videos' }
+  { value: 'videos', label: 'OpenAI Videos' },
+  ...customApis.withChosen(openAIEndpointCapabilities.value)
 ])
 const openAITextGenerationCapabilityEnabled = computed(() =>
   openAIEndpointCapabilities.value.includes('chat_completions')
 )
-
-const normalizeOpenAIEndpointCapabilities = (values: OpenAIEndpointCapability[]) => {
-  const allowed: OpenAIEndpointCapability[] = ['chat_completions', 'embeddings', 'seedance', 'videos']
-  const selected = allowed.filter((value) => values.includes(value))
-  return selected.length > 0 ? selected : ['chat_completions', 'embeddings'] as OpenAIEndpointCapability[]
-}
 
 const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, event?: Event) => {
   if (openAIEndpointCapabilities.value.includes(capability)) {
@@ -5617,14 +5671,14 @@ const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, ev
     }
     return
   }
-  openAIEndpointCapabilities.value = normalizeOpenAIEndpointCapabilities([
+  openAIEndpointCapabilities.value = normalizeCapabilities([
     ...openAIEndpointCapabilities.value,
     capability
   ])
 }
 
 const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
-  const capabilities = normalizeOpenAIEndpointCapabilities(openAIEndpointCapabilities.value)
+  const capabilities = normalizeCapabilities(openAIEndpointCapabilities.value)
   if (capabilities.length === 2 && capabilities.includes('chat_completions') && capabilities.includes('embeddings')) {
     delete credentials.openai_capabilities
     return
@@ -5825,14 +5879,18 @@ const form = reactive({
   type: 'oauth' as AccountType, // Will be 'oauth', 'setup-token', or 'apikey'
   credentials: {} as Record<string, unknown>,
   proxy_id: null as number | null,
-  concurrency: 10,
-  load_factor: null as number | null,
-  priority: 1,
-  rate_multiplier: 1,
+  concurrency: 10 as NumericInputValue,
+  load_factor: null as NumericInputValue,
+  priority: 1 as NumericInputValue,
+  rate_multiplier: 1 as NumericInputValue,
   group_ids: [] as number[],
   stream_only: false,
   expires_at: null as number | null
 })
+const resolvedConcurrency = computed(() => resolvePositiveIntInput(form.concurrency, 1))
+const resolvedLoadFactor = computed(() => resolveOptionalPositiveIntInput(form.load_factor))
+const resolvedPriority = computed(() => resolvePositiveIntInput(form.priority, 1))
+const resolvedRateMultiplier = computed(() => resolveNonNegativeNumberInput(form.rate_multiplier, 1))
 
 const usesRequestProxies = computed(() => form.platform === 'openai' && form.type === 'oauth' && openaiProxyMode.value === 'request')
 const autoAssignIpv6 = computed(() => {
@@ -6588,6 +6646,7 @@ const resetForm = () => {
   providerSelection.value = null
   apiKeyValue.value = ''
   upstreamRequestIdHeader.value = ''
+  upstreamRoutes.value = []
   upstreamBillingAutoProbeEnabled.value = true
   upstreamGroupSyncEnabled.value = false
   createSchedulingThresholdOverrideEnabled.value = false
@@ -6709,7 +6768,7 @@ const resetForm = () => {
 function openUpstreamPool() {
   emit('start-pool', {
     kind: gatewayKind.value, name: form.name.trim(), url: gatewayBaseUrl.value.trim(),
-    key: gatewayApiKey.value.trim(), concurrency: form.concurrency, groups: [...form.group_ids], models: [...allowedModels.value]
+    key: gatewayApiKey.value.trim(), concurrency: resolvedConcurrency.value, groups: [...form.group_ids], models: [...allowedModels.value]
   })
 }
 
@@ -7337,6 +7396,10 @@ const handleSubmit = async () => {
 
   await doCreateAccount({
     ...form,
+    concurrency: resolvedConcurrency.value,
+    load_factor: resolvedLoadFactor.value ?? undefined,
+    priority: resolvedPriority.value,
+    rate_multiplier: resolvedRateMultiplier.value,
     group_ids: form.group_ids,
     extra: withAccountExtraSettings(extra),
     upstream_billing_probe_enabled: upstreamBillingAutoProbeEnabled.value,
@@ -7514,10 +7577,10 @@ const createAccountAndFinish = async (
     credentials,
     extra: finalExtra,
     proxy_id: authStore.isObserver ? undefined : form.proxy_id,
-    concurrency: form.concurrency,
-    load_factor: form.load_factor ?? undefined,
-    priority: form.priority,
-    rate_multiplier: form.rate_multiplier,
+    concurrency: resolvedConcurrency.value,
+    load_factor: resolvedLoadFactor.value ?? undefined,
+    priority: resolvedPriority.value,
+    rate_multiplier: resolvedRateMultiplier.value,
     group_ids: form.group_ids,
     expires_at: form.expires_at,
     // 上游倍率探测对全部 API-key 平台开放（antigravity upstream 走本 helper）；
@@ -7582,10 +7645,10 @@ const handleGrokValidateRT = async (refreshTokenInput: string) => {
           credentials,
           extra: withAccountExtraSettings(extra),
           proxy_id: form.proxy_id,
-          concurrency: form.concurrency,
-          load_factor: form.load_factor ?? undefined,
-          priority: form.priority,
-          rate_multiplier: form.rate_multiplier,
+          concurrency: resolvedConcurrency.value,
+          load_factor: resolvedLoadFactor.value ?? undefined,
+          priority: resolvedPriority.value,
+          rate_multiplier: resolvedRateMultiplier.value,
           group_ids: form.group_ids,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
@@ -7650,10 +7713,10 @@ const handleGrokImportSSO = async (ssoInput: string) => {
       proxy_id: form.proxy_id,
       group_ids: form.group_ids,
       credentials,
-      concurrency: form.concurrency,
-      load_factor: form.load_factor ?? undefined,
-      priority: form.priority,
-      rate_multiplier: form.rate_multiplier,
+      concurrency: resolvedConcurrency.value,
+      load_factor: resolvedLoadFactor.value ?? undefined,
+      priority: resolvedPriority.value,
+      rate_multiplier: resolvedRateMultiplier.value,
       expires_at: form.expires_at,
       auto_pause_on_expired: autoPauseOnExpired.value
     })
@@ -7759,10 +7822,10 @@ const handleGrokAuthorizePassword = async (emailPasswordInput: string) => {
           credentials,
           extra: withAccountExtraSettings(extra),
           proxy_id: form.proxy_id,
-          concurrency: form.concurrency,
-          load_factor: form.load_factor ?? undefined,
-          priority: form.priority,
-          rate_multiplier: form.rate_multiplier,
+          concurrency: resolvedConcurrency.value,
+          load_factor: resolvedLoadFactor.value ?? undefined,
+          priority: resolvedPriority.value,
+          rate_multiplier: resolvedRateMultiplier.value,
           group_ids: form.group_ids,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
@@ -7883,10 +7946,10 @@ const handleOpenAIExchange = async (authCode: string) => {
         credentials,
         extra: withAccountExtraSettings(extra),
         proxy_id: form.proxy_id,
-        concurrency: form.concurrency,
-        load_factor: form.load_factor ?? undefined,
-        priority: form.priority,
-        rate_multiplier: form.rate_multiplier,
+        concurrency: resolvedConcurrency.value,
+        load_factor: resolvedLoadFactor.value ?? undefined,
+        priority: resolvedPriority.value,
+        rate_multiplier: resolvedRateMultiplier.value,
         group_ids: form.group_ids,
         expires_at: form.expires_at,
         auto_pause_on_expired: autoPauseOnExpired.value
@@ -7994,10 +8057,10 @@ const importTwoFACredential = async (credential: Record<string, unknown>, email:
     name: form.name.trim() ? `${form.name.trim()} (${email})` : email,
     notes: form.notes || null,
     proxy_id: form.proxy_id,
-    concurrency: form.concurrency,
-    load_factor: form.load_factor ?? undefined,
-    priority: form.priority,
-    rate_multiplier: form.rate_multiplier,
+    concurrency: resolvedConcurrency.value,
+    load_factor: resolvedLoadFactor.value ?? undefined,
+    priority: resolvedPriority.value,
+    rate_multiplier: resolvedRateMultiplier.value,
     group_ids: form.group_ids,
     expires_at: form.expires_at,
     auto_pause_on_expired: autoPauseOnExpired.value,
@@ -8069,10 +8132,10 @@ const handleOpenAIImportCodexSession = async (content: string) => {
       name: form.name,
       notes: form.notes || null,
       proxy_id: form.proxy_id,
-      concurrency: form.concurrency,
-      load_factor: form.load_factor ?? undefined,
-      priority: form.priority,
-      rate_multiplier: form.rate_multiplier,
+      concurrency: resolvedConcurrency.value,
+      load_factor: resolvedLoadFactor.value ?? undefined,
+      priority: resolvedPriority.value,
+      rate_multiplier: resolvedRateMultiplier.value,
       group_ids: form.group_ids,
       expires_at: form.expires_at,
       auto_pause_on_expired: autoPauseOnExpired.value,
@@ -8155,10 +8218,10 @@ const handleOpenAIImportCodexPAT = async (accessToken: string) => {
       name: form.name,
       notes: form.notes || null,
       proxy_id: form.proxy_id,
-      concurrency: form.concurrency,
-      load_factor: form.load_factor ?? undefined,
-      priority: form.priority,
-      rate_multiplier: form.rate_multiplier,
+      concurrency: resolvedConcurrency.value,
+      load_factor: resolvedLoadFactor.value ?? undefined,
+      priority: resolvedPriority.value,
+      rate_multiplier: resolvedRateMultiplier.value,
       group_ids: form.group_ids,
       expires_at: form.expires_at,
       auto_pause_on_expired: autoPauseOnExpired.value,
@@ -8257,10 +8320,10 @@ const handleOpenAIBatchRT = async (refreshTokenInput: string, clientId?: string)
             credentials,
             extra: withAccountExtraSettings(extra),
             proxy_id: form.proxy_id,
-            concurrency: form.concurrency,
-            load_factor: form.load_factor ?? undefined,
-            priority: form.priority,
-            rate_multiplier: form.rate_multiplier,
+            concurrency: resolvedConcurrency.value,
+            load_factor: resolvedLoadFactor.value ?? undefined,
+            priority: resolvedPriority.value,
+            rate_multiplier: resolvedRateMultiplier.value,
             group_ids: form.group_ids,
             expires_at: form.expires_at,
             auto_pause_on_expired: autoPauseOnExpired.value
@@ -8358,10 +8421,10 @@ const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
           credentials,
           extra: withAccountExtraSettings(buildAntigravityExtra()),
           proxy_id: form.proxy_id,
-          concurrency: form.concurrency,
-          load_factor: form.load_factor ?? undefined,
-          priority: form.priority,
-          rate_multiplier: form.rate_multiplier,
+          concurrency: resolvedConcurrency.value,
+          load_factor: resolvedLoadFactor.value ?? undefined,
+          priority: resolvedPriority.value,
+          rate_multiplier: resolvedRateMultiplier.value,
           group_ids: form.group_ids,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
@@ -8731,10 +8794,10 @@ const handleCookieAuth = async (sessionKey: string) => {
           credentials,
           extra: withAccountExtraSettings(extra),
           proxy_id: form.proxy_id,
-          concurrency: form.concurrency,
-          load_factor: form.load_factor ?? undefined,
-          priority: form.priority,
-          rate_multiplier: form.rate_multiplier,
+          concurrency: resolvedConcurrency.value,
+          load_factor: resolvedLoadFactor.value ?? undefined,
+          priority: resolvedPriority.value,
+          rate_multiplier: resolvedRateMultiplier.value,
           group_ids: form.group_ids,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value

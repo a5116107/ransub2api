@@ -464,7 +464,80 @@ export interface EmailCodeProtection {
 /**
  * System settings interface
  */
-export interface SystemSettings {
+export interface LiandongMapping {
+  goods_key: string;
+  face: number;
+}
+
+export interface LiandongSettings {
+  liandong_enabled: boolean;
+  liandong_display_name: string;
+  liandong_shop_url: string;
+  liandong_proxy_id: number;
+  liandong_proxy_url: string;
+  liandong_goods_map: LiandongMapping[];
+  liandong_sync_pricing: boolean;
+}
+
+export interface LiandongCredentials {
+  liandong_merchant_token?: string;
+  liandong_clear_merchant_token?: boolean;
+  liandong_merchant_cookie?: string;
+  liandong_clear_merchant_cookie?: boolean;
+}
+
+export interface LiandongCredentialStatus {
+  liandong_merchant_token_configured: boolean;
+  liandong_merchant_cookie_configured: boolean;
+}
+
+export interface LiandongOverride {
+  shop_url?: string;
+  merchant_token?: string;
+  clear_merchant_token?: boolean;
+  merchant_cookie?: string;
+  clear_merchant_cookie?: boolean;
+  proxy_id?: number;
+  proxy_url?: string;
+  goods_map?: LiandongMapping[];
+  sync_pricing?: boolean;
+}
+
+export interface LiandongProbeResult {
+  ok: boolean;
+  status: string;
+  message: string;
+  proxy_mode: string;
+  proxy_summary: string;
+  merchant_ready: boolean;
+  merchant_user?: string;
+  default_fee_payer?: number;
+  channel_id?: number;
+  channel_rate: number;
+  fee_rate: number;
+  faces: number[];
+  prices?: Record<string, number>;
+  shop_products?: Array<{
+    goods_key: string;
+    name: string;
+    price: string;
+    stock: number;
+    minimum: number;
+    contact_format: string;
+    suggested_face?: number;
+  }>;
+  checked_at: string;
+}
+
+export async function probeLiandong(input: LiandongOverride = {}) {
+  return (await apiClient.post<LiandongProbeResult>("/admin/liandong/probe", input)).data;
+}
+
+export async function syncLiandongPricing(input: LiandongOverride = {}) {
+  return (await apiClient.post<{ updated: number }>("/admin/liandong/sync-pricing", input)).data;
+}
+
+export interface SystemSettings extends Partial<LiandongSettings & LiandongCredentialStatus> {
 	excel_bps_enabled: boolean;
 	prism_browser_enabled: boolean;
 	prism_browser_base_url: string;
@@ -482,6 +555,7 @@ export interface SystemSettings {
   promo_code_enabled: boolean;
   password_reset_enabled: boolean;
   frontend_url: string;
+  frontend_url_allowlist: string[];
   invitation_code_enabled: boolean;
   totp_enabled: boolean; // TOTP 双因素认证
   totp_encryption_key_configured: boolean; // TOTP 加密密钥是否已配置
@@ -859,6 +933,7 @@ export interface SystemSettings {
   model_plaza_enabled: boolean;
   model_plaza_mode?: ModelPlazaMode;
   model_plaza_performance_enabled?: boolean;
+  model_plaza_scores_enabled?: boolean;
   model_plaza_require_auth: boolean;
   model_plaza_description: string;
   model_plaza_usd_to_cny_rate?: number;
@@ -907,7 +982,7 @@ export interface SystemSettings {
   excel_bps_image_ttl_minutes: number;
 }
 
-export interface UpdateSettingsRequest {
+export interface UpdateSettingsRequest extends Partial<LiandongSettings>, LiandongCredentials {
 	excel_bps_enabled?: boolean;
 	prism_browser_enabled?: boolean;
 	prism_browser_base_url?: string;
@@ -924,6 +999,7 @@ export interface UpdateSettingsRequest {
   promo_code_enabled?: boolean;
   password_reset_enabled?: boolean;
   frontend_url?: string;
+  frontend_url_allowlist?: string[];
   invitation_code_enabled?: boolean;
   totp_enabled?: boolean; // TOTP 双因素认证
   passkey_enabled?: boolean;
@@ -1250,6 +1326,7 @@ export interface UpdateSettingsRequest {
   model_plaza_enabled?: boolean;
   model_plaza_mode?: ModelPlazaMode;
   model_plaza_performance_enabled?: boolean;
+  model_plaza_scores_enabled?: boolean;
   model_plaza_require_auth?: boolean;
   model_plaza_description?: string;
   model_plaza_usd_to_cny_rate?: number;
@@ -1914,6 +1991,8 @@ export async function resetWebSearchUsage(payload: {
 export const settingsAPI = {
   getSettings,
   updateSettings,
+  probeLiandong,
+  syncLiandongPricing,
   testSmtpConnection,
   sendTestEmail,
   getEmailTemplates,

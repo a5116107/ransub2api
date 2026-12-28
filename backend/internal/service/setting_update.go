@@ -189,6 +189,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, infraerrors.BadRequest("INVALID_FORWARDED_CLIENT_IP_HEADERS", err.Error())
 	}
 	settings.ForwardedClientIPHeaders = normalizedForwardedClientIPHeaders
+	normalizedFrontendURLAllowlist, err := config.NormalizeFrontendURLAllowlist(settings.FrontendURLAllowlist)
+	if err != nil {
+		return nil, infraerrors.BadRequest("INVALID_FRONTEND_URL_ALLOWLIST", err.Error())
+	}
+	settings.FrontendURLAllowlist = normalizedFrontendURLAllowlist
 	alipaySource, err := normalizeVisibleMethodSettingSource("alipay", settings.PaymentVisibleMethodAlipaySource, settings.PaymentVisibleMethodAlipayEnabled)
 	if err != nil {
 		return nil, err
@@ -260,6 +265,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyPromoCodeEnabled] = strconv.FormatBool(settings.PromoCodeEnabled)
 	updates[SettingKeyPasswordResetEnabled] = strconv.FormatBool(settings.PasswordResetEnabled)
 	updates[SettingKeyFrontendURL] = settings.FrontendURL
+	frontendURLAllowlistJSON, err := json.Marshal(settings.FrontendURLAllowlist)
+	if err != nil {
+		return nil, fmt.Errorf("marshal frontend url allowlist: %w", err)
+	}
+	updates[SettingKeyFrontendURLAllowlist] = string(frontendURLAllowlistJSON)
 	updates[SettingKeyInvitationCodeEnabled] = strconv.FormatBool(settings.InvitationCodeEnabled)
 	updates[SettingKeyTotpEnabled] = strconv.FormatBool(settings.TotpEnabled)
 	updates[SettingKeyPasskeyEnabled] = strconv.FormatBool(settings.PasskeyEnabled)
@@ -464,6 +474,19 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyTablePageSizeOptions] = string(tablePageSizeOptionsJSON)
 	updates[SettingKeyCatfkEnabled] = strconv.FormatBool(settings.CatfkEnabled)
 	updates[SettingKeyCatfkShopURL] = settings.CatfkShopURL
+	updates[SettingKeyLiandongEnabled] = strconv.FormatBool(settings.LiandongEnabled)
+	updates[SettingKeyLiandongDisplayName] = strings.TrimSpace(settings.LiandongDisplayName)
+	updates[SettingKeyLiandongShopURL] = strings.TrimSpace(settings.LiandongShopURL)
+	updates[SettingKeyLiandongMerchantToken] = strings.TrimSpace(settings.LiandongMerchantToken)
+	updates[SettingKeyLiandongMerchantCookie] = strings.TrimSpace(settings.LiandongMerchantCookie)
+	if settings.LiandongProxyID > 0 {
+		updates[SettingKeyLiandongProxyID] = strconv.FormatInt(settings.LiandongProxyID, 10)
+	} else {
+		updates[SettingKeyLiandongProxyID] = "0"
+	}
+	updates[SettingKeyLiandongProxyURL] = strings.TrimSpace(settings.LiandongProxyURL)
+	updates[SettingKeyLiandongGoodsMap] = strings.TrimSpace(settings.LiandongGoodsMap)
+	updates[SettingKeyLiandongSyncPricing] = strconv.FormatBool(settings.LiandongSyncPricing)
 	updates[SettingKeyCustomMenuItems] = settings.CustomMenuItems
 	updates[SettingKeyCustomEndpoints] = settings.CustomEndpoints
 
@@ -575,6 +598,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyModelPlazaMode] = normalizeModelPlazaMode(settings.ModelPlazaMode)
 	updates[SettingKeyModelPlazaRequireAuth] = strconv.FormatBool(settings.ModelPlazaRequireAuth)
 	updates[SettingKeyModelPlazaPerformanceEnabled] = strconv.FormatBool(settings.ModelPlazaPerformanceEnabled)
+	updates[SettingKeyModelPlazaScoresEnabled] = strconv.FormatBool(settings.ModelPlazaScoresEnabled)
 	updates[SettingKeyModelPlazaDescription] = settings.ModelPlazaDescription
 	if settings.ModelPlazaUSDToCNYRate == 0 {
 		settings.ModelPlazaUSDToCNYRate = defaultModelPlazaUSDToCNYRate

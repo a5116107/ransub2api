@@ -133,6 +133,7 @@
                 {{ t('modelPlaza.table.reasoningMultiplierBadge', { effort, multiplier }) }}
               </span>
             </div>
+            <PlazaRuleBadges class="mt-1.5" :rules="m.price_rules" :price-display="priceDisplay" />
             <div
               v-if="m.tariff_mode !== 'expression' && !sitePricesOnly && basePriceMultipliers.get(m)?.length"
               class="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] leading-4"
@@ -392,6 +393,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import PlazaRuleBadges from './PlazaRuleBadges.vue'
 import { catalogCacheWrites, plazaClock, tierLabel, tokenIntervals } from './plazaCatalog'
 import { plazaPriceMultipliers, type PlazaPriceMultiplier } from '@/utils/plazaPriceMultipliers'
 import { formatPlazaPrice, plazaOfficialCurrency, type PlazaPriceDisplay } from '@/utils/plazaCurrency'
@@ -498,7 +500,7 @@ function billingModeLabel(m: PlazaModel): string {
   const mode = billingMode(m)
   if (mode === BILLING_MODE_IMAGE) return t('modelPlaza.table.perImage')
   if (mode === BILLING_MODE_VIDEO) return t('modelPlaza.table.perSecond')
-  return t('modelPlaza.table.perRequest')
+  return t(m.price_unit ? 'modelPlaza.table.billedPer.' + m.price_unit : 'modelPlaza.table.perRequest')
 }
 
 /** 价格统一保底 2 位小数,更长的有效小数原样保留。 */
@@ -579,7 +581,7 @@ function perUnitSuffix(m: PlazaModel): string {
   const mode = billingMode(m)
   if (mode === BILLING_MODE_IMAGE) return t('modelPlaza.table.perUnitImage')
   if (mode === BILLING_MODE_VIDEO) return t('modelPlaza.table.perUnitSecond')
-  return t('modelPlaza.table.perUnitRequest')
+  return t(m.price_unit ? 'modelPlaza.table.perUnits.' + m.price_unit : 'modelPlaza.table.perUnitRequest')
 }
 
 function hasCachePricing(m: PlazaModel): boolean {

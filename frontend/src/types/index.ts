@@ -555,6 +555,7 @@ export interface ApiError {
 export interface PaginatedResponse<T> {
   items: T[]
   total: number
+  total_is_lower_bound?: boolean
   page: number
   page_size: number
   pages: number
@@ -715,6 +716,8 @@ export interface AdminGroup extends Group {
   free_openai_ultrafast: boolean
   // 仅允许流式请求（管理端请求策略，用户侧分组不返回）
   stream_only: boolean
+  // 对客户开放的接口；空 = 全部
+  api_formats?: string[]
   codex_cli_only?: boolean
   block_subagents?: boolean
   model_pricing: import('@/api/admin/channels').ChannelModelPricing[]
@@ -925,6 +928,7 @@ export interface CreateGroupRequest {
   free_openai_fast?: boolean
   free_openai_ultrafast?: boolean
   stream_only?: boolean
+  api_formats?: string[]
   codex_cli_only?: boolean
   block_subagents?: boolean
   model_pricing?: import('@/api/admin/channels').ChannelModelPricing[]
@@ -1001,6 +1005,7 @@ export interface UpdateGroupRequest {
   free_openai_fast?: boolean
   free_openai_ultrafast?: boolean
   stream_only?: boolean
+  api_formats?: string[]
   codex_cli_only?: boolean
   block_subagents?: boolean
   model_pricing?: import('@/api/admin/channels').ChannelModelPricing[]
@@ -1560,6 +1565,7 @@ export interface Account {
     upstream_billing_group_sync_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
+    provider_hold?: { provider_id: number; reason: string; held_at: string }
     codex_reset_credit_snapshot?: {
       available_count?: number
       credits?: { expires_at?: string }[]
@@ -1874,7 +1880,7 @@ export interface CodexUsageSnapshot {
 
 export type OpenAICompactMode = 'auto' | 'force_on' | 'force_off'
 export type OpenAIResponsesMode = 'auto' | 'force_responses' | 'force_chat_completions' | 'follow_inbound'
-export type OpenAIEndpointCapability = 'chat_completions' | 'embeddings' | 'seedance' | 'videos'
+export type OpenAIEndpointCapability = 'chat_completions' | 'embeddings' | 'seedance' | 'videos' | `custom:${string}`
 
 export interface OpenAICompactState {
   openai_compact_mode?: OpenAICompactMode
@@ -2180,6 +2186,8 @@ export interface UsageLog {
   /** Final response model; only present for user rows when the channel enables expose_response_model. */
   response_model?: string | null
   service_tier?: string | null
+  /** Names of the price rules that set this charge. */
+  price_rules?: string
   reasoning_effort?: string | null
   inbound_endpoint?: string | null
   upstream_endpoint?: string | null

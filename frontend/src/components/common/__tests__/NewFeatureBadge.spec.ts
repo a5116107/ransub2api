@@ -23,7 +23,9 @@ describe('NewFeatureBadge', () => {
 
 
   it.each([
+    ['Web chat workspace', NEW_FEATURE_NOTICES.webChat],
     ['Settings field search', NEW_FEATURE_NOTICES.settingsFieldSearch],
+    ['Account probe monitor', NEW_FEATURE_NOTICES.accountProbeMonitor],
     ['Anthropic Beta allowlists', NEW_FEATURE_NOTICES.betaPolicyAllowlists],
     ['Pelican self tests', NEW_FEATURE_NOTICES.pelicanSelfTests],
     ['Channel funds ledger', NEW_FEATURE_NOTICES.fundsLedger],
@@ -36,6 +38,7 @@ describe('NewFeatureBadge', () => {
     ['Codex video audio', NEW_FEATURE_NOTICES.codexVideoReadAudio],
     ['company teams and white label subsites', NEW_FEATURE_NOTICES.companyCollaboration],
     ['subsite owner console', NEW_FEATURE_NOTICES.subsiteConsole],
+    ['subsite owner announcements', NEW_FEATURE_NOTICES.subsiteAnnouncements],
     ['Announcement subsite audience', NEW_FEATURE_NOTICES.announcementSubsites],
     ["Ollama Cloud", NEW_FEATURE_NOTICES.ollamaCloudPlatform],
     ["Composite account pool", NEW_FEATURE_NOTICES.compositeAccountPool],

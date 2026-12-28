@@ -954,9 +954,9 @@
       </div>
 
       <!-- Concurrency & Priority -->
-      <div class="grid grid-cols-2 gap-4 border-t border-gray-200 pt-4 dark:border-dark-600 lg:grid-cols-4">
+      <div class="grid grid-cols-1 gap-4 border-t border-gray-200 pt-4 dark:border-dark-600 sm:grid-cols-2 lg:grid-cols-4">
         <div>
-          <div class="mb-3 flex items-center justify-between">
+          <div class="mb-2 flex items-center justify-between gap-2">
             <label
               id="bulk-edit-concurrency-label"
               class="input-label mb-0"
@@ -969,19 +969,22 @@
               id="bulk-edit-concurrency-enabled"
               type="checkbox"
               aria-controls="bulk-edit-concurrency"
-              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
             />
           </div>
           <input
             v-model.number="concurrency"
             id="bulk-edit-concurrency"
             type="number"
+            inputmode="numeric"
             min="1"
+            step="1"
+            placeholder="1"
             :disabled="!enableConcurrency"
             class="input"
             :class="!enableConcurrency && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-concurrency-label"
-            @input="concurrency = Math.max(1, concurrency || 1)"
+            @blur="concurrency = normalizePositiveIntOnBlur(concurrency)"
           />
         </div>
         <div>
@@ -1008,24 +1011,27 @@
               id="bulk-edit-load-factor-enabled"
               type="checkbox"
               aria-controls="bulk-edit-load-factor"
-              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
             />
           </div>
           <input
             v-model.number="loadFactor"
             id="bulk-edit-load-factor"
             type="number"
+            inputmode="numeric"
             min="1"
+            step="1"
+            :placeholder="String(resolvedConcurrency)"
             :disabled="!enableLoadFactor"
             class="input"
             :class="!enableLoadFactor && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-load-factor-label"
-            @input="loadFactor = (loadFactor &amp;&amp; loadFactor >= 1) ? loadFactor : null"
+            @blur="loadFactor = resolveOptionalPositiveIntInput(loadFactor)"
           />
           <p class="input-hint">{{ t('admin.accounts.loadFactorHint') }}</p>
         </div>
         <div>
-          <div class="mb-3 flex items-center justify-between">
+          <div class="mb-2 flex items-center justify-between gap-2">
             <label
               id="bulk-edit-priority-label"
               class="input-label mb-0"
@@ -1038,22 +1044,26 @@
               id="bulk-edit-priority-enabled"
               type="checkbox"
               aria-controls="bulk-edit-priority"
-              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
             />
           </div>
           <input
             v-model.number="priority"
             id="bulk-edit-priority"
             type="number"
+            inputmode="numeric"
             min="1"
+            step="1"
+            placeholder="1"
             :disabled="!enablePriority"
             class="input"
             :class="!enablePriority && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-priority-label"
+            @blur="priority = normalizePositiveIntOnBlur(priority)"
           />
         </div>
         <div>
-          <div class="mb-3 flex items-center justify-between">
+          <div class="mb-2 flex items-center justify-between gap-2">
             <label
               id="bulk-edit-rate-multiplier-label"
               class="input-label mb-0"
@@ -1066,19 +1076,22 @@
               id="bulk-edit-rate-multiplier-enabled"
               type="checkbox"
               aria-controls="bulk-edit-rate-multiplier"
-              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
             />
           </div>
           <input
             v-model.number="rateMultiplier"
             id="bulk-edit-rate-multiplier"
             type="number"
+            inputmode="decimal"
             min="0"
             step="0.01"
+            placeholder="1"
             :disabled="!enableRateMultiplier"
             class="input"
             :class="!enableRateMultiplier && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-rate-multiplier-label"
+            @blur="rateMultiplier = normalizeNonNegativeNumberOnBlur(rateMultiplier)"
           />
           <p class="input-hint">{{ t('admin.accounts.billingRateMultiplierHint') }}</p>
           <p
@@ -1319,6 +1332,23 @@
             aria-labelledby="bulk-edit-upstream-billing-auto-probe-label"
           />
         </div>
+      </div>
+
+      <!-- Upstream API formats -->
+      <div v-if="allUpstreamRoutesCapable" class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600">
+        <label class="flex items-center justify-between gap-3">
+          <span>
+            <span class="input-label mb-0">{{ t('admin.accounts.upstreamRoutes.title') }}</span>
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.upstreamRoutes.bulkHint') }}</span>
+          </span>
+          <input
+            v-model="enableUpstreamRoutes"
+            type="checkbox"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+            data-testid="bulk-edit-upstream-routes-enabled"
+          />
+        </label>
+        <UpstreamRoutesEditor v-if="enableUpstreamRoutes" v-model="upstreamRoutes" :user-id="authStore.user?.id" />
       </div>
 
       <!-- OpenAI API Key endpoint capabilities -->
@@ -1740,6 +1770,8 @@ import ExcelBPSModeSwitches from './ExcelBPSModeSwitches.vue'
 import ExcelBPSSearchOptions from './ExcelBPSSearchOptions.vue'
 import type { ExcelBPSMode } from '@/utils/excelBPSDefaults'
 import { useExcelBPSDefaults } from '@/composables/useExcelBPSDefaults'
+import { useCustomApiOptions } from '@/composables/useCustomApiOptions'
+import { normalizeCapabilities } from '@/utils/openaiCapabilities'
 import { DEFAULT_BPS_RECOVERY_INTERVAL_MINUTES, MAX_BPS_RECOVERY_INTERVAL_MINUTES, isValidBPSRecoveryInterval, bpsRecoveryIntervalOrDefault } from '@/utils/excelBPSRecovery'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -1759,6 +1791,8 @@ import AccountUpstreamChannelBinding from './AccountUpstreamChannelBinding.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import CodexVideoReadSettings from '@/components/account/CodexVideoReadSettings.vue'
+import UpstreamRoutesEditor from '@/components/account/UpstreamRoutesEditor.vue'
+import { UPSTREAM_ROUTES_EXTRA_KEY, buildUpstreamRoutes, findUpstreamRouteProblem, supportsUpstreamRoutes, type UpstreamRouteRow } from '@/utils/upstreamRoutes'
 import { type VideoAudioMode, videoAudioSetting, type VideoReadMode, writeVideoReadMode } from '@/utils/codexVideoRead'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
@@ -1790,6 +1824,14 @@ import {
   resolveOpenAIWSModeHintKey
 } from '@/utils/openaiWsMode'
 import type { OpenAIWSMode } from '@/utils/openaiWsMode'
+import {
+  normalizeNonNegativeNumberOnBlur,
+  normalizePositiveIntOnBlur,
+  resolveNonNegativeNumberInput,
+  resolveOptionalPositiveIntInput,
+  resolvePositiveIntInput,
+  type NumericInputValue
+} from '@/utils/numberInput'
 interface Props {
   show: boolean
   batchStatusTarget?: HTMLElement | null
@@ -1898,6 +1940,12 @@ const allOpenAIAPIKey = computed(() => {
   )
 })
 
+const allUpstreamRoutesCapable = computed(() =>
+  targetSelectedPlatforms.value.length > 0 &&
+  targetSelectedTypes.value.length > 0 &&
+  targetSelectedPlatforms.value.every(p => targetSelectedTypes.value.every(ty => supportsUpstreamRoutes(p, ty)))
+)
+
 // 上游倍率自动探测已放宽到全部 API-key 平台：只要求所选类型全为 apikey，
 // 平台不限（sub2api 上游即可应答 /v1/sub2api/billing）。
 const allBillingProbeCapable = computed(() => {
@@ -1988,6 +2036,8 @@ const enableOpenAIResponsesMode = ref(false)
 const enableOpenAIWSMode = ref(false)
 const enableOpenAIAPIKeyWSMode = ref(false)
 const enableUpstreamBillingAutoProbe = ref(false)
+const enableUpstreamRoutes = ref(false)
+const upstreamRoutes = ref<UpstreamRouteRow[]>([])
 const enableCodexCLIOnly = ref(false)
 const enableCodexCLIOnlyAppServer = ref(false)
 const enableOpenAICompactMode = ref(false)
@@ -2011,10 +2061,11 @@ const interceptWarmupRequests = ref(false)
 const headerOverrideEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
 const proxyId = ref<number | null>(null)
-const concurrency = ref(1)
-const loadFactor = ref<number | null>(null)
-const priority = ref(1)
-const rateMultiplier = ref(1)
+const concurrency = ref<NumericInputValue>(null)
+const loadFactor = ref<NumericInputValue>(null)
+const priority = ref<NumericInputValue>(null)
+const rateMultiplier = ref<NumericInputValue>(null)
+const resolvedConcurrency = computed(() => resolvePositiveIntInput(concurrency.value, 1))
 const status = ref<'active' | 'inactive'>('active')
 const groupIds = ref<number[]>([])
 const excelBPSEnabled = ref(false)
@@ -2084,6 +2135,7 @@ const showVideoSettings = computed(() => (allOpenAIOAuthOnly.value && props.dire
   && !(enableExcelBPS.value && excelBPSEnabled.value)) || allOpenAIAPIKey.value)
 watch(allOpenAIAPIKey, (isAPIKeyOnly) => {
   if (isAPIKeyOnly && videoMode.value === 'inherit') videoMode.value = 'disabled'
+  if (!isAPIKeyOnly && videoMode.value === 'auto') videoMode.value = 'inherit'
 }, { immediate: true })
 
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
@@ -2168,13 +2220,15 @@ const openAITextEndpointCapabilityLabel = computed(() => {
   }
   return t('admin.accounts.openai.capabilityTextAuto')
 })
+const customApis = useCustomApiOptions(enableOpenAIEndpointCapabilities)
 const openAIEndpointCapabilityOptions = computed<
   Array<{ value: OpenAIEndpointCapability; label: string }>
 >(() => [
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
   { value: 'seedance', label: 'Seedance (Ark)' },
-  { value: 'videos', label: 'OpenAI Videos' }
+  { value: 'videos', label: 'OpenAI Videos' },
+  ...customApis.withChosen(openAIEndpointCapabilities.value)
 ])
 const openAITextGenerationCapabilityEnabled = computed(() =>
   openAIEndpointCapabilities.value.includes('chat_completions')
@@ -2182,12 +2236,6 @@ const openAITextGenerationCapabilityEnabled = computed(() =>
 const openAIResponsesModeApplicable = computed(
   () => !enableOpenAIEndpointCapabilities.value || openAITextGenerationCapabilityEnabled.value
 )
-
-const normalizeOpenAIEndpointCapabilities = (values: OpenAIEndpointCapability[]) => {
-  const allowed: OpenAIEndpointCapability[] = ['chat_completions', 'embeddings', 'seedance', 'videos']
-  const selected = allowed.filter((value) => values.includes(value))
-  return selected.length > 0 ? selected : ['chat_completions', 'embeddings'] as OpenAIEndpointCapability[]
-}
 
 const toggleOpenAIEndpointCapability = (
   capability: OpenAIEndpointCapability,
@@ -2207,7 +2255,7 @@ const toggleOpenAIEndpointCapability = (
     }
     return
   }
-  openAIEndpointCapabilities.value = normalizeOpenAIEndpointCapabilities([
+  openAIEndpointCapabilities.value = normalizeCapabilities([
     ...openAIEndpointCapabilities.value,
     capability
   ])
@@ -2332,17 +2380,16 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   }
 
   if (enableConcurrency.value) {
-    updates.concurrency = concurrency.value
+    updates.concurrency = resolvePositiveIntInput(concurrency.value, 1)
   }
 
   if (enableLoadFactor.value) {
     // 空值/NaN/0 时发送 0（后端约定 <= 0 表示清除）
-    const lf = loadFactor.value
-    updates.load_factor = (lf != null && !Number.isNaN(lf) && lf > 0) ? lf : 0
+    updates.load_factor = resolveOptionalPositiveIntInput(loadFactor.value) ?? 0
   }
 
   if (enablePriority.value) {
-    updates.priority = priority.value
+    updates.priority = resolvePositiveIntInput(priority.value, 1)
   }
 
   if (enableCostMultiplier.value) {
@@ -2350,7 +2397,7 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   }
 
   if (enableRateMultiplier.value) {
-    updates.rate_multiplier = rateMultiplier.value
+    updates.rate_multiplier = resolveNonNegativeNumberInput(rateMultiplier.value, 1)
   }
   if (enableGroupRateMultiplier.value) {
     updates.group_rate_multiplier = groupRateMultiplier.value
@@ -2521,6 +2568,10 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     extra.openai_apikey_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(
       openaiAPIKeyResponsesWebSocketV2Mode.value
     )
+  }
+
+  if (enableUpstreamRoutes.value && allUpstreamRoutesCapable.value) {
+    ensureExtra()[UPSTREAM_ROUTES_EXTRA_KEY] = buildUpstreamRoutes(upstreamRoutes.value)
   }
 
   if (enableUpstreamBillingAutoProbe.value) {
@@ -2697,6 +2748,11 @@ const handleSubmit = async (approvedClearContext?: string) => {
     return
   }
 
+  if (enableUpstreamRoutes.value && allUpstreamRoutesCapable.value && findUpstreamRouteProblem(upstreamRoutes.value)) {
+    appStore.showError(t('admin.accounts.upstreamRoutes.fixProblems'))
+    return
+  }
+
   const hasAnyFieldEnabled =
     enableBaseUrl.value ||
     (enableExcelBPS.value && allOpenAIOAuthOnly.value) ||
@@ -2725,6 +2781,7 @@ const handleSubmit = async (approvedClearContext?: string) => {
     enableOpenAIWSMode.value ||
     enableOpenAIAPIKeyWSMode.value ||
     enableUpstreamBillingAutoProbe.value ||
+    (enableUpstreamRoutes.value && allUpstreamRoutesCapable.value) ||
     enableCodexCLIOnly.value ||
     enableCodexCLIOnlyAppServer.value ||
     (showVideoSettings.value && (applyVideoBridge.value || applyVideoAudio.value)) ||
@@ -2928,6 +2985,8 @@ watch(
       enableOpenAIWSMode.value = false
       enableOpenAIAPIKeyWSMode.value = false
       enableUpstreamBillingAutoProbe.value = false
+      enableUpstreamRoutes.value = false
+      upstreamRoutes.value = []
       enableCodexCLIOnly.value = false
       enableCodexCLIOnlyAppServer.value = false
       applyVideoBridge.value = false
@@ -2974,10 +3033,10 @@ watch(
       headerOverrideEnabled.value = false
       headerOverrideRows.value = []
       proxyId.value = null
-      concurrency.value = 1
+      concurrency.value = null
       loadFactor.value = null
-      priority.value = 1
-      rateMultiplier.value = 1
+      priority.value = null
+      rateMultiplier.value = null
       status.value = 'active'
       groupIds.value = []
       openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF

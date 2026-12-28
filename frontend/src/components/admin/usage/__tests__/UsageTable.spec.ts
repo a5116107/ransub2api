@@ -82,6 +82,9 @@ const messages: Record<string, string> = {
   'usage.latencyCacheRateHint': 'cache rate hint',
   'admin.usage.userDeletedBadge': 'Deleted',
   'usage.costDetails': 'Cost Breakdown',
+  'usage.cacheTtlOverriddenLabel': 'TTL Override',
+  'usage.cacheTtlOverridden5m': 'Billed as 5m',
+  'usage.cacheTtlOverridden1h': 'Billed as 1h',
   'admin.usage.inputCost': 'Input Cost',
   'admin.usage.outputCost': 'Output Cost',
   'admin.usage.cacheCreationCost': 'Cache Creation Cost',
@@ -239,6 +242,33 @@ describe('admin UsageTable tooltip', () => {
     }
   })
 
+  it.each([
+    ['5m', 10, 0, 'R-5m', 'Billed as 5m'],
+    ['1h', 0, 10, 'R-1H', 'Billed as 1h'],
+  ] as const)('labels the %s cache TTL override target', async (_ttl, cache5m, cache1h, badge, billingLabel) => {
+    const row = {
+      ...baseImageRow,
+      image_count: 0,
+      billing_mode: 'token',
+      cache_creation_tokens: 10,
+      cache_creation_5m_tokens: cache5m,
+      cache_creation_1h_tokens: cache1h,
+      cache_ttl_overridden: true,
+    }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row], loading: false, columns: [] },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    try {
+      await wrapper.find('.group.relative').trigger('mouseenter')
+      await nextTick()
+      const text = wrapper.get('.fixed').text()
+      expect(text).toContain(`TTL Override ${badge}`)
+      expect(text).toContain(billingLabel)
+    } finally {
+      wrapper.unmount()
+    }
+  })
   it('shows output TPS in the latency cell using total duration', () => {
     const row = { ...baseImageRow, image_count: 0, billing_mode: 'token', output_tokens: 1000, duration_ms: 20_000, first_token_ms: 10_000 }
     const wrapper = mount(UsageTable, {
@@ -453,6 +483,23 @@ describe('admin UsageTable tooltip', () => {
     }
   })
 
+  it.each([
+    [{ total_cost: 0.041 }, '$0.01000000'],
+    [{ total_cost: 0.031 }, null],
+    [{ total_cost: 0.041, billing_mode: 'per_request' }, null],
+  ])('lists charges that belong to no token %#', async (change, amount) => {
+    const row = { request_id: 'req', input_tokens: 1000, output_tokens: 1000, rate_multiplier: 1, input_cost: 0.003, output_cost: 0.028, actual_cost: 0.041, billing_mode: 'token', ...change }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row], loading: false, columns: [] },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    const triggers = wrapper.findAll('.group.relative')
+    await triggers[triggers.length - 1].trigger('mouseenter')
+    await nextTick()
+    const line = wrapper.find('[data-testid="usage-other-cost"]')
+    expect(line.exists() ? line.text() : null).toEqual(amount && expect.stringContaining(amount))
+  })
+
   it('shows service tier and billing breakdown in cost tooltip', async () => {
     const row = {
       request_id: 'req-admin-1',
@@ -461,6 +508,7 @@ describe('admin UsageTable tooltip', () => {
       account_rate_multiplier: 1,
       rate_multiplier: 1,
       service_tier: 'priority',
+      price_rules: 'Long context · Night discount',
       input_cost: 0.020285,
       output_cost: 0.00303,
       cache_creation_cost: 0,
@@ -492,6 +540,7 @@ describe('admin UsageTable tooltip', () => {
     const text = wrapper.text()
     expect(text).toContain('Service tier')
     expect(text).toContain('Fast')
+    expect(wrapper.get('[data-testid="usage-price-rules"]').text()).toContain('Long context · Night discount')
     expect(text).toContain('Rate')
     expect(text).toContain('1.00x')
     expect(text).toContain('Account rate')

@@ -172,6 +172,7 @@ vi.mock("@/api", () => ({
     },
     proxies: {
       list: listProxies,
+      getAll: async () => (await listProxies())?.items ?? [],
     },
     payment: {
       getProviders,
@@ -476,6 +477,7 @@ const baseSettingsResponse = {
   custom_menu_items: [],
   custom_endpoints: [],
   frontend_url: "",
+  frontend_url_allowlist: [],
   smtp_host: "",
   email_provider: "smtp",
   resend_api_key_configured: false,
@@ -1559,7 +1561,26 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateSettings.mock.calls[4]![0]).toHaveProperty(key, false);
   });
 
-  const { modelPlazaCurrency, modelPlazaMode, modelPlazaPerformance } = NEW_FEATURE_NOTICES;
+  it("shows independent scores unless they were turned off, and only sends a changed choice", async () => {
+    const key = "model_plaza_scores_enabled";
+    const settings = { ...baseSettingsResponse, model_plaza_enabled: true, model_plaza_mode: "v2" };
+    getSettings.mockResolvedValue(settings);
+    updateSettings.mockImplementation(async payload => ({ ...settings, ...JSON.parse(JSON.stringify(payload)) }));
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get("#settings-tab-features").trigger("click");
+    const toggle = () => wrapper.get<HTMLInputElement>("#model-plaza-scores-enabled");
+    expect(toggle().element.checked).toBe(true);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.calls[0]![0]).not.toHaveProperty(key);
+    await toggle().setValue(false);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.calls[1]![0]).toHaveProperty(key, false);
+  });
+
+  const { modelPlazaCurrency, modelPlazaMode, modelPlazaPerformance, modelPlazaDetails } = NEW_FEATURE_NOTICES;
   it.each([
     { previous: modelPlazaCurrency, notice: modelPlazaMode, entry: ".settings-tabs", enabled: true },
     { previous: modelPlazaCurrency, notice: modelPlazaMode, entry: "#settings-section-features-model-plaza", enabled: false },
@@ -1567,9 +1588,12 @@ describe("admin SettingsView payment visible method controls", () => {
     { previous: modelPlazaMode, notice: modelPlazaPerformance, entry: ".settings-tabs", enabled: true },
     { previous: modelPlazaMode, notice: modelPlazaPerformance, entry: "#settings-section-features-model-plaza", enabled: false },
     { previous: modelPlazaMode, notice: modelPlazaPerformance, entry: "#model-plaza-performance", enabled: true },
+    { previous: modelPlazaPerformance, notice: modelPlazaDetails, entry: ".settings-tabs", enabled: true },
+    { previous: modelPlazaPerformance, notice: modelPlazaDetails, entry: "#settings-section-features-model-plaza", enabled: false },
+    { previous: modelPlazaPerformance, notice: modelPlazaDetails, entry: "#model-plaza-scores", enabled: true },
   ])("shares model plaza notice $notice dismissal from $entry across toggles and reloads", async ({ previous, notice, entry, enabled }) => {
     localStorage.setItem("sub2api:new-feature-notices:v1:41", JSON.stringify([previous]));
-    const mode = notice === modelPlazaPerformance ? "v2" : "v1";
+    const mode = notice === modelPlazaMode ? "v1" : "v2";
     getSettings.mockResolvedValue({ ...baseSettingsResponse, model_plaza_enabled: true, model_plaza_mode: mode });
     const badges = (view: ReturnType<typeof mountView>, id: string) => view.findAllComponents(NewFeatureBadge)
       .filter(b => b.props("noticeId") === id)
@@ -1580,7 +1604,7 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(badges(wrapper, previous)).toHaveLength(0);
     if (mode === "v2") {
       await wrapper.get('[data-testid="settings-model-plaza-mode-v1"]').trigger("click");
-      expect(badges(wrapper, modelPlazaPerformance)).toHaveLength(0);
+      expect(badges(wrapper, notice)).toHaveLength(0);
       await wrapper.get('[data-testid="settings-model-plaza-mode-v2"]').trigger("click");
     } else {
       expect(badges(wrapper, modelPlazaPerformance)).toHaveLength(0);
@@ -2094,6 +2118,66 @@ describe("admin SettingsView payment visible method controls", () => {
         label_en: "Recharge Center",
       }),
     ]);
+    wrapper.unmount();
+  });
+
+  it.each(["tab", "card"])("dismisses both Liandong badges from the %s across remounts", async (entry) => {
+    const current = NEW_FEATURE_NOTICES.liandongDirectPayment;
+    const old = NEW_FEATURE_NOTICES.catfkRecharge;
+    const badges = (view: ReturnType<typeof mountView>, id: string) => view.findAllComponents(NewFeatureBadge)
+      .filter(b => b.props("noticeId") === id)
+      .flatMap(b => b.findAll('[data-testid="new-feature-badge"]'));
+    const wrapper = mountView();
+    await flushPromises();
+    await openPaymentTab(wrapper);
+    const visible = badges(wrapper, current);
+    expect(visible).toHaveLength(2);
+    const tab = visible.find(b => b.classes().includes("settings-tab-badge"));
+    const card = wrapper.get('#ld-title + [data-testid="new-feature-badge"]');
+    expect(visible.map(b => b.element)).toContain(card.element);
+    await (entry === "tab" ? tab! : card).trigger("click");
+    expect(badges(wrapper, current)).toHaveLength(0);
+    expect(badges(wrapper, old)).toHaveLength(2);
+    wrapper.unmount();
+
+    const reloaded = mountView();
+    await flushPromises();
+    await openPaymentTab(reloaded);
+    expect(badges(reloaded, current)).toHaveLength(0);
+    expect(badges(reloaded, old)).toHaveLength(2);
+    reloaded.unmount();
+    const later = mount(NewFeatureBadge, {
+      props: { noticeId: "fixture-future-liandong", userId: 41 },
+      global: { plugins: [createPinia()] },
+    });
+    expect(later.find('[data-testid="new-feature-badge"]').exists()).toBe(true);
+    later.unmount();
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("loads Liandong settings and clears transient credentials after saving", async () => {
+    const saved = {
+      ...baseSettingsResponse, liandong_enabled: true, liandong_proxy_id: 7,
+      liandong_merchant_cookie_configured: true, liandong_goods_map: [{ goods_key: "card", face: 20 }],
+    };
+    getSettings.mockResolvedValue(saved);
+    updateSettings.mockResolvedValueOnce({
+      ...saved, liandong_merchant_token_configured: true, liandong_merchant_cookie_configured: false,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openPaymentTab(wrapper);
+    await wrapper.get("#liandong_merchant_token").setValue("temporary");
+    const cookie = wrapper.get("#liandong_merchant_cookie");
+    (cookie.element.nextElementSibling as HTMLButtonElement).click();
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      liandong_enabled: true, liandong_proxy_id: 7, liandong_goods_map: saved.liandong_goods_map,
+      liandong_merchant_token: "temporary", liandong_clear_merchant_cookie: true,
+    }));
+    expect((wrapper.get("#liandong_merchant_token").element as HTMLInputElement).value).toBe("");
+    expect(wrapper.get("#liandong_merchant_cookie").attributes("disabled")).toBeUndefined();
     wrapper.unmount();
   });
 
@@ -2877,6 +2961,56 @@ describe("admin SettingsView payment visible method controls", () => {
       expect.objectContaining({
         api_key_acl_trust_forwarded_ip: true,
         forwarded_client_ip_headers: ["Cf-Connecting-Ip", "X-Client-Ip"],
+      }),
+    );
+  });
+
+  it("loads, validates, and saves frontend_url_allowlist under password reset settings", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      email_verify_enabled: true,
+      password_reset_enabled: true,
+      frontend_url: "https://main.example.com",
+      frontend_url_allowlist: [
+        "https://mirror.example.com",
+        "https://alt.example.com/portal",
+      ],
+    });
+    const wrapper = mountView();
+
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    const textarea = wrapper.get('[data-testid="frontend-url-allowlist-input"]');
+    expect((textarea.element as HTMLTextAreaElement).value).toBe(
+      "https://mirror.example.com\nhttps://alt.example.com/portal",
+    );
+
+    // Invalid entry blocks submit and surfaces an error
+    showError.mockClear();
+    updateSettings.mockClear();
+    await textarea.setValue("https://mirror.example.com\nhttps://user:pass@evil.example.com");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledTimes(1);
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    // Valid entries trim trailing slashes, skip blank lines, and deduplicate
+    showError.mockClear();
+    await textarea.setValue(
+      "  https://mirror.example.com/ \n\nhttps://mirror.example.com\nhttps://new.example.com:8443/sub/\n",
+    );
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(showError).not.toHaveBeenCalled();
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        frontend_url: "https://main.example.com",
+        frontend_url_allowlist: [
+          "https://mirror.example.com",
+          "https://new.example.com:8443/sub",
+        ],
       }),
     );
   });
