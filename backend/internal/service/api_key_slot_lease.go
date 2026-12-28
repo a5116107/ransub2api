@@ -92,9 +92,8 @@ type APIKeySlotLeaseCache interface {
 // START of the last acknowledged Redis operation, never on a failed renewal or
 // delayed reply. Reserve one second for Redis TIME rounding PLUS one third of
 // TTL for transport shutdown before Redis can admit another owner.
-func keepEnforcedAPIKeySlot(owner *apiKeyAdmissionOwner, cache APIKeySlotLeaseCache, keyID int64, requestID string, acknowledgedAt time.Time) func() {
-	release, _ := keepEnforcedAPIKeySlotState(owner, cache, keyID, requestID, acknowledgedAt)
-	return release
+func apiKeySlotSafeDuration(ttl time.Duration) time.Duration {
+	return ttl - (ttl/3 + time.Second)
 }
 
 // keepEnforcedAPIKeySlotState returns the full stop+delete release and a
@@ -102,9 +101,7 @@ func keepEnforcedAPIKeySlot(owner *apiKeyAdmissionOwner, cache APIKeySlotLeaseCa
 // so a removed regular member can never be reported as a lost lease, and the
 // original request release can only stop the successor, never delete it.
 func keepEnforcedAPIKeySlotState(owner *apiKeyAdmissionOwner, cache APIKeySlotLeaseCache, keyID int64, requestID string, acknowledgedAt time.Time) (release func(), pause func()) {
-	ttl := cache.APIKeySlotTTL()
-	margin := ttl/3 + time.Second
-	validFor := ttl - margin
+	validFor := apiKeySlotSafeDuration(cache.APIKeySlotTTL())
 	refreshInterval := cache.APIKeySlotRefreshInterval()
 	if refreshInterval > validFor/2 {
 		refreshInterval = validFor / 2

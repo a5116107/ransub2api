@@ -380,3 +380,47 @@ func TestIssue711PoolFieldOwnership(t *testing.T) {
 	require.NoError(t, repo.Update(ctx, stale))
 	check(id, `{}`)
 }
+
+func TestIssue711RedisCanceledKeyGrant(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	for i, client := range f.redis {
+		svc := service.NewConcurrencyService(repository.NewConcurrencyCache(client, 1, 60))
+		t.Cleanup(svc.StopAPIKeyQueue)
+		peer, stopPeer := service.WithAPIKeyAdmissionOwner(ctx)
+		t.Cleanup(stopPeer)
+		active, err := svc.AcquireAPIKeySlot(peer, 17, 2)
+		require.NoError(t, err)
+		require.True(t, active.Acquired)
+		t.Cleanup(active.ReleaseFunc)
+		request, stop := service.WithAPIKeyAdmissionOwner(ctx)
+		t.Cleanup(stop)
+		// Redis has already executed the grant. Cancel just before the caller
+		// sees the successful reply, once per immediate admission path.
+		canceled := false
+		client.AddHook(regularPoolLockHook{after: func(cmd redis.Cmder) error {
+			if !canceled && (cmd.Name() == "evalsha" || cmd.Name() == "eval") {
+				canceled = true
+				stop()
+			}
+			return nil
+		}})
+		acquire := svc.AcquireAPIKeySlot
+		if i == 1 {
+			svc.SetAPIKeyQueuePolicy(service.APIKeyQueuePolicy{MaxWaiting: 1})
+			acquire = svc.AcquireAPIKeySlotWithWait
+		}
+		grant, err := acquire(request, 17, 2)
+		require.True(t, canceled)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, grant)
+		for _, want := range []int{1, 0} {
+			counts, err := svc.GetAPIKeyConcurrencyBatch(ctx, []int64{17})
+			require.NoError(t, err)
+			require.Contains(t, counts, int64(17))
+			require.Equal(t, want, counts[17])
+			active.ReleaseFunc()
+		}
+	}
+}

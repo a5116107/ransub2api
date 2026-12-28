@@ -698,22 +698,24 @@ func (s *ConcurrencyService) reserveAPIKeySlotImmediate(ctx context.Context, cac
 // cancellation; it releases with the exact same member instead. limit is the
 // effective limit used for the admission and is exposed for Live transfer.
 func (s *ConcurrencyService) adoptAPIKeyGrantOrRelease(ctx context.Context, cache APIKeySlotLeaseCache, owner *apiKeyAdmissionOwner, apiKeyID int64, requestID string, limit int, started time.Time) (*APIKeySlotReservation, error) {
+	// Reject late acknowledgements before arming the watchdog. A grant that
+	// never reached forwarding must not cancel its owner via a zero-delay timer.
+	var err error
+	switch {
+	case ctx.Err() != nil:
+		err = apiKeyQueueContextCause(ctx)
+	case owner.ctx.Err() != nil:
+		err = apiKeyQueueContextCause(owner.ctx)
+	case s.apiKeyQueueStopped():
+		err = apiKeyQueueError(APIKeyQueueErrorUnavailable, errors.New("service is shutting down"))
+	case !time.Now().Before(started.Add(apiKeySlotSafeDuration(cache.APIKeySlotTTL()))):
+		err = apiKeyQueueError(APIKeyQueueErrorUnavailable, ErrAPIKeySlotLeaseLost)
+	}
+	if err != nil {
+		releaseAPIKeySlot(cache, apiKeyID, requestID)
+		return nil, err
+	}
 	release, pauseRenewal := keepEnforcedAPIKeySlotState(owner, cache, apiKeyID, requestID, started)
-	if ctx != nil && ctx.Err() != nil {
-		release()
-		return nil, apiKeyQueueContextCause(ctx)
-	}
-	// A grant confirmed after shutdown starts must not be handed over, and a
-	// lease whose safe validity already elapsed must not start forwarding: its
-	// watchdog would cancel the owner immediately.
-	if s.apiKeyQueueStopped() {
-		release()
-		return nil, apiKeyQueueError(APIKeyQueueErrorUnavailable, errors.New("service is shutting down"))
-	}
-	if !apiKeyQueueSafeLeaseRemaining(cache, started, time.Now()) {
-		release()
-		return nil, apiKeyQueueError(APIKeyQueueErrorUnavailable, ErrAPIKeySlotLeaseLost)
-	}
 	return &APIKeySlotReservation{
 		apiKeyID:     apiKeyID,
 		requestID:    requestID,
@@ -721,21 +723,6 @@ func (s *ConcurrencyService) adoptAPIKeyGrantOrRelease(ctx context.Context, cach
 		release:      release,
 		pauseRenewal: pauseRenewal,
 	}, nil
-}
-
-// apiKeyQueueSafeLeaseRemaining mirrors the watchdog calculation: the lease is
-// valid for TTL minus the Redis TIME rounding and transport margin measured
-// from the START of the acknowledged operation.
-func apiKeyQueueSafeLeaseRemaining(cache APIKeySlotLeaseCache, acknowledgedAt, now time.Time) bool {
-	if cache == nil {
-		return false
-	}
-	ttl := cache.APIKeySlotTTL()
-	validFor := ttl - (ttl/3 + time.Second)
-	if validFor <= 0 {
-		return false
-	}
-	return now.Before(acknowledgedAt.Add(validFor))
 }
 
 // switchAPIKeyQueueToUnlimited closes the queue attempt before starting the

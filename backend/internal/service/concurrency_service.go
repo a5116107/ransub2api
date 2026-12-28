@@ -526,25 +526,16 @@ func (s *ConcurrencyService) AcquireAPIKeySlot(ctx context.Context, apiKeyID int
 	if !ok {
 		return nil, fmt.Errorf("API key concurrency admission unavailable")
 	}
-	requestID := generateRequestID()
-	leaseCache, ok := s.cache.(APIKeySlotLeaseCache)
-	owner, ownerOK := apiKeyAdmissionOwnerFromContext(ctx)
-	if !ok || leaseCache.APIKeySlotTTL() <= 2*time.Second || leaseCache.APIKeySlotRefreshInterval() <= 0 || !ownerOK {
-		return nil, fmt.Errorf("API key concurrency requires a renewable lease and cancellation owner")
-	}
-	started := time.Now()
-	acquireCtx, cancel := context.WithTimeout(ctx, apiKeySlotTrackTimeout)
-	acquired, err := cache.AcquireAPIKeySlot(acquireCtx, apiKeyID, maxConcurrency, requestID)
-	cancel()
+	// The immediate API never enters the FIFO, but has the same grant handoff
+	// and shutdown rules as a request with queueing disabled.
+	reservation, err := s.reserveAPIKeySlotImmediate(ctx, cache, apiKeyID, maxConcurrency)
 	if err != nil {
-		// The write may have succeeded even if its response was lost.
-		releaseAPIKeySlot(cache, apiKeyID, requestID)
-		return nil, fmt.Errorf("acquire API key %d concurrency slot: %w", apiKeyID, err)
+		return nil, err
 	}
-	if !acquired {
-		return &AcquireResult{Acquired: false}, nil
+	if reservation == nil {
+		return &AcquireResult{}, nil
 	}
-	return &AcquireResult{Acquired: true, ReleaseFunc: keepEnforcedAPIKeySlot(owner, leaseCache, apiKeyID, requestID, started)}, nil
+	return &AcquireResult{Acquired: true, ReleaseFunc: reservation.Release}, nil
 }
 
 // TrackAPIKeySlot records one active request slot for an API key without
