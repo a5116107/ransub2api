@@ -1,7 +1,7 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-hk2 .18；40项26完。PR22草稿；先验共享容量/失租停发，再接池管理与模型路由。
+hk2 .18；40项26完。PR22草稿；a7d15ce托管专项4/4过；共享容量/失租待验。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
@@ -89,7 +89,7 @@ hk2 .18；40项26完。PR22草稿；先验共享容量/失租停发，再接池�
 |S32-04|in_progress|区域拒池/Live备选与重连 done，race 86+6；待共享容量/失租、池管理/路由|
 |S32-05|in_progress|占款/去重、合成逐笔扣款/成本回放过；待实支及正式包核对|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
-|S32-07|in_progress|PR22草稿；6f134735f托管4/4；待祖先关系、独立审批、发行和线上验收|
+|S32-07|in_progress|PR22草稿；a7d15ce88托管专项4/4；待祖先关系、独立审批、发行和线上验收|
 ## 外部等待
 - S32-03：上线启用前由运维验跨副本附件和回收，由管理员确认预审模型及数据外发（§13.5）。
 - PR19留项：直更/跨主机/431/432/434、跨区和其他协议待核。

@@ -9086,3 +9086,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 第二套独立 PG18.1（578 迁移）+ Redis8.4，`go test -race -tags=integration ./internal/repository -count=1 -timeout=18m` 按以下选择器运行：顶层 92 项通过（含区域保护和 Live 14 项），279.922s。不是仓库全量测试。测试私库剩余 0，另两容器回收后 0。
 - `-run '^(TestAccountPerformancePostgresRegionalSlots|TestRegionalAdmissionLive|TestUserLiveLoadRegional|TestUsageBilling|TestApplyUsage|TestBalanceSettlement|TestUsageFunding|TestStagedBilling|TestProcurementSnapshot|TestFreeFastCustomerCost|TestFreeUltrafastCustomerCost|TestHostedSearchHTTPPostgres|TestTeamWalletBoundedPersonalReceipts|TestTeamWalletLegacyPersonalReceipts)'`
 - 合成逐笔回放子验收 done：原报价 0.000078125，重复提交两次仅扣 0.00007813，余额 1→0.99992187；8 笔批结算保留 8 条用量/报价，总扣 0.8。采购倍率快照 0.7 的重放中用户扣 3 而非 7，余额 100→97；跨目标缺证成本为未知，改价不倒改历史。覆盖并发领取、回滚恢复、团队/个人资金、托管搜索与客户端函数区分；不替代供应商实际支出、正式包与生产对账。S32-05/07 保持在办。
+
+
+### 2026-12-28 · S32-07 候选 a7d15ce88 托管专项复验
+- PR #22 head 精确为 `a7d15ce8872919aa7904f1328072638b89404815`。托管工作流 `52178550172` 在该 SHA 上完成，green、red-locks、red-state、red-retirement 四作业均成功；red 作业是预期缺陷基线检查，不等同平台通用 PR checks。
+- PR 聚合 checks 当前仍报告 0、reviews 0，保持 draft；该专项只关闭 exact-head 专项复验，不关闭 S32-07，也不替代独立维护者审批。production 仍为 `f8f983c4368a48f11172137326955be75feddf64`，生产未变。
