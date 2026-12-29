@@ -116,8 +116,20 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 		require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,schedulable,credentials,extra,concurrency) VALUES('s32-pool-member','openai','oauth','active',true,'{}','{}',2) RETURNING id`).Scan(account))
 	}
 	var pool, nextPool int64
-	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('s32-shared','{"concurrency":1}') RETURNING id`).Scan(&pool))
-	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('s32-next','{"concurrency":2}') RETURNING id`).Scan(&nextPool))
+	for _, spec := range []struct {
+		name  string
+		limit int
+		id    *int64
+	}{{"s32-shared", 1, &pool}, {"s32-next", 2, &nextPool}} {
+		require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES($1,
+ jsonb_build_object('concurrency',$2::integer,'lines',jsonb_build_array(jsonb_build_object('account_id',$3::bigint),jsonb_build_object('account_id',$4::bigint)))) RETURNING id`, spec.name, spec.limit, a, b).Scan(spec.id))
+	}
+	setLines := func(poolID int64, lines string) {
+		t.Helper()
+		_, err := f.db.ExecContext(ctx, `UPDATE upstream_pools SET config=jsonb_set(config,'{lines}',$2::jsonb), revision=revision+1 WHERE id=$1`, poolID, lines)
+		require.NoError(t, err)
+	}
+	bothLines := fmt.Sprintf(`[{"account_id":%d},{"account_id":%d}]`, a, b)
 	t.Cleanup(func() {
 		_, err := f.db.Exec(`DELETE FROM regional_live_handoffs WHERE region_id='' AND lease_id='s32-pool-live'`)
 		require.NoError(t, err)
@@ -170,6 +182,17 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 	ok, err = east.AcquirePooledAccount(ctx, a, nextPool, "s32-wrong-route", 2)
 	require.NoError(t, err)
 	require.False(t, ok, "an explicit route must match the committed account binding")
+	for i, lines := range []string{fmt.Sprintf(`[{"account_id":%d}]`, b), fmt.Sprintf(`[{"account_id":"%d"}]`, a), `null`, `[]`} {
+		setLines(pool, lines)
+		const request = "s32-not-in-current-pool"
+		held, err := authorities[i%len(authorities)].AcquirePooledAccount(ctx, a, pool, request, 2)
+		require.NoError(t, err)
+		require.False(t, held, "an account mirror cannot replace current numeric pool membership: %s", lines)
+		var records int
+		require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM regional_primary_slots WHERE kind='account' AND resource_id=$1 AND request_id=$2`, a, request).Scan(&records))
+		require.Zero(t, records)
+	}
+	setLines(pool, bothLines)
 	// Force the last write in the account+pool transaction to fail: a
 	// statement error after both counter updates must leave no held slot.
 	_, err = f.db.ExecContext(ctx, `ALTER TABLE regional_primary_slots ADD CONSTRAINT s32_rollback_test CHECK (request_id <> 's32-rejected')`)
@@ -220,6 +243,7 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 	load, err := caches[loser.index].GetAccountConcurrency(ctx, losingAccount)
 	require.NoError(t, err)
 	require.Zero(t, load, "pool exhaustion must not commit an account reservation")
+	setLines(pool, fmt.Sprintf(`[{"account_id":%d}]`, losingAccount))
 	bind(winningAccount, nextPool, 2)
 	ok, err = authorities[loser.index].AcquirePooledAccount(ctx, winningAccount, pool, requests[winner.index], 2)
 	require.NoError(t, err)
@@ -247,6 +271,17 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 	ok, err = authorities[loser.index].AcquirePooledAccount(ctx, winningAccount, pool, requests[winner.index], 2)
 	require.NoError(t, err)
 	require.False(t, ok, "late replay must not allocate against the new pool")
+	setLines(pool, bothLines)
+	bind(winningAccount, pool, 1)
+	ok, err = authorities[loser.index].AcquirePooledAccount(ctx, winningAccount, pool, requests[winner.index], 2)
+	require.NoError(t, err)
+	require.False(t, ok, "restoring the original binding must not reopen a released request")
+	const newRequest = "s32-restored-original"
+	ok, err = authorities[loser.index].AcquirePooledAccount(ctx, winningAccount, pool, newRequest, 2)
+	require.NoError(t, err)
+	require.True(t, ok, "restored membership can admit a new request")
+	require.NoError(t, authorities[loser.index].Release(ctx, slots.Resource{Kind: "account", ID: winningAccount}, newRequest))
+	bind(winningAccount, nextPool, 2)
 	// A mismatched mirrored limit must not authorize extra upstream capacity.
 	bind(losingAccount, pool, 2)
 	ok, err = authorities[loser.index].AcquirePooledAccount(ctx, losingAccount, pool, "s32-invalid-mirror", 2)
@@ -826,9 +861,12 @@ func TestIssue711RedisPoolDrainAfterUnbind(t *testing.T) {
 	f.db.SetMaxOpenConns(1)
 
 	var accountID, poolID int64
-	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('redis-drain','{"concurrency":1}') RETURNING id`).Scan(&poolID))
 	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,schedulable,credentials,extra,concurrency)
-VALUES('redis-drain','openai','oauth','active',true,'{}',jsonb_build_object('upstream_pool_id',$1::bigint,'upstream_pool_concurrency',1),1) RETURNING id`, poolID).Scan(&accountID))
+VALUES('redis-drain','openai','oauth','active',true,'{}','{}',1) RETURNING id`).Scan(&accountID))
+	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('redis-drain',
+ jsonb_build_object('concurrency',1,'lines',jsonb_build_array(jsonb_build_object('account_id',$1::bigint)))) RETURNING id`, accountID).Scan(&poolID))
+	_, err := f.db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_build_object('upstream_pool_id',$2::bigint,'upstream_pool_concurrency',1) WHERE id=$1`, accountID, poolID)
+	require.NoError(t, err)
 	primary := repository.NewRegionalSlotAuthority(f.db)
 	resource := slots.Resource{Kind: "account", ID: accountID}
 	const owner = "redis-drain-pool-owner"

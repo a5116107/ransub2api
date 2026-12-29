@@ -37,17 +37,20 @@ func reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID int64, admiss
 	if err := lockBudgetRow(ctx, tx, upstreamPoolBudget, admission.PoolID); err != nil {
 		return false, err
 	}
-	// This is a committed config read, not an account-to-pool document row
-	// lock: upstream config writes take the document before child accounts.
-	// Future management writes must also coordinate capacity changes with this
-	// budget before pool management can be enabled.
-	var sameLimit bool
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(config->'concurrency' = to_jsonb($2::integer),false)
- FROM upstream_pools WHERE id=$1`, admission.PoolID, admission.PoolLimit).Scan(&sameLimit)
+	// The account mirror is not membership authority. Read the committed pool
+	// document after locking its budget, without locking the document row:
+	// upstream config writes take the document before child accounts. Future
+	// management writes must coordinate with this budget before being enabled.
+	var currentMember bool
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(
+ config->'concurrency' = to_jsonb($2::integer)
+ AND jsonb_typeof(config->'lines') = 'array'
+ AND config->'lines' @> jsonb_build_array(jsonb_build_object('account_id',$3::bigint)), false)
+ FROM upstream_pools WHERE id=$1`, admission.PoolID, admission.PoolLimit, accountID).Scan(&currentMember)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil || !sameLimit {
+	if err != nil || !currentMember {
 		return false, err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE regional_slot_budgets SET primary_used=primary_used+1
