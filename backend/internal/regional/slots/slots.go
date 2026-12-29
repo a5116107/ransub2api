@@ -204,19 +204,22 @@ func (p *Primary) Issue(ctx context.Context, g Grant) error {
 // Acquire is used by primary requests as well as Issue by the background
 // broker; they lock the SAME budget row. Do not combine grants with the legacy
 // Redis-only primary acquisition, which is unaware of leased-out capacity.
-func (p *Primary) Acquire(ctx context.Context, r Resource, id string) (bool, error) {
+func (p *Primary) Acquire(ctx context.Context, r Resource, id string, ceiling int) (bool, error) {
 	tx, err := p.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	ok, err := p.AcquireTx(ctx, tx, r, id)
+	ok, err := p.AcquireTx(ctx, tx, r, id, ceiling)
 	if err != nil {
 		return false, err
 	}
 	return ok, tx.Commit()
 }
-func (p *Primary) AcquireTx(ctx context.Context, tx *sql.Tx, r Resource, id string) (bool, error) {
+
+// A positive ceiling can only narrow the authoritative budget; it cannot
+// change an existing request identity or reclaim leased-out capacity.
+func (p *Primary) AcquireTx(ctx context.Context, tx *sql.Tx, r Resource, id string, ceiling int) (bool, error) {
 	if !validRequest(id) {
 		return false, errors.New("invalid slot request id")
 	}
@@ -237,6 +240,9 @@ func (p *Primary) AcquireTx(ctx context.Context, tx *sql.Tx, r Resource, id stri
 	}
 	if limit <= 0 {
 		return false, nil
+	}
+	if ceiling > 0 {
+		limit = min(limit, ceiling)
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE regional_slot_budgets SET primary_used=primary_used+1 WHERE kind=$1 AND resource_id=$2 AND primary_used+granted < $3`, r.Kind, r.ID, limit)
 	if err != nil {

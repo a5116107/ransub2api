@@ -707,11 +707,11 @@ func TestRegionalUpstreamKeyAdditiveMigrationAndNumericNamespace(t *testing.T) {
 	_, err = db.Exec(`INSERT INTO users(id,concurrency,status) VALUES($1,1,'active')`, id)
 	require.NoError(t, err)
 	legacy := slots.Resource{Kind: "user", ID: id}
-	ok, err := p.Acquire(t.Context(), legacy, "legacy-user")
+	ok, err := p.Acquire(t.Context(), legacy, "legacy-user", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
 	resource := slots.Resource{Kind: "upstream_key", ID: id, Fingerprint: fingerprint}
-	ok, err = p.Acquire(t.Context(), resource, "upstream-key")
+	ok, err = p.Acquire(t.Context(), resource, "upstream-key", 0)
 	require.NoError(t, err)
 	require.True(t, ok, "equal numeric IDs in different namespaces cannot share or multiply budgets")
 	raw, err := os.ReadFile(filepath.Join("..", "..", "migrations", "327_regional_upstream_key_slots.sql"))

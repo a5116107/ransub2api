@@ -52,7 +52,7 @@ func TestRegionalSlotLeaseSharedPoolPrimaryAndUSCannotOversubscribe(t *testing.T
 		go func(i int) {
 			defer wg.Done()
 			id := fmt.Sprintf("primary-%d", i)
-			ok, err := p.Acquire(ctx, g.Resource, id)
+			ok, err := p.Acquire(ctx, g.Resource, id, 0)
 			primary <- result{id, ok, err}
 		}(i)
 		go func(i int) {
@@ -100,7 +100,7 @@ func TestRegionalSlotLeaseSharedPoolPrimaryAndUSCannotOversubscribe(t *testing.T
 	require.ErrorIs(t, p.Close(ctx, "eu", receipt), slots.ErrConflict)
 	require.NoError(t, p.Close(ctx, "us", receipt))
 	require.NoError(t, p.Close(ctx, "us", receipt))
-	ok, err = p.Acquire(ctx, g.Resource, "primary-after-drain")
+	ok, err = p.Acquire(ctx, g.Resource, "primary-after-drain", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
 	// An old authenticated token cannot resurrect the closed local grant.
@@ -146,18 +146,18 @@ func TestRegionalSlotLeaseRenewalConflictAndExpiry(t *testing.T) {
 	require.ErrorIs(t, err, slots.ErrUnavailable)
 	// A draining/expired grant remains deducted from primary capacity until its
 	// exact closed receipt arrives; no TTL-based reuse by the primary.
-	ok, err := p.Acquire(ctx, g.Resource, "main-1")
+	ok, err := p.Acquire(ctx, g.Resource, "main-1", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
-	ok, err = p.Acquire(ctx, g.Resource, "main-2")
+	ok, err = p.Acquire(ctx, g.Resource, "main-2", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
-	ok, err = p.Acquire(ctx, g.Resource, "main-3")
+	ok, err = p.Acquire(ctx, g.Resource, "main-3", 0)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.NoError(t, p.Release(ctx, g.Resource, "main-1"))
 	require.NoError(t, p.Release(ctx, g.Resource, "main-1"))
-	ok, err = p.Acquire(ctx, g.Resource, "main-1")
+	ok, err = p.Acquire(ctx, g.Resource, "main-1", 0)
 	require.NoError(t, err)
 	require.False(t, ok)
 }
@@ -173,7 +173,7 @@ func TestRegionalSlotLeaseReducedAuthorityLimitStopsRenewal(t *testing.T) {
 	renewed.Revision++
 	renewed.ExpiresAt = renewed.ExpiresAt.Add(time.Minute)
 	require.ErrorIs(t, p.Renew(ctx, renewed), slots.ErrUnavailable)
-	ok, err := p.Acquire(ctx, g.Resource, "primary-reduced")
+	ok, err := p.Acquire(ctx, g.Resource, "primary-reduced", 0)
 	require.NoError(t, err)
 	require.False(t, ok)
 	// Reduction does not confiscate occupied regional grants or invent free

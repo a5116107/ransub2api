@@ -175,7 +175,7 @@ jobs:
           fi
           if [ "$MODE" = green ]; then
             test "$result" -eq 0
-            for name in BatchedPublicationContention StaleRebuildCannotRestoreAccount PublicationFailureKeepsActiveAndFencesOldWriter TwoWritersDrainAccountChanges RegionalPoolAdmission RedisLiveBindingLock LiveRejectsStaleUnlimitedAccount RedisRegularPoolAdmission RedisRegularPoolLostReply RedisCanceledAccountGrant PoolFieldOwnership RedisCanceledKeyGrant; do
+            for name in BatchedPublicationContention StaleRebuildCannotRestoreAccount PublicationFailureKeepsActiveAndFencesOldWriter TwoWritersDrainAccountChanges RegionalPoolAdmission RegionalAccountAdmissionRespectsRequestedCeiling RedisLiveBindingLock LiveRejectsStaleUnlimitedAccount RedisRegularPoolAdmission RedisRegularPoolLostReply RedisCanceledAccountGrant PoolFieldOwnership RedisCanceledKeyGrant; do
               grep -F -- "--- PASS: TestIssue711$name" ../evidence/integration.log
             done
           else

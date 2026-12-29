@@ -239,7 +239,11 @@ func (c *regionalConcurrencyCache) AcquireLiveLease(ctx context.Context, a int64
 	}
 	for _, m := range liveMembers(r) {
 		if m.Limited {
-			ok, err := c.acquireTx(ctx, tx, m.Resource, "live:"+id)
+			ceiling := 0
+			if m.Resource.Kind == "account" {
+				ceiling = r.AccountMax
+			}
+			ok, err := c.acquireTx(ctx, tx, m.Resource, "live:"+id, ceiling)
 			if err != nil {
 				return false, err
 			}

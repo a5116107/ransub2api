@@ -39,7 +39,7 @@ func acquireUserLiveLoadResource(t *testing.T, c *regionalConcurrencyCache, kind
 		require.NoError(t, p.Issue(ctx, g))
 		require.NoError(t, c.local.Install(ctx, g))
 	}
-	ok, err := c.acquire(ctx, kind, id, source)
+	ok, err := c.acquire(ctx, kind, id, source, 0)
 	require.NoError(t, err)
 	require.True(t, ok)
 }

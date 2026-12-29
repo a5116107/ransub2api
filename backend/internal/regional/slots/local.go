@@ -242,19 +242,19 @@ func (l *Local) Close(ctx context.Context, id string) (DrainReceipt, error) {
 // request remains bound to its original grant; it cannot migrate to fresh
 // capacity on a retry after expiry or release.
 // Resource operations serialize the permanent request identity across grants.
-func (l *Local) AcquireResource(ctx context.Context, r Resource, request string) (bool, error) {
+func (l *Local) AcquireResource(ctx context.Context, r Resource, request string, ceiling int) (bool, error) {
 	tx, err := l.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	ok, err := l.AcquireResourceTx(ctx, tx, r, request)
+	ok, err := l.AcquireResourceTx(ctx, tx, r, request, ceiling)
 	if err != nil {
 		return false, err
 	}
 	return ok, tx.Commit()
 }
-func (l *Local) AcquireResourceTx(ctx context.Context, tx *sql.Tx, r Resource, request string) (bool, error) {
+func (l *Local) AcquireResourceTx(ctx context.Context, tx *sql.Tx, r Resource, request string, ceiling int) (bool, error) {
 	if !validRequest(request) {
 		return false, errors.New("invalid slot request id")
 	}
@@ -275,6 +275,17 @@ func (l *Local) AcquireResourceTx(ctx context.Context, tx *sql.Tx, r Resource, r
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
+	}
+	// Under the same budget lock, count all usage in this region, including
+	// draining grants. Choosing a different open grant cannot bypass this cap.
+	if ceiling > 0 {
+		var full bool
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(used),0)>=$4 FROM regional_local_slot_grants WHERE kind=$1 AND resource_id=$2 AND region_id=$3`, r.Kind, r.ID, l.Region, ceiling).Scan(&full); err != nil {
+			return false, err
+		}
+		if full {
+			return false, nil
+		}
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT lease_id FROM regional_local_slot_grants WHERE kind=$1 AND resource_id=$2 AND region_id=$3 AND state='open' AND (grant_payload->>'expires_at')::timestamptz>clock_timestamp() ORDER BY lease_id", r.Kind, r.ID, l.Region)
 	if err != nil {

@@ -21,11 +21,11 @@ func (c *regionalConcurrencyCache) region() string {
 	}
 	return ""
 }
-func (c *regionalConcurrencyCache) acquireTx(ctx context.Context, tx *sql.Tx, r slots.Resource, id string) (bool, error) {
+func (c *regionalConcurrencyCache) acquireTx(ctx context.Context, tx *sql.Tx, r slots.Resource, id string, ceiling int) (bool, error) {
 	if c.primary != nil {
-		return c.primary.AcquireTx(ctx, tx, r, id)
+		return c.primary.AcquireTx(ctx, tx, r, id, ceiling)
 	}
-	return c.local.AcquireResourceTx(ctx, tx, r, id)
+	return c.local.AcquireResourceTx(ctx, tx, r, id, ceiling)
 }
 func (c *regionalConcurrencyCache) releaseTx(ctx context.Context, tx *sql.Tx, r slots.Resource, id string) error {
 	if c.primary != nil {
@@ -77,7 +77,7 @@ func (c *regionalConcurrencyCache) AcquireAPIKeySlotWithTime(ctx context.Context
 	if waiting {
 		return false, now, tx.Commit()
 	}
-	ok, err := c.acquireTx(ctx, tx, slots.Resource{Kind: "api_key", ID: id}, request)
+	ok, err := c.acquireTx(ctx, tx, slots.Resource{Kind: "api_key", ID: id}, request, 0)
 	if err != nil {
 		return false, now, err
 	}
@@ -149,7 +149,7 @@ func (c *regionalConcurrencyCache) AdvanceAPIKeyQueue(ctx context.Context, id in
 	if first != request {
 		return finish(service.APIKeyQueueOutcomeWaiting)
 	}
-	ok, err := c.acquireTx(ctx, tx, slots.Resource{Kind: "api_key", ID: id}, request)
+	ok, err := c.acquireTx(ctx, tx, slots.Resource{Kind: "api_key", ID: id}, request, 0)
 	if err != nil {
 		return 0, err
 	}

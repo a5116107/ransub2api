@@ -26,11 +26,11 @@ func TestRegionalAdmissionCancellationFencesLateAcquire(t *testing.T) {
 	require.NoError(t, p.Issue(ctx, g))
 	require.NoError(t, l.Install(ctx, g))
 	require.NoError(t, p.Release(ctx, g.Resource, "late"))
-	ok, err := p.Acquire(ctx, g.Resource, "late")
+	ok, err := p.Acquire(ctx, g.Resource, "late", 0)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.NoError(t, l.ReleaseResource(ctx, g.Resource, "late"))
-	ok, err = l.AcquireResource(ctx, g.Resource, "late")
+	ok, err = l.AcquireResource(ctx, g.Resource, "late", 0)
 	require.NoError(t, err)
 	require.False(t, ok)
 }
@@ -79,7 +79,7 @@ func TestRegionalAdmissionLiveExactTransferMigrationAndAbort(t *testing.T) {
 	id := time.Now().UnixNano()
 	r := service.LiveLeaseTransferRequest{AccountID: id, AccountMax: 1, AccountRequestID: "a", UserID: id, UserMax: 1, UserRequestID: "u", APIKeyID: id, APIKeyMax: 1, KeyRequestID: "k", LeaseID: fmt.Sprint(id)}
 	for _, m := range liveMembers(r) {
-		ok, err := c.acquire(ctx, m.Resource.Kind, m.Resource.ID, m.Source)
+		ok, err := c.acquire(ctx, m.Resource.Kind, m.Resource.ID, m.Source, 0)
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
@@ -157,7 +157,7 @@ func TestRegionalAdmissionBrokerLostReplyReplaysOriginalIdentity(t *testing.T) {
 	changed := g
 	changed.Slots++
 	require.ErrorIs(t, b.Queue(ctx, g.LeaseID, "slots/issue", changed), slots.ErrConflict)
-	ok, err := l.AcquireResource(ctx, g.Resource, "after-restart")
+	ok, err := l.AcquireResource(ctx, g.Resource, "after-restart", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
 }
@@ -177,7 +177,7 @@ func TestRegionalAdmissionMultipleGrantsOneRequest(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok, err := l.AcquireResource(ctx, g.Resource, "same-request")
+			ok, err := l.AcquireResource(ctx, g.Resource, "same-request", 0)
 			if err == nil && !ok {
 				err = errors.New("same request was unexpectedly rejected")
 			}

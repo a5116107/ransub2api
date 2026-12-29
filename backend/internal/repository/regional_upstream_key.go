@@ -64,7 +64,7 @@ func (c *regionalConcurrencyCache) acquireUpstreamKeySlot(ctx context.Context, r
 			return resource, 0, service.ErrUpstreamKeyPolicy
 		}
 	}
-	ok, err := c.acquireTx(ctx, tx, resource, request)
+	ok, err := c.acquireTx(ctx, tx, resource, request, 0)
 	if err != nil {
 		return resource, 0, err
 	}

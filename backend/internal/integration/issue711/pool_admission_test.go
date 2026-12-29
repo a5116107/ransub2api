@@ -102,6 +102,101 @@ func TestIssue711RegionalPoolAdmission(t *testing.T) {
 
 }
 
+func TestIssue711RegionalAccountAdmissionRespectsRequestedCeiling(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	primary := repository.NewRegionalSlotAuthority(f.db)
+	for index, mode := range []string{"primary", "subscriber"} {
+		t.Run(mode, func(t *testing.T) {
+			id := f.ids[len(f.ids)-1-index]
+			_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=4 WHERE id=$1`, id)
+			require.NoError(t, err)
+			var authority *slots.Primary
+			var local *slots.Local
+			if mode == "primary" {
+				authority = primary
+			} else {
+				local = &slots.Local{DB: f.db, Region: "west"}
+				var now time.Time
+				require.NoError(t, f.db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now))
+				for i := range 2 {
+					g := slots.Grant{Resource: slots.Resource{Kind: "account", ID: id}, LeaseID: fmt.Sprintf("ceiling-%d-%d", now.UnixMicro(), i), Region: local.Region, Slots: 2, Revision: 1, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
+					require.NoError(t, primary.Issue(ctx, g))
+					require.NoError(t, local.Install(ctx, g))
+				}
+			}
+			var caches [2]service.ConcurrencyCache
+			var gateways [2]*service.ConcurrencyService
+			for i, rdb := range f.redis {
+				caches[i], err = repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(rdb, 15, 30), authority, local)
+				require.NoError(t, err)
+				gateways[i] = service.NewConcurrencyService(caches[i])
+				t.Cleanup(gateways[i].StopAPIKeyQueue)
+			}
+			first, err := gateways[0].AcquireAccountSlot(ctx, id, 2)
+			require.NoError(t, err)
+			require.True(t, first.Acquired)
+			defer first.ReleaseFunc()
+			// Retrying the exact held member must not create or lose capacity.
+			replay, err := caches[1].AcquireAccountSlot(ctx, id, 1, first.RequestID)
+			require.NoError(t, err)
+			require.True(t, replay)
+			second, err := gateways[1].AcquireAccountSlot(ctx, id, 1)
+			require.NoError(t, err)
+			if second.Acquired {
+				defer second.ReleaseFunc()
+			}
+			require.False(t, second.Acquired, "region must enforce the caller's stricter account ceiling")
+			live := caches[1].(service.LiveConcurrencyCache)
+			liveID := fmt.Sprintf("ceiling-live-%d", id)
+			admitted, err := live.AcquireLiveLease(ctx, id, 1, 11, 0, 12, 0, liveID, false)
+			require.NoError(t, err)
+			if admitted {
+				defer func() { require.NoError(t, live.ReleaseLiveLease(ctx, id, 11, 12, liveID)) }()
+			}
+			require.False(t, admitted, "fresh Live admission must use the same account ceiling")
+
+			third, err := gateways[1].AcquireAccountSlot(ctx, id, 2)
+			require.NoError(t, err)
+			require.True(t, third.Acquired)
+			defer third.ReleaseFunc()
+			blocked, err := gateways[0].AcquireAccountSlot(ctx, id, 2)
+			require.NoError(t, err)
+			if blocked.Acquired {
+				defer blocked.ReleaseFunc()
+			}
+			require.False(t, blocked.Acquired, "a second grant must not reset the requested ceiling")
+			first.ReleaseFunc()
+			third.ReleaseFunc()
+			used, err := caches[1].GetAccountConcurrency(ctx, id)
+			require.NoError(t, err)
+			require.Zero(t, used)
+			replay, err = caches[1].AcquireAccountSlot(ctx, id, 1, first.RequestID)
+			require.NoError(t, err)
+			require.False(t, replay, "released identity must not reopen")
+			fresh, err := gateways[1].AcquireAccountSlot(ctx, id, 1)
+			require.NoError(t, err)
+			require.True(t, fresh.Acquired)
+			fresh.ReleaseFunc()
+
+			// A higher caller ceiling cannot expand the SQL authority or grants.
+			for range 4 {
+				slot, err := gateways[0].AcquireAccountSlot(ctx, id, 8)
+				require.NoError(t, err)
+				require.True(t, slot.Acquired)
+				defer slot.ReleaseFunc()
+			}
+			over, err := gateways[1].AcquireAccountSlot(ctx, id, 8)
+			require.NoError(t, err)
+			if over.Acquired {
+				defer over.ReleaseFunc()
+			}
+			require.False(t, over.Acquired, "a call may narrow but never increase available capacity")
+		})
+	}
+}
+
 func TestIssue711RedisLiveBindingLock(t *testing.T) {
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)

@@ -44,15 +44,15 @@ func NewRegionalConcurrencyCache(base service.ConcurrencyCache, p *slots.Primary
 	c.wsIngress, _ = base.(service.OpenAIWSIngressLeaseCache)
 	return c, nil
 }
-func (c *regionalConcurrencyCache) acquire(ctx context.Context, kind string, id int64, request string) (bool, error) {
+func (c *regionalConcurrencyCache) acquire(ctx context.Context, kind string, id int64, request string, ceiling int) (bool, error) {
 	if c.runtimeFailed.Load() {
 		return false, errors.New("regional runtime unavailable")
 	}
 	r := slots.Resource{Kind: kind, ID: id}
 	if c.primary != nil {
-		return c.primary.Acquire(ctx, r, request)
+		return c.primary.Acquire(ctx, r, request, ceiling)
 	}
-	return c.local.AcquireResource(ctx, r, request)
+	return c.local.AcquireResource(ctx, r, request, ceiling)
 }
 func (c *regionalConcurrencyCache) release(ctx context.Context, kind string, id int64, request string) error {
 	r := slots.Resource{Kind: kind, ID: id}
@@ -87,8 +87,8 @@ func (c *regionalConcurrencyCache) AllowUnlimitedAccount(ctx context.Context, id
 	return eligible, err
 }
 
-func (c *regionalConcurrencyCache) AcquireAccountSlot(ctx context.Context, id int64, _ int, request string) (bool, error) {
-	ok, err := c.acquire(ctx, "account", id, request)
+func (c *regionalConcurrencyCache) AcquireAccountSlot(ctx context.Context, id int64, maxConcurrency int, request string) (bool, error) {
+	ok, err := c.acquire(ctx, "account", id, request, maxConcurrency)
 	if errors.Is(err, errRegionalPoolBinding) {
 		return false, nil
 	}
@@ -98,13 +98,13 @@ func (c *regionalConcurrencyCache) ReleaseAccountSlot(ctx context.Context, id in
 	return c.release(ctx, "account", id, request)
 }
 func (c *regionalConcurrencyCache) AcquireUserSlot(ctx context.Context, id int64, _ int, request string) (bool, error) {
-	return c.acquire(ctx, "user", id, request)
+	return c.acquire(ctx, "user", id, request, 0)
 }
 func (c *regionalConcurrencyCache) ReleaseUserSlot(ctx context.Context, id int64, request string) error {
 	return c.release(ctx, "user", id, request)
 }
 func (c *regionalConcurrencyCache) AcquireAPIKeySlot(ctx context.Context, id int64, _ int, request string) (bool, error) {
-	return c.acquire(ctx, "api_key", id, request)
+	return c.acquire(ctx, "api_key", id, request, 0)
 }
 func (c *regionalConcurrencyCache) GetAccountConcurrency(ctx context.Context, id int64) (int, error) {
 	return c.count(ctx, "account", id)
