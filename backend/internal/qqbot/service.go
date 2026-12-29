@@ -18,6 +18,7 @@ import (
 )
 
 type Service struct {
+	archive               chan archiveTask
 	managedSiteBase       string
 	siteAI                SiteAIProvider
 	db                    *sql.DB
@@ -54,6 +55,7 @@ func New(db *sql.DB, encryptor Encryptor, ready bool, invalidate func(context.Co
 	}
 	s := &Service{
 		db:               db,
+		archive:          make(chan archiveTask, 256),
 		encryptor:        encryptor,
 		encryptionReady:  ready,
 		invalidate:       invalidate,
@@ -70,6 +72,8 @@ func New(db *sql.DB, encryptor Encryptor, ready bool, invalidate func(context.Co
 func (s *Service) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	s.wg.Go(func() { s.runArchive(ctx) })
+	s.wg.Go(func() { s.runArchiveCleanup(ctx) })
 	s.workersEnabled.Store(false)
 	s.wg.Go(func() { s.watchWorkerConfig(ctx) })
 	s.startQueueWorker(ctx, 200*time.Millisecond, s.runModeration)
@@ -256,7 +260,10 @@ func (s *Service) runOne(parent context.Context) {
 		if j.Error != "" {
 			status = "failed"
 		}
-		if errors.Is(err, errReplyWindow) || errors.Is(err, context.DeadlineExceeded) {
+		// A chat HTTP deadline can expire while the QQ reply window is still open.
+		var failure *requestFailure
+		attemptTimeout := j.Kind == "chat" && j.Error != "" && ctx.Err() == nil && errors.As(err, &failure)
+		if errors.Is(err, errReplyWindow) || (errors.Is(err, context.DeadlineExceeded) && !attemptTimeout) {
 			status = "expired"
 		}
 		s.finish(j, status, err.Error())
@@ -630,10 +637,11 @@ func (s *Service) message(ctx context.Context, c Config, j *Job, e Event) error 
 			text = "用法：今日排行榜"
 			break
 		}
-		var err error
-		text, err = s.todayRankings(ctx, c, time.Now())
+		board, err := s.todayRankings(ctx, c, time.Now())
 		if err != nil {
 			text = "排行榜查询失败，请稍后重试。"
+		} else {
+			return s.sendRanking(ctx, c, *j, seq, board)
 		}
 	case "渠道状态":
 		return s.sendChannelStatus(ctx, c, *j, arg)
@@ -875,7 +883,7 @@ func (s *Service) message(ctx context.Context, c Config, j *Job, e Event) error 
 		}
 		return s.send(ctx, c, *j, text, img, seq+1)
 	}
-	chunks := splitReply(normalizeReplyLineBreaks(text), 5-seq+1)
+	chunks := splitReply(formatReplyText(j.Kind, text), 5-seq+1)
 	for _, chunk := range chunks {
 		if err := s.sendFormatted(ctx, c, *j, chunk, nil, seq); err != nil {
 			return err

@@ -132,6 +132,7 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 		return nil
 	}
 	if isGroupMessageEvent(p.Type) {
+		s.queueArchive(c, p, e)
 		// Report evidence is independent of AI chat and shared-history settings.
 		if err = s.rememberSpamReportSource(ctx, c, e, p.Type); err != nil {
 			return err
@@ -347,7 +348,7 @@ func (s *Service) claimJob(ctx context.Context) (Job, error) {
 	if err != nil {
 		return j, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE qq_bot_jobs SET status='running',started_at=NOW() WHERE id=$1`, j.ID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE qq_bot_jobs SET status='running',started_at=NOW() WHERE id=$1 AND status='queued'`, j.ID); err != nil {
 		return j, err
 	}
 	return j, tx.Commit()
