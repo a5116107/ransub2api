@@ -63,17 +63,17 @@ func TestIssue711RegionalPoolAdmission(t *testing.T) {
 	require.NoError(t, err)
 	transfer := cache.(service.LiveLeaseTransferCache)
 	request := service.LiveLeaseTransferRequest{AccountID: id, AccountMax: 1, AccountRequestID: got.RequestID, UserID: 11, APIKeyID: 12, LeaseID: grant.LeaseID}
-	ok, err := transfer.AcquireLiveLeaseTransferring(ctx, request)
+	ok, err := transfer.AcquireLiveLeaseTransferring(ctx, request, nil)
 	require.ErrorIs(t, err, service.ErrLiveAccountIneligible)
 	require.False(t, ok)
 	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra='{}' WHERE id=$1`, id)
 	require.NoError(t, err)
-	ok, err = transfer.AcquireLiveLeaseTransferring(ctx, request)
+	ok, err = transfer.AcquireLiveLeaseTransferring(ctx, request, nil)
 	require.NoError(t, err)
 	require.True(t, ok, "refusal must leave the exact source available")
 	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra='{"upstream_pool_id":1}' WHERE id=$1`, id)
 	require.NoError(t, err)
-	ok, err = transfer.AcquireLiveLeaseTransferring(ctx, request)
+	ok, err = transfer.AcquireLiveLeaseTransferring(ctx, request, nil)
 	require.NoError(t, err)
 	require.True(t, ok, "replaying a committed transfer must not allocate a new slot")
 	require.NoError(t, cache.(service.LiveConcurrencyCache).ReleaseLiveLease(ctx, id, 11, 12, request.LeaseID))
@@ -125,7 +125,7 @@ func TestIssue711RedisLiveBindingLock(t *testing.T) {
 		var conflict *pq.Error
 		require.ErrorAs(t, err, &conflict)
 		require.Equal(t, pq.ErrorCode("55P03"), conflict.Code)
-		return transfer.AcquireLiveLeaseTransferring(ctx, request)
+		return transfer.AcquireLiveLeaseTransferring(ctx, request, nil)
 	})
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -190,6 +190,10 @@ func TestIssue711LiveRejectsStaleUnlimitedAccount(t *testing.T) {
 					}
 					return op(ctx, r)
 				}
+				moves := 0
+				firstMove := func(ctx context.Context, r service.LiveLeaseTransferRequest) (bool, error) {
+					return transfer.AcquireLiveLeaseTransferring(ctx, r, func() { moves++ })
+				}
 				setMax(id, 0)
 				setMax(nextID, 0)
 				allowed, err := cache.(interface {
@@ -198,16 +202,18 @@ func TestIssue711LiveRejectsStaleUnlimitedAccount(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, allowed)
 				setMax(id, 1)
-				ok, err := acquire(r, transfer.AcquireLiveLeaseTransferring)
+				ok, err := acquire(r, firstMove)
 				require.ErrorIs(t, err, service.ErrLiveAccountIneligible, "stale unlimited selection must not create a joint lease without an account slot")
 				require.False(t, ok)
+				require.Zero(t, moves, "the original Key owner stays active after a definite refusal")
 				ok, err = cache.AcquireAccountSlot(ctx, id, 1, "original-slot")
 				require.NoError(t, err)
 				require.True(t, ok)
 				r.AccountMax, r.AccountRequestID = 1, "original-slot"
-				ok, err = acquire(r, transfer.AcquireLiveLeaseTransferring)
+				ok, err = acquire(r, firstMove)
 				require.NoError(t, err)
 				require.True(t, ok, "rejection must not commit a partial handoff")
+				require.Equal(t, 1, moves)
 				next := service.LiveLeaseTransferRequest{AccountID: nextID, UserID: id, APIKeyID: id, LeaseID: lease, ReplacedAccountID: id}
 				setMax(nextID, 1)
 				ok, err = acquire(next, transfer.MigrateLiveLeaseAccount)

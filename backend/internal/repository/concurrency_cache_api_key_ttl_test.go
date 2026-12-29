@@ -254,7 +254,7 @@ func TestLiveLeaseHandoverPrunesRegularAPIKeySlotsWithDedicatedTTL(t *testing.T)
 		APIKeyMax:        1,
 		KeyRequestID:     "key-src",
 		LeaseID:          "lease",
-	})
+	}, nil)
 	require.NoError(t, err)
 	require.True(t, ok)
 

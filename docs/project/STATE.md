@@ -1,7 +1,7 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-hk2 .18；40项26完。Live主库/订阅快照旧额度已验；复核拒接后续租。
+hk2 .18；40项26完。Live旧额度/拒接续租已验；待共享容量及复审。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
@@ -86,7 +86,7 @@ hk2 .18；40项26完。Live主库/订阅快照旧额度已验；复核拒接后�
 |PR21候选|done|调度69+4、菜单42、.14/.9双史、.17标准史过|
 |S32-01/02|done|固定基线、510冲突；398保留|
 |S32-03|in_progress|工单/本地包双史过；待正式包和生产副本|
-|S32-04|in_progress|池保护/旧额度/迟回；PG双Redis 12/12，快照race过；待共享/失租/结算/写管理|
+|S32-04|in_progress|池保护/旧额度/拒接续租/迟回；PG双Redis 12/12；待共享/失租/结算/写管理|
 |S32-05|in_progress|占款/去重、合成逐笔扣款/成本回放过；待实支及正式包核对|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
 |S32-07|in_progress|PR22草稿；复审403；待官方祖先/托管检查/审批/发行/线上验收|

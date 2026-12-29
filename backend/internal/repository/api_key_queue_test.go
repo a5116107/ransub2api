@@ -191,7 +191,7 @@ func TestAPIKeyLiveLeaseTransferMovesExactDimensions(t *testing.T) {
 			APIKeyMax:        2,
 			KeyRequestID:     keyReq,
 			LeaseID:          lease,
-		})
+		}, nil)
 	}
 
 	acquired, err := transfer(101, 201, "acct-key-1", "user-key-1", "key-1", "live-1")
@@ -259,7 +259,7 @@ func TestAPIKeyLiveLeaseTransferFailsClosedOnMissingSource(t *testing.T) {
 		APIKeyMax:        1,
 		KeyRequestID:     "key-reservation",
 		LeaseID:          "live-missing",
-	})
+	}, nil)
 	require.ErrorIs(t, err, service.ErrLiveLeaseSourceLost)
 	require.NoError(t, cache.rdb.ZScore(ctx, apiKeySlotKey(9), "key-reservation").Err(),
 		"key source must survive a failed transfer")
@@ -272,7 +272,7 @@ func TestAPIKeyLiveLeaseTransferFailsClosedOnMissingSource(t *testing.T) {
 		APIKeyMax:    1,
 		KeyRequestID: "missing-key",
 		LeaseID:      "live-2",
-	})
+	}, nil)
 	require.ErrorIs(t, err, service.ErrAPIKeyReservationLost)
 	require.NoError(t, cache.rdb.ZScore(ctx, apiKeySlotKey(9), "key-reservation").Err())
 }
@@ -303,7 +303,7 @@ func TestAPIKeyLiveLeaseTransferAbortFencesExactMembers(t *testing.T) {
 	for _, key := range []string{accountSlotKey(10), userSlotKey(20), apiKeySlotKey(9)} {
 		require.EqualValues(t, 0, cache.rdb.ZCard(ctx, key).Val(), "key %s must be empty", key)
 	}
-	_, err = cache.AcquireLiveLeaseTransferring(ctx, request)
+	_, err = cache.AcquireLiveLeaseTransferring(ctx, request, nil)
 	require.ErrorIs(t, err, service.ErrLiveLeaseTransferFenced)
 	require.EqualValues(t, 0, cache.rdb.ZCard(ctx, liveAccountSlotKey(10)).Val())
 	require.EqualValues(t, 0, cache.rdb.ZCard(ctx, liveUserSlotKey(20)).Val())
@@ -328,7 +328,7 @@ func TestAPIKeyLiveLeaseTransferMovesStatsOnlyMember(t *testing.T) {
 		APIKeyID: 9, APIKeyMax: 0,
 		KeyRequestID: "stats-member",
 		LeaseID:      "live-stats",
-	})
+	}, nil)
 	require.NoError(t, err)
 	require.True(t, acquired)
 	require.False(t, serverExistsKey(t, cache, 9, "stats-member"),
@@ -358,7 +358,7 @@ func TestAPIKeyLiveLeaseMigrateAccountKeepsJointLease(t *testing.T) {
 		UserID: 20, UserMax: 1, UserRequestID: "user-20",
 		APIKeyID: 9, APIKeyMax: 1, KeyRequestID: "key-9",
 		LeaseID: "joint-live",
-	})
+	}, nil)
 	require.NoError(t, err)
 	require.True(t, acquired)
 
@@ -420,7 +420,7 @@ func TestAPIKeyLiveLeaseMigrateAccountFailsClosed(t *testing.T) {
 		UserID: 20, UserMax: 0,
 		APIKeyID: 9, APIKeyMax: 0, KeyRequestID: "key-9",
 		LeaseID: "joint-live",
-	})
+	}, nil)
 	require.NoError(t, err)
 	require.True(t, acquired)
 
@@ -512,7 +512,7 @@ func TestAPIKeyLiveLeaseMigrateAccountConsumesNewReservation(t *testing.T) {
 		UserID: 20, UserMax: 1, UserRequestID: "user",
 		APIKeyID: 9, APIKeyMax: 1, KeyRequestID: "key",
 		LeaseID: "joint-live",
-	})
+	}, nil)
 	require.NoError(t, err)
 	require.True(t, acquired)
 	require.NoError(t, cache.ReleaseLiveLeaseAccount(ctx, 10, "joint-live"))

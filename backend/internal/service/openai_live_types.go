@@ -144,7 +144,9 @@ type LiveLeaseTransferRequest struct {
 // operation, so no user/account/key dimension is counted twice and a missing
 // source fails closed.
 type LiveLeaseTransferCache interface {
-	AcquireLiveLeaseTransferring(ctx context.Context, request LiveLeaseTransferRequest) (bool, error)
+	// beforeMove stops ordinary Key renewal only after account eligibility is
+	// established, before the transfer can remove any source member. It may be nil.
+	AcquireLiveLeaseTransferring(ctx context.Context, request LiveLeaseTransferRequest, beforeMove func()) (bool, error)
 	// MigrateLiveLeaseAccount keeps an existing joint Key/user Live lease and
 	// atomically replaces its account member with the new ordinary account
 	// reservation. The Key and user members are never released or re-queued.

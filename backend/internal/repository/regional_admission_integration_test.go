@@ -83,10 +83,10 @@ func TestRegionalAdmissionLiveExactTransferMigrationAndAbort(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
-	ok, err := c.AcquireLiveLeaseTransferring(ctx, r)
+	ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 	require.NoError(t, err)
 	require.True(t, ok)
-	ok, err = c.AcquireLiveLeaseTransferring(ctx, r)
+	ok, err = c.AcquireLiveLeaseTransferring(ctx, r, nil)
 	require.NoError(t, err)
 	require.True(t, ok)
 	for _, m := range liveMembers(r) {

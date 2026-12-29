@@ -69,7 +69,7 @@ func TestUserLiveLoadRegionalUnlimitedLifecycle(t *testing.T) {
 			acquireUserLiveLoadResource(t, c, "account", id, r.AccountRequestID)
 			acquireUserLiveLoadResource(t, c, "api_key", id, r.KeyRequestID)
 			for range 2 {
-				ok, err := c.AcquireLiveLeaseTransferring(ctx, r)
+				ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 				require.NoError(t, err)
 				require.True(t, ok)
 				assertUserLiveLoad(t, c, id, 1)
@@ -117,13 +117,13 @@ func TestUserLiveLoadRegionalFailureCancellationAndFailOpen(t *testing.T) {
 			slot, err := svc.AcquireUserSlot(ctx, id, 0)
 			require.NoError(t, err)
 			r := service.LiveLeaseTransferRequest{AccountID: id, AccountMax: 1, AccountRequestID: "missing", UserID: id, APIKeyID: id, UserRequestID: slot.RequestID, LeaseID: fmt.Sprint(id)}
-			ok, err := c.AcquireLiveLeaseTransferring(ctx, r)
+			ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 			require.ErrorIs(t, err, service.ErrLiveLeaseSourceLost)
 			require.False(t, ok)
 			assertUserLiveLoad(t, c, id, 1)
 			cancelled, cancel := context.WithCancel(ctx)
 			cancel()
-			_, err = c.AcquireLiveLeaseTransferring(cancelled, r)
+			_, err = c.AcquireLiveLeaseTransferring(cancelled, r, nil)
 			require.Error(t, err)
 			slot.ReleaseFunc()
 			assertUserLiveLoad(t, c, id, 0)
@@ -133,7 +133,7 @@ func TestUserLiveLoadRegionalFailureCancellationAndFailOpen(t *testing.T) {
 			abortSlot, err := svc.AcquireUserSlot(ctx, id, 0)
 			require.NoError(t, err)
 			r.UserRequestID = abortSlot.RequestID
-			ok, err = c.AcquireLiveLeaseTransferring(ctx, r)
+			ok, err = c.AcquireLiveLeaseTransferring(ctx, r, nil)
 			require.NoError(t, err)
 			require.True(t, ok)
 			assertUserLiveLoad(t, c, id, 1)
@@ -143,7 +143,7 @@ func TestUserLiveLoadRegionalFailureCancellationAndFailOpen(t *testing.T) {
 			}
 			abortSlot.ReleaseFunc()
 			assertUserLiveLoad(t, c, id, 0)
-			_, err = c.AcquireLiveLeaseTransferring(ctx, r)
+			_, err = c.AcquireLiveLeaseTransferring(ctx, r, nil)
 			require.ErrorIs(t, err, service.ErrLiveLeaseTransferFenced)
 			// A failed tracking write must not prevent SQL Live admission, and a
 			// failed read must report unavailable rather than manufacture zero.
@@ -155,7 +155,7 @@ func TestUserLiveLoadRegionalFailureCancellationAndFailOpen(t *testing.T) {
 			require.True(t, untracked.Acquired)
 			r.LeaseID += "-offline"
 			r.UserRequestID = untracked.RequestID
-			ok, err = c.AcquireLiveLeaseTransferring(ctx, r)
+			ok, err = c.AcquireLiveLeaseTransferring(ctx, r, nil)
 			require.NoError(t, err)
 			require.True(t, ok)
 			_, err = c.GetUsersLoadBatch(ctx, []service.UserWithConcurrency{{ID: id}})

@@ -1448,9 +1448,12 @@ func (c *concurrencyCache) AcquireLiveLease(
 // user and key reservations into the joint Live lease, so no dimension is
 // counted twice. A missing required source or an aborted handoff fails closed
 // instead of inventing capacity.
-func (c *concurrencyCache) AcquireLiveLeaseTransferring(ctx context.Context, request service.LiveLeaseTransferRequest) (bool, error) {
+func (c *concurrencyCache) AcquireLiveLeaseTransferring(ctx context.Context, request service.LiveLeaseTransferRequest, beforeMove func()) (bool, error) {
 	if c == nil || c.rdb == nil || request.AccountID <= 0 || request.UserID <= 0 || request.APIKeyID <= 0 || request.LeaseID == "" {
 		return false, nil
+	}
+	if beforeMove != nil {
+		beforeMove()
 	}
 	result, err := transferLiveLeaseScript.Run(ctx, c.rdb, []string{
 		accountSlotKey(request.AccountID),

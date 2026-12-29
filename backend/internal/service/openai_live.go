@@ -446,13 +446,12 @@ func acquireLiveLeaseForIdentity(
 			KeyRequestID:     keyRequestID,
 			LeaseID:          leaseID,
 		}
-		// Stop the ordinary key watchdog before the atomic transfer: once the
-		// regular member is gone it must not be reported as a lost lease.
+		var beforeMove func()
+		if keyRequestID != "" {
+			beforeMove = keyReservation.PauseRenewal
+		}
 		acquired, err := withLiveAccount(ctx, liveCache, accountID, request.AccountMax, func() (bool, error) {
-			if keyRequestID != "" {
-				keyReservation.PauseRenewal()
-			}
-			return transfer.AcquireLiveLeaseTransferring(ctx, request)
+			return transfer.AcquireLiveLeaseTransferring(ctx, request, beforeMove)
 		})
 		if err == nil && acquired {
 			if keyRequestID != "" {

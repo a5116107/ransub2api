@@ -53,7 +53,7 @@ func TestUnlimitedUserLiveTransferCountsExactlyOnce(t *testing.T) {
 	slot, err := svc.AcquireUserSlot(ctx, 42, 0)
 	require.NoError(t, err)
 	request := service.LiveLeaseTransferRequest{AccountID: 10, UserID: 42, APIKeyID: 20, UserRequestID: slot.RequestID, LeaseID: "user-stats-live"}
-	acquired, err := cache.AcquireLiveLeaseTransferring(ctx, request)
+	acquired, err := cache.AcquireLiveLeaseTransferring(ctx, request, nil)
 	require.NoError(t, err)
 	require.True(t, acquired)
 	count, err := cache.GetUserConcurrency(ctx, 42)

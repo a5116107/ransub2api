@@ -125,7 +125,7 @@ jobs:
           for name in ReconcilesOnce RechecksNextCall DoesNotCacheFailure CapturesConcurrentReopen; do
             grep -F -- "--- PASS: TestSchedulerRetiredGroupBatch$name" ../evidence/unit-green.log
           done
-          for name in APIKeyAdmissionRejectsLateImmediateGrant APIKeyQueueDelayedAckReleasesExpiredLease APIKeyAdmissionLeaseLossCancelsDetachedHTTPTransport OpenAISelectionSkipsPoolBeforeStickyWait GatewaySelectionSkipsPoolBeforeRoutedStickyWait ProcurementAccountControlsRejectProtectedAccounts RegionalPoolAccountCannotUseIndependentGrants CreateLiveCallSkipsPoolBindingsBeforeTransfer CreateLiveCallRechecksPoolOnTransferAndMigration CreateLiveCallSkipsFourStaleSelectionsWithoutSpendingSDPAttempts CreateLiveCallRechecksLocalSnapshotAfterModeration CreateLiveCallRejectsStaleUnlimitedLocalSnapshot LiveSidebandReconnectAfterPoolBinding; do
+          for name in APIKeyAdmissionRejectsLateImmediateGrant APIKeyQueueDelayedAckReleasesExpiredLease APIKeyAdmissionLeaseLossCancelsDetachedHTTPTransport OpenAISelectionSkipsPoolBeforeStickyWait GatewaySelectionSkipsPoolBeforeRoutedStickyWait ProcurementAccountControlsRejectProtectedAccounts RegionalPoolAccountCannotUseIndependentGrants CreateLiveCallSkipsPoolBindingsBeforeTransfer CreateLiveCallRechecksPoolOnTransferAndMigration CreateLiveCallSkipsFourStaleSelectionsWithoutSpendingSDPAttempts CreateLiveCallRechecksLocalSnapshotAfterModeration CreateLiveCallRejectsStaleUnlimitedLocalSnapshot CreateLiveCallKeepsKeyRenewalAfterRegionalRefusal LiveSidebandReconnectAfterPoolBinding; do
             grep -F -- "--- PASS: Test$name" ../evidence/unit-green.log
           done
       - name: Retired-group behavioral RED against exact baseline

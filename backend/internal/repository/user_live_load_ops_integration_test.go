@@ -56,7 +56,7 @@ func TestUserLiveLoadRegionalOpsHandlerNeverPublishesUnknownAsIdle(t *testing.T)
 				require.NoError(t, err)
 				defer other.ReleaseFunc()
 				if mode == "expired" || mode == "missing" || mode == "changed" {
-					ok, err := c.AcquireLiveLeaseTransferring(ctx, r)
+					ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 					require.NoError(t, err)
 					require.True(t, ok)
 					slot.ReleaseFunc()

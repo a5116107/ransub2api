@@ -32,6 +32,7 @@ type liveTransferCacheStub struct {
 	legacyResult    bool
 	abortCalls      int
 	abortErr        error
+	beforeTransfer  func()
 	onTransfer      func()
 
 	migrateCalls     int
@@ -48,10 +49,16 @@ func (c *liveTransferCacheStub) AcquireLiveLease(context.Context, int64, int, in
 	c.legacyCalls++
 	return c.legacyResult, nil
 }
-func (c *liveTransferCacheStub) AcquireLiveLeaseTransferring(_ context.Context, request LiveLeaseTransferRequest) (bool, error) {
+func (c *liveTransferCacheStub) AcquireLiveLeaseTransferring(_ context.Context, request LiveLeaseTransferRequest, beforeMove func()) (bool, error) {
 	c.transferCalls++
 	c.lastTransfer = request
 	c.transferredKeys = append(c.transferredKeys, request.KeyRequestID)
+	if c.beforeTransfer != nil {
+		c.beforeTransfer()
+	}
+	if beforeMove != nil && !errors.Is(c.transferErr, ErrLiveAccountIneligible) {
+		beforeMove()
+	}
 	if c.onTransfer != nil {
 		c.onTransfer()
 	}
@@ -524,6 +531,41 @@ func TestCreateLiveCallRechecksPoolOnTransferAndMigration(t *testing.T) {
 		require.Equal(t, denyAt, upstream.calls)
 		require.Equal(t, 1, store.saves)
 	}
+}
+
+func TestCreateLiveCallKeepsKeyRenewalAfterRegionalRefusal(t *testing.T) {
+	upstream := &liveLoopUpstreamStub{}
+	svc, cache, store := newLiveLoopFixture(t, upstream, true)
+	identity := liveLoopIdentity()
+	var paused bool
+	var selected []int64
+	identity.KeyReservation.pauseRenewal = func() { paused = true }
+	identity.BeforeGeneration = func(_ context.Context, account *Account) error {
+		selected = append(selected, account.ID)
+		if len(selected) == 2 {
+			require.False(t, paused, "ordinary key must still renew while qualifying the fallback account")
+		}
+		return nil
+	}
+	cache.beforeTransfer = func() {
+		if cache.transferCalls == 1 {
+			cache.transferResult = false
+			cache.transferErr = ErrLiveAccountIneligible
+		} else {
+			cache.transferResult = true
+			cache.transferErr = nil
+		}
+	}
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), identity, 1)
+	require.NoError(t, err)
+	require.Len(t, selected, 2)
+	require.NotEqual(t, selected[0], created.Account.ID)
+	require.Equal(t, selected[1], created.Account.ID)
+	require.Equal(t, []string{"key-req", "key-req"}, cache.transferredKeys)
+	require.True(t, paused)
+	require.Empty(t, identity.KeyReservation.RequestID())
+	require.Equal(t, 1, upstream.calls)
+	require.Equal(t, 1, store.saves)
 }
 
 func TestCreateLiveCallSkipsFourStaleSelectionsWithoutSpendingSDPAttempts(t *testing.T) {

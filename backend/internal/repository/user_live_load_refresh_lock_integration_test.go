@@ -21,7 +21,7 @@ func TestUserLiveLoadRegionalRefreshWaitsForLockBeforeCheckingExpiry(t *testing.
 			c := userLiveLoadRegionalCache(t, local)
 			r, slot := userLiveLoadUnlimitedRequest(t, c)
 			defer slot.ReleaseFunc()
-			ok, err := c.AcquireLiveLeaseTransferring(ctx, r)
+			ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 			require.NoError(t, err)
 			require.True(t, ok)
 			slot.ReleaseFunc()

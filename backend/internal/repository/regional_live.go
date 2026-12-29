@@ -109,11 +109,11 @@ func (c *regionalConcurrencyCache) moveLiveMember(ctx context.Context, tx *sql.T
 	}
 	return err
 }
-func (c *regionalConcurrencyCache) AcquireLiveLeaseTransferring(ctx context.Context, r service.LiveLeaseTransferRequest) (bool, error) {
-	return c.transferLive(ctx, r, false)
+func (c *regionalConcurrencyCache) AcquireLiveLeaseTransferring(ctx context.Context, r service.LiveLeaseTransferRequest, beforeMove func()) (bool, error) {
+	return c.transferLive(ctx, r, false, beforeMove)
 }
 func (c *regionalConcurrencyCache) MigrateLiveLeaseAccount(ctx context.Context, r service.LiveLeaseTransferRequest) (bool, error) {
-	return c.transferLive(ctx, r, true)
+	return c.transferLive(ctx, r, true, nil)
 }
 
 // Use the handoff transaction after locking the budgets, never a nested
@@ -129,7 +129,7 @@ func (c *regionalConcurrencyCache) checkLiveAccount(ctx context.Context, tx *sql
 	return err
 }
 
-func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.LiveLeaseTransferRequest, migrate bool) (bool, error) {
+func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.LiveLeaseTransferRequest, migrate bool, beforeMove func()) (bool, error) {
 	if c.runtimeFailed.Load() {
 		return false, service.ErrLiveUnavailable
 	}
@@ -188,6 +188,9 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 	} else {
 		if state != "new" {
 			return false, slots.ErrConflict
+		}
+		if beforeMove != nil {
+			beforeMove()
 		}
 		for _, m := range liveMembers(r) {
 			if err = c.moveLiveMember(ctx, tx, m, "live:"+r.LeaseID); err != nil {
