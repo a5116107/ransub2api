@@ -14,10 +14,10 @@ import (
 // authorize a slot from an independent account budget.
 const poolBindingSQL = `COALESCE(extra ?| ARRAY['upstream_pool_id','upstream_pool_concurrency'], false)`
 
-// Read committed pause state at admission; the account row lock protects the
-// binding, not every writer of the separate pause tables.
-const accountAdmissionPausedSQL = `(EXISTS (SELECT 1 FROM account_performance_monitors m WHERE m.account_id=accounts.id AND m.paused)
- OR EXISTS (SELECT 1 FROM ai_ops_controls c WHERE c.account_id=accounts.id AND c.ai_paused))`
+// Locking admission paths read the separate control rows in a fresh statement
+// after locking the account. The lock need not serialize all pause writers.
+const accountAdmissionPausedSQL = `(EXISTS (SELECT 1 FROM account_performance_monitors m WHERE m.account_id=$1 AND m.paused)
+ OR EXISTS (SELECT 1 FROM ai_ops_controls c WHERE c.account_id=$1 AND c.ai_paused))`
 
 const previousPoolMemberSQL = `EXISTS (SELECT 1 FROM regional_primary_slots
  WHERE kind='account' AND resource_id=$1 AND NOT released AND upstream_pool_id IS NOT NULL)`
@@ -33,14 +33,18 @@ var (
 
 func readRegionalAccountAdmission(ctx context.Context, tx *sql.Tx, id int64) (slots.AccountAdmission, error) {
 	var account slots.AccountAdmission
-	var hasBinding, paused bool
+	var hasBinding bool
 	var poolID, poolLimit sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT concurrency, `+poolBindingSQL+`, `+accountAdmissionPausedSQL+`,
+	err := tx.QueryRowContext(ctx, `SELECT concurrency, `+poolBindingSQL+`,
  CASE WHEN jsonb_typeof(extra->'upstream_pool_id')='number' THEN extra->>'upstream_pool_id' END,
  CASE WHEN jsonb_typeof(extra->'upstream_pool_concurrency')='number' THEN extra->>'upstream_pool_concurrency' END
  FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable=true FOR SHARE`,
-		id).Scan(&account.Limit, &hasBinding, &paused, &poolID, &poolLimit)
+		id).Scan(&account.Limit, &hasBinding, &poolID, &poolLimit)
 	if err != nil {
+		return account, err
+	}
+	var paused bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+accountAdmissionPausedSQL, id).Scan(&paused); err != nil {
 		return account, err
 	}
 	if paused {

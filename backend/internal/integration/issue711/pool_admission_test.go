@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -729,6 +730,93 @@ func TestIssue711RedisRegularPoolAdmission(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, approved.Acquired)
 	approved.ReleaseFunc()
+}
+
+func TestIssue711AccountPauseAfterAdmissionLockWait(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	for i, rdb := range f.redis {
+		for _, mode := range []string{"redis", "live", "regional"} {
+			t.Run(fmt.Sprintf("redis-%d/%s", i, mode), func(t *testing.T) {
+				var id int64
+				require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,schedulable,credentials,extra,concurrency)
+VALUES('pause-while-waiting','openai','oauth','active',true,'{}','{}',1) RETURNING id`).Scan(&id))
+				var cache service.ConcurrencyCache
+				var err error
+				if mode == "regional" {
+					cache, err = repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(rdb, 15, 30), repository.NewRegionalSlotAuthority(f.db), nil)
+				} else {
+					cache, err = repository.ProvideConcurrencyCache(rdb, &config.Config{}, f.db)
+				}
+				require.NoError(t, err)
+				const request = "pause-after-lock-wait"
+				admit := func() (bool, error) {
+					if mode == "live" {
+						return cache.(interface {
+							WithLiveAccount(context.Context, int64, int, func() (bool, error)) (bool, error)
+						}).WithLiveAccount(ctx, id, 1, func() (bool, error) { return true, nil })
+					}
+					return cache.AcquireAccountSlot(ctx, id, 1, request)
+				}
+
+				// The AI pause writer changes the account's revision and its
+				// separate control row in the same transaction.
+				tx, err := f.db.BeginTx(ctx, nil)
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+				var writer int
+				require.NoError(t, tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&writer))
+				_, err = tx.ExecContext(ctx, `UPDATE accounts SET ai_ops_revision=ai_ops_revision+1 WHERE id=$1`, id)
+				require.NoError(t, err)
+				_, err = tx.ExecContext(ctx, `INSERT INTO ai_ops_controls(account_id,ai_paused) VALUES($1,true)`, id)
+				require.NoError(t, err)
+
+				type result struct {
+					ok  bool
+					err error
+				}
+				done := make(chan result, 1)
+				go func() { ok, err := admit(); done <- result{ok, err} }()
+				require.EventuallyWithT(t, func(c *assert.CollectT) {
+					var waiting bool
+					err := f.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+WHERE application_name='issue711-writer-0' AND $1=ANY(pg_blocking_pids(pid)))`, writer).Scan(&waiting)
+					if assert.NoError(c, err) {
+						assert.True(c, waiting, "admission must have started its statement before the pause commits")
+					}
+				}, time.Second, 10*time.Millisecond)
+				require.NoError(t, tx.Commit())
+				got := <-done
+				if got.ok && mode != "live" {
+					t.Cleanup(func() {
+						cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+						defer cancel()
+						assert.NoError(t, cache.ReleaseAccountSlot(cleanup, id, request))
+					})
+				}
+				if mode == "live" {
+					require.ErrorIs(t, got.err, service.ErrLiveAccountIneligible)
+				} else {
+					require.NoError(t, got.err)
+				}
+				require.False(t, got.ok, "admitted a new request after the pause committed")
+				count, err := cache.GetAccountConcurrency(ctx, id)
+				require.NoError(t, err)
+				require.Zero(t, count)
+
+				_, err = f.db.ExecContext(ctx, `UPDATE ai_ops_controls SET ai_paused=false WHERE account_id=$1`, id)
+				require.NoError(t, err)
+				ok, err := admit()
+				require.NoError(t, err)
+				require.True(t, ok, "resume must allow new work")
+				if mode != "live" {
+					require.NoError(t, cache.ReleaseAccountSlot(ctx, id, request))
+				}
+			})
+		}
+	}
 }
 
 func TestIssue711RedisPoolDrainAfterUnbind(t *testing.T) {

@@ -1393,25 +1393,23 @@ func (c *concurrencyCache) withIndependentAccount(ctx context.Context, id int64,
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var pooled, paused bool
+	var pooled bool
 	var limit int
-	err = tx.QueryRowContext(ctx, `SELECT `+poolBindingSQL+`, concurrency, `+accountAdmissionPausedSQL+`
-		FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable FOR SHARE`, id).Scan(&pooled, &limit, &paused)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (pooled || paused)) {
+	err = tx.QueryRowContext(ctx, `SELECT `+poolBindingSQL+`, concurrency
+		FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable FOR SHARE`, id).Scan(&pooled, &limit)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && pooled) {
 		return false, errIndependentAccountIneligible
 	}
 	if err != nil {
 		return false, err
 	}
-	// Read after acquiring the account row lock, not in its SELECT: that
-	// statement's snapshot may predate a pool reservation which committed
-	// just before an unbind. The new snapshot sees the old owner even when
-	// the account row now has no binding. Releases need no account row lock.
-	var draining bool
-	if err := tx.QueryRowContext(ctx, `SELECT `+previousPoolMemberSQL, id).Scan(&draining); err != nil {
+	// The locking statement's snapshot can miss a pause or pool reservation
+	// committed while waiting for the row. Check both on a fresh snapshot.
+	var blocked bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+accountAdmissionPausedSQL+` OR `+previousPoolMemberSQL, id).Scan(&blocked); err != nil {
 		return false, err
 	}
-	if draining {
+	if blocked {
 		return false, errIndependentAccountIneligible
 	}
 	return reserve(limit)
