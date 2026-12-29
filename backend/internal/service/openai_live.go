@@ -216,7 +216,8 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 				releaseJoint()
 				return nil, err
 			}
-			if current == nil || !current.IsSchedulable() || !current.supportsOpenAIEndpointCapabilityForRequest(ctx, OpenAIEndpointCapabilityLive) {
+			if current == nil || !current.IsSchedulable() || !current.supportsOpenAIEndpointCapabilityForRequest(ctx, OpenAIEndpointCapabilityLive) ||
+				(account.Concurrency <= 0 && current.Concurrency > 0) {
 				selection.ReleaseFunc()
 				excluded[account.ID] = struct{}{}
 				continue

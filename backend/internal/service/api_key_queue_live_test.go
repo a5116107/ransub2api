@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -559,6 +560,57 @@ func TestCreateLiveCallRechecksLocalSnapshotAfterModeration(t *testing.T) {
 	require.Zero(t, cache.transferCalls)
 	require.Zero(t, upstream.calls)
 	require.Zero(t, store.saves)
+}
+
+func TestCreateLiveCallRejectsStaleUnlimitedLocalSnapshot(t *testing.T) {
+	upstream := &liveLoopUpstreamStub{}
+	svc, cache, store := newLiveLoopFixture(t, upstream, true)
+	snapshot := svc.schedulerSnapshot
+	accounts := snapshot.cache.(*snapshotHydrationCache).snapshot[:2]
+	for _, account := range accounts {
+		account.Concurrency = 0
+	}
+	replica := regionalTestReplica(t, filepath.Join(t.TempDir(), "live"), true)
+	doc := RegionalSchedulerDocument{Version: 2,
+		Buckets: []RegionalSchedulerBucket{{Bucket: SchedulerBucket{Platform: PlatformOpenAI, Mode: SchedulerModeSingle}, Accounts: accounts}},
+		Availability: []RegionalAccountAvailability{
+			{AccountID: accounts[0].ID, Reports: []*AvailabilityReport{}},
+			{AccountID: accounts[1].ID, Reports: []*AvailabilityReport{}},
+		},
+	}
+	publish := func(ctx context.Context) error {
+		body, err := json.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		return replica.PublishNext(ctx, "test", time.Minute, body)
+	}
+	require.NoError(t, publish(t.Context()))
+	reader, err := NewRegionalSchedulerReader(replica)
+	require.NoError(t, err)
+	snapshot.SetLocalSnapshotReader(reader)
+	identity := liveLoopIdentity()
+	var staleID int64
+	identity.BeforeGeneration = func(ctx context.Context, selected *Account) error {
+		if staleID != 0 {
+			return nil
+		}
+		staleID = selected.ID
+		for _, account := range accounts {
+			if account.ID == staleID {
+				account.Concurrency = 1
+			}
+		}
+		return publish(ctx)
+	}
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), identity, 1)
+	require.NoError(t, err)
+	require.NotZero(t, staleID)
+	require.NotEqual(t, staleID, created.Account.ID, "a newly limited account cannot take over without an ordinary account slot")
+	require.Equal(t, created.Account.ID, cache.lastTransfer.AccountID)
+	require.Equal(t, []string{"key-req"}, cache.transferredKeys)
+	require.Equal(t, 1, upstream.calls)
+	require.Equal(t, 1, store.saves)
 }
 
 func TestLiveSidebandReconnectAfterPoolBinding(t *testing.T) {
