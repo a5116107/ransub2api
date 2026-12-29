@@ -19,10 +19,12 @@ const poolBindingSQL = `COALESCE(extra ?| ARRAY['upstream_pool_id','upstream_poo
 const accountAdmissionPausedSQL = `(EXISTS (SELECT 1 FROM account_performance_monitors m WHERE m.account_id=accounts.id AND m.paused)
  OR EXISTS (SELECT 1 FROM ai_ops_controls c WHERE c.account_id=accounts.id AND c.ai_paused))`
 
+const previousPoolMemberSQL = `EXISTS (SELECT 1 FROM regional_primary_slots
+ WHERE kind='account' AND resource_id=$1 AND NOT released AND upstream_pool_id IS NOT NULL)`
+
 const independentUnlimitedAccountSQL = `SELECT EXISTS (
  SELECT 1 FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable
- AND concurrency<=0 AND NOT ` + poolBindingSQL + ` AND NOT ` + accountAdmissionPausedSQL + ` AND NOT EXISTS (
- SELECT 1 FROM regional_primary_slots WHERE kind='account' AND resource_id=accounts.id AND NOT released AND upstream_pool_id IS NOT NULL))`
+ AND concurrency<=0 AND NOT ` + poolBindingSQL + ` AND NOT ` + accountAdmissionPausedSQL + ` AND NOT ` + previousPoolMemberSQL + `)`
 
 var (
 	errRegionalPoolBinding   = fmt.Errorf("account requires shared pool capacity: %w", slots.ErrUnavailable)

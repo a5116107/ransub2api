@@ -1403,6 +1403,17 @@ func (c *concurrencyCache) withIndependentAccount(ctx context.Context, id int64,
 	if err != nil {
 		return false, err
 	}
+	// Read after acquiring the account row lock, not in its SELECT: that
+	// statement's snapshot may predate a pool reservation which committed
+	// just before an unbind. The new snapshot sees the old owner even when
+	// the account row now has no binding. Releases need no account row lock.
+	var draining bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+previousPoolMemberSQL, id).Scan(&draining); err != nil {
+		return false, err
+	}
+	if draining {
+		return false, errIndependentAccountIneligible
+	}
 	return reserve(limit)
 }
 

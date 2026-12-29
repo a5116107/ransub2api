@@ -1,7 +1,7 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-40项26完。S32-04主库池容量已验；待资格接线、其他入口与结算。
+40项26完。S32-04主库池容量及Redis/Live解绑排空已验；待资格接线、区域入口与结算。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
@@ -86,7 +86,7 @@
 |PR21候选|done|调度69+4、菜单42、.14/.9双史、.17标准史过|
 |S32-01/02|done|固定基线、510冲突；398保留|
 |S32-03|in_progress|工单/本地包双史过；待正式包和生产副本|
-|S32-04|in_progress|主库显式选池/原成员排空回收已验（15/15、26/26）；待资格接线、其他入口、失租、结算及写管理|
+|S32-04|in_progress|主库选池、普通Redis/Live解绑排空已验（16/16、26/26）；待可售资格、订阅池化、失租结算及写管理|
 |S32-05|in_progress|占款/去重、合成逐笔扣款/成本回放过；待实支及正式包核对|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
 |S32-07|in_progress|PR22草稿；待独立复审及同提交托管验证、官方祖先/必检/审批/发行/线上验收|

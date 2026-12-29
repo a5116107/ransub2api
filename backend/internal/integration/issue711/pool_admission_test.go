@@ -731,6 +731,77 @@ func TestIssue711RedisRegularPoolAdmission(t *testing.T) {
 	approved.ReleaseFunc()
 }
 
+func TestIssue711RedisPoolDrainAfterUnbind(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	f.db.SetMaxOpenConns(1)
+
+	var accountID, poolID int64
+	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('redis-drain','{"concurrency":1}') RETURNING id`).Scan(&poolID))
+	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,schedulable,credentials,extra,concurrency)
+VALUES('redis-drain','openai','oauth','active',true,'{}',jsonb_build_object('upstream_pool_id',$1::bigint,'upstream_pool_concurrency',1),1) RETURNING id`, poolID).Scan(&accountID))
+	primary := repository.NewRegionalSlotAuthority(f.db)
+	resource := slots.Resource{Kind: "account", ID: accountID}
+	const owner = "redis-drain-pool-owner"
+	ok, err := primary.AcquirePooledAccount(ctx, accountID, poolID, owner, 1)
+	require.NoError(t, err)
+	require.True(t, ok)
+	defer func() { require.NoError(t, primary.Release(ctx, resource, owner)) }()
+	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra='{}' WHERE id=$1`, accountID)
+	require.NoError(t, err)
+
+	for i, rdb := range f.redis {
+		t.Run(fmt.Sprintf("redis-%d", i), func(t *testing.T) {
+			cache, err := repository.ProvideConcurrencyCache(rdb, &config.Config{}, f.db)
+			require.NoError(t, err)
+			svc := service.NewConcurrencyService(cache)
+			t.Cleanup(svc.StopAPIKeyQueue)
+			guard, ok := cache.(interface {
+				WithLiveAccount(context.Context, int64, int, func() (bool, error)) (bool, error)
+			})
+			require.True(t, ok)
+			t.Run("regular", func(t *testing.T) {
+				admission, err := svc.AcquireAccountSlot(ctx, accountID, 1)
+				require.NoError(t, err)
+				if admission.Acquired {
+					t.Cleanup(admission.ReleaseFunc)
+				}
+				require.False(t, admission.Acquired, "ordinary Redis admitted an account while its old SQL pool member was still held")
+				count, err := cache.GetAccountConcurrency(ctx, accountID)
+				require.NoError(t, err)
+				require.Zero(t, count)
+			})
+			t.Run("live", func(t *testing.T) {
+				moved, err := guard.WithLiveAccount(ctx, accountID, 1, func() (bool, error) {
+					t.Error("Live reached Redis transfer while its old SQL pool member was still held")
+					return true, nil
+				})
+				require.ErrorIs(t, err, service.ErrLiveAccountIneligible)
+				require.False(t, moved)
+			})
+		})
+	}
+
+	require.NoError(t, primary.Release(ctx, resource, owner))
+	for _, rdb := range f.redis {
+		cache, err := repository.ProvideConcurrencyCache(rdb, &config.Config{}, f.db)
+		require.NoError(t, err)
+		svc := service.NewConcurrencyService(cache)
+		t.Cleanup(svc.StopAPIKeyQueue)
+		admission, err := svc.AcquireAccountSlot(ctx, accountID, 1)
+		require.NoError(t, err)
+		require.True(t, admission.Acquired, "ordinary Redis must recover once the old owner releases")
+		admission.ReleaseFunc()
+		guard := cache.(interface {
+			WithLiveAccount(context.Context, int64, int, func() (bool, error)) (bool, error)
+		})
+		moved, err := guard.WithLiveAccount(ctx, accountID, 1, func() (bool, error) { return true, nil })
+		require.NoError(t, err)
+		require.True(t, moved)
+	}
+}
+
 func TestIssue711RedisRegularPoolLostReply(t *testing.T) {
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
