@@ -112,13 +112,13 @@ func TestIssue711RedisLiveBindingLock(t *testing.T) {
 	live := cache.(service.LiveConcurrencyCache)
 	transfer := cache.(service.LiveLeaseTransferCache)
 	guard := cache.(interface {
-		WithLiveAccount(context.Context, int64, func() (bool, error)) (bool, error)
+		WithLiveAccount(context.Context, int64, int, func() (bool, error)) (bool, error)
 	})
 	request := service.LiveLeaseTransferRequest{AccountID: id, AccountMax: 1, AccountRequestID: "source", UserID: 11, APIKeyID: 12, LeaseID: "redis-live"}
 	ok, err := cache.AcquireAccountSlot(ctx, id, 1, request.AccountRequestID)
 	require.NoError(t, err)
 	require.True(t, ok)
-	ok, err = guard.WithLiveAccount(ctx, id, func() (bool, error) {
+	ok, err = guard.WithLiveAccount(ctx, id, request.AccountMax, func() (bool, error) {
 		// An independent writer cannot rebind the account mid-transfer.
 		var locked int64
 		err := f.db.QueryRowContext(ctx, `SELECT id FROM accounts WHERE id=$1 FOR UPDATE NOWAIT`, id).Scan(&locked)
@@ -131,7 +131,7 @@ func TestIssue711RedisLiveBindingLock(t *testing.T) {
 	require.True(t, ok)
 	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra='{"upstream_pool_concurrency":null}' WHERE id=$1`, id)
 	require.NoError(t, err)
-	ok, err = guard.WithLiveAccount(ctx, id, func() (bool, error) {
+	ok, err = guard.WithLiveAccount(ctx, id, request.AccountMax, func() (bool, error) {
 		t.Fatal("binding change reached the Redis transfer")
 		return true, nil
 	})
@@ -139,7 +139,7 @@ func TestIssue711RedisLiveBindingLock(t *testing.T) {
 	require.False(t, ok)
 	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra='{}',schedulable=false WHERE id=$1`, id)
 	require.NoError(t, err)
-	ok, err = guard.WithLiveAccount(ctx, id, func() (bool, error) {
+	ok, err = guard.WithLiveAccount(ctx, id, request.AccountMax, func() (bool, error) {
 		t.Fatal("disabled account reached the Redis transfer")
 		return true, nil
 	})
@@ -149,6 +149,92 @@ func TestIssue711RedisLiveBindingLock(t *testing.T) {
 	count, err := cache.GetAccountConcurrency(ctx, id)
 	require.NoError(t, err)
 	require.Zero(t, count)
+}
+
+func TestIssue711LiveRejectsStaleUnlimitedAccount(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	f.db.SetMaxOpenConns(1)
+	primary := repository.NewRegionalSlotAuthority(f.db)
+	for i, rdb := range f.redis {
+		for _, regional := range []bool{false, true} {
+			t.Run(fmt.Sprintf("redis%d/regional=%t", i, regional), func(t *testing.T) {
+				var cache service.ConcurrencyCache
+				var err error
+				if regional {
+					cache, err = repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(rdb, 15, 30), primary, nil)
+				} else {
+					cache, err = repository.ProvideConcurrencyCache(rdb, &config.Config{}, f.db)
+				}
+				require.NoError(t, err)
+				live := cache.(service.LiveConcurrencyCache)
+				transfer := cache.(service.LiveLeaseTransferCache)
+				setMax := func(id int64, max int) {
+					t.Helper()
+					_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=$1 WHERE id=$2`, max, id)
+					require.NoError(t, err)
+				}
+				index := 4 * i
+				if regional {
+					index += 2
+				}
+				id, nextID := f.ids[index], f.ids[index+1]
+				lease := fmt.Sprintf("live-change-%d", index)
+				r := service.LiveLeaseTransferRequest{AccountID: id, UserID: id, APIKeyID: id, LeaseID: lease}
+				acquire := func(r service.LiveLeaseTransferRequest, op func(context.Context, service.LiveLeaseTransferRequest) (bool, error)) (bool, error) {
+					if guard, ok := cache.(interface {
+						WithLiveAccount(context.Context, int64, int, func() (bool, error)) (bool, error)
+					}); ok {
+						return guard.WithLiveAccount(ctx, r.AccountID, r.AccountMax, func() (bool, error) { return op(ctx, r) })
+					}
+					return op(ctx, r)
+				}
+				setMax(id, 0)
+				setMax(nextID, 0)
+				allowed, err := cache.(interface {
+					AllowUnlimitedAccount(context.Context, int64) (bool, error)
+				}).AllowUnlimitedAccount(ctx, id)
+				require.NoError(t, err)
+				require.True(t, allowed)
+				setMax(id, 1)
+				ok, err := acquire(r, transfer.AcquireLiveLeaseTransferring)
+				require.ErrorIs(t, err, service.ErrLiveAccountIneligible, "stale unlimited selection must not create a joint lease without an account slot")
+				require.False(t, ok)
+				ok, err = cache.AcquireAccountSlot(ctx, id, 1, "original-slot")
+				require.NoError(t, err)
+				require.True(t, ok)
+				r.AccountMax, r.AccountRequestID = 1, "original-slot"
+				ok, err = acquire(r, transfer.AcquireLiveLeaseTransferring)
+				require.NoError(t, err)
+				require.True(t, ok, "rejection must not commit a partial handoff")
+				next := service.LiveLeaseTransferRequest{AccountID: nextID, UserID: id, APIKeyID: id, LeaseID: lease, ReplacedAccountID: id}
+				setMax(nextID, 1)
+				ok, err = acquire(next, transfer.MigrateLiveLeaseAccount)
+				require.ErrorIs(t, err, service.ErrLiveAccountIneligible)
+				require.False(t, ok)
+				n, err := cache.GetAccountConcurrency(ctx, id)
+				require.NoError(t, err)
+				require.Equal(t, 1, n, "refused migration must preserve the existing lease")
+				n, err = cache.GetAccountConcurrency(ctx, nextID)
+				require.NoError(t, err)
+				require.Zero(t, n)
+				ok, err = cache.AcquireAccountSlot(ctx, nextID, 1, "next-slot")
+				require.NoError(t, err)
+				require.True(t, ok)
+				next.AccountMax, next.AccountRequestID = 1, "next-slot"
+				ok, err = acquire(next, transfer.MigrateLiveLeaseAccount)
+				require.NoError(t, err)
+				require.True(t, ok)
+				require.NoError(t, live.ReleaseLiveLease(ctx, nextID, id, id, lease))
+				for _, account := range []int64{id, nextID} {
+					n, err = cache.GetAccountConcurrency(ctx, account)
+					require.NoError(t, err)
+					require.Zero(t, n)
+				}
+			})
+		}
+	}
 }
 
 func TestIssue711RedisRegularPoolAdmission(t *testing.T) {

@@ -387,11 +387,11 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 
 // Redis handoff runs under the account row lock. Regional SQL checks the
 // binding in its own transfer transaction, not in a second transaction here.
-func withLiveAccount(ctx context.Context, cache LiveConcurrencyCache, id int64, move func() (bool, error)) (bool, error) {
+func withLiveAccount(ctx context.Context, cache LiveConcurrencyCache, id int64, selectedMax int, move func() (bool, error)) (bool, error) {
 	if guard, ok := cache.(interface {
-		WithLiveAccount(context.Context, int64, func() (bool, error)) (bool, error)
+		WithLiveAccount(context.Context, int64, int, func() (bool, error)) (bool, error)
 	}); ok {
-		return guard.WithLiveAccount(ctx, id, move)
+		return guard.WithLiveAccount(ctx, id, selectedMax, move)
 	}
 	return move()
 }
@@ -447,7 +447,7 @@ func acquireLiveLeaseForIdentity(
 		}
 		// Stop the ordinary key watchdog before the atomic transfer: once the
 		// regular member is gone it must not be reported as a lost lease.
-		acquired, err := withLiveAccount(ctx, liveCache, accountID, func() (bool, error) {
+		acquired, err := withLiveAccount(ctx, liveCache, accountID, request.AccountMax, func() (bool, error) {
 			if keyRequestID != "" {
 				keyReservation.PauseRenewal()
 			}
@@ -512,7 +512,7 @@ func migrateLiveLeaseAccount(
 		LeaseID:           leaseID,
 		ReplacedAccountID: replacedAccountID,
 	}
-	acquired, err := withLiveAccount(ctx, liveCache, account.ID, func() (bool, error) {
+	acquired, err := withLiveAccount(ctx, liveCache, account.ID, request.AccountMax, func() (bool, error) {
 		return transfer.MigrateLiveLeaseAccount(ctx, request)
 	})
 	if err != nil {

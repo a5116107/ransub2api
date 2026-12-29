@@ -118,12 +118,12 @@ func (c *regionalConcurrencyCache) MigrateLiveLeaseAccount(ctx context.Context, 
 
 // Use the handoff transaction after locking the budgets, never a nested
 // connection. Local subscribers use only their signed scheduler snapshot.
-func (c *regionalConcurrencyCache) checkLiveAccount(ctx context.Context, tx *sql.Tx, id int64) error {
+func (c *regionalConcurrencyCache) checkLiveAccount(ctx context.Context, tx *sql.Tx, id int64, selectedMax int) error {
 	if c.primary == nil {
 		return nil
 	}
-	_, err := c.primary.Limit(ctx, tx, slots.Resource{Kind: "account", ID: id})
-	if errors.Is(err, errRegionalPoolBinding) || errors.Is(err, sql.ErrNoRows) {
+	currentMax, err := c.primary.Limit(ctx, tx, slots.Resource{Kind: "account", ID: id})
+	if errors.Is(err, errRegionalPoolBinding) || errors.Is(err, sql.ErrNoRows) || (err == nil && selectedMax <= 0 && currentMax > 0) {
 		return service.ErrLiveAccountIneligible
 	}
 	return err
@@ -156,7 +156,7 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 	if state != "new" && old == r {
 		return true, tx.Commit()
 	}
-	if err := c.checkLiveAccount(ctx, tx, r.AccountID); err != nil {
+	if err := c.checkLiveAccount(ctx, tx, r.AccountID, r.AccountMax); err != nil {
 		return false, err
 	}
 	if migrate {
@@ -231,7 +231,7 @@ func (c *regionalConcurrencyCache) AcquireLiveLease(ctx context.Context, a int64
 	if state != "new" {
 		return state == "active" && old == r, tx.Commit()
 	}
-	if err := c.checkLiveAccount(ctx, tx, r.AccountID); err != nil {
+	if err := c.checkLiveAccount(ctx, tx, r.AccountID, r.AccountMax); err != nil {
 		return false, err
 	}
 	for _, m := range liveMembers(r) {

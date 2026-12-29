@@ -489,7 +489,7 @@ type liveBindingChangeCache struct {
 	denyThrough int
 }
 
-func (c *liveBindingChangeCache) WithLiveAccount(_ context.Context, id int64, move func() (bool, error)) (bool, error) {
+func (c *liveBindingChangeCache) WithLiveAccount(_ context.Context, id int64, _ int, move func() (bool, error)) (bool, error) {
 	c.checked = append(c.checked, id)
 	if len(c.checked) == c.denyAt || len(c.checked) <= c.denyThrough {
 		return false, ErrLiveAccountIneligible

@@ -1409,11 +1409,18 @@ func (c *concurrencyCache) withIndependentAccount(ctx context.Context, id int64,
 }
 
 // WithLiveAccount serializes Redis ownership transfer with binding changes.
-func (c *concurrencyCache) WithLiveAccount(ctx context.Context, id int64, move func() (bool, error)) (bool, error) {
+func (c *concurrencyCache) WithLiveAccount(ctx context.Context, id int64, selectedMax int, move func() (bool, error)) (bool, error) {
 	if c.accountAuthority == nil {
 		return false, service.ErrLiveUnavailable
 	}
-	ok, err := c.withIndependentAccount(ctx, id, func(int) (bool, error) { return move() })
+	ok, err := c.withIndependentAccount(ctx, id, func(currentMax int) (bool, error) {
+		// An unlimited selection has no ordinary slot to transfer. Reject it
+		// before touching the Key reservation or creating a Live lease.
+		if selectedMax <= 0 && currentMax > 0 {
+			return false, service.ErrLiveAccountIneligible
+		}
+		return move()
+	})
 	if errors.Is(err, errIndependentAccountIneligible) {
 		return false, service.ErrLiveAccountIneligible
 	}
