@@ -338,6 +338,138 @@ func TestIssue711LiveRejectsStaleUnlimitedAccount(t *testing.T) {
 	}
 }
 
+func TestIssue711PausedAccountAdmission(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	f.db.SetMaxOpenConns(1)
+	primary := repository.NewRegionalSlotAuthority(f.db)
+	var userID int64
+	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,status) VALUES('issue711-pause@test.invalid','synthetic','active') RETURNING id`).Scan(&userID))
+	t.Cleanup(func() { _, _ = f.db.Exec(`DELETE FROM users WHERE id=$1`, userID) })
+	for i, rdb := range f.redis {
+		for _, regional := range []bool{false, true} {
+			for source, pause := range []string{
+				`INSERT INTO account_performance_monitors(account_id,paused) VALUES($1,$2) ON CONFLICT(account_id) DO UPDATE SET paused=EXCLUDED.paused`,
+				`INSERT INTO ai_ops_controls(account_id,ai_paused) VALUES($1,$2) ON CONFLICT(account_id) DO UPDATE SET ai_paused=EXCLUDED.ai_paused`,
+			} {
+				t.Run(fmt.Sprintf("redis%d/regional=%t/%s", i, regional, []string{"performance", "ai"}[source]), func(t *testing.T) {
+					index := 4*i + source
+					if regional {
+						index += 2
+					}
+					id := f.ids[index]
+					lease := fmt.Sprintf("pause-%d", id)
+					var keyID int64
+					require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO api_keys(user_id,key,name,status,concurrency_limit) VALUES($1,$2,'issue711','active',1) RETURNING id`, userID, lease).Scan(&keyID))
+					t.Cleanup(func() { _, _ = f.db.Exec(`DELETE FROM api_keys WHERE id=$1`, keyID) })
+					var cache service.ConcurrencyCache
+					var err error
+					if regional {
+						cache, err = repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(rdb, 15, 30), primary, nil)
+					} else {
+						cache, err = repository.ProvideConcurrencyCache(rdb, &config.Config{}, f.db)
+					}
+					require.NoError(t, err)
+					live := cache.(service.LiveConcurrencyCache)
+					transfer := cache.(service.LiveLeaseTransferCache)
+					keys := cache.(interface {
+						AcquireAPIKeySlot(context.Context, int64, int, string) (bool, error)
+						ReleaseAPIKeySlot(context.Context, int64, string) error
+					})
+					svc := service.NewConcurrencyService(cache)
+					defer svc.StopAPIKeyQueue()
+					setPaused := func(paused bool) {
+						t.Helper()
+						_, err := f.db.ExecContext(ctx, pause, id, paused)
+						require.NoError(t, err)
+					}
+					setMax := func(maximum int) {
+						t.Helper()
+						_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=$2 WHERE id=$1`, id, maximum)
+						require.NoError(t, err)
+					}
+					setMax(2)
+					ok, err := cache.AcquireAccountSlot(ctx, id, 2, lease+"-account")
+					require.NoError(t, err)
+					require.True(t, ok)
+					ok, err = keys.AcquireAPIKeySlot(ctx, keyID, 1, lease+"-key")
+					require.NoError(t, err)
+					require.True(t, ok)
+					request := service.LiveLeaseTransferRequest{AccountID: id, AccountMax: 2, AccountRequestID: lease + "-account", UserID: userID, APIKeyID: keyID, APIKeyMax: 1, KeyRequestID: lease + "-key", LeaseID: lease}
+					moves := 0
+					handoff := func(r service.LiveLeaseTransferRequest) (bool, error) {
+						move := func() (bool, error) { return transfer.AcquireLiveLeaseTransferring(ctx, r, func() { moves++ }) }
+						if guard, ok := cache.(interface {
+							WithLiveAccount(context.Context, int64, int, func() (bool, error)) (bool, error)
+						}); ok {
+							return guard.WithLiveAccount(ctx, id, r.AccountMax, move)
+						}
+						return move()
+					}
+					var grant slots.Grant
+					if regional {
+						var now time.Time
+						require.NoError(t, f.db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now))
+						grant = slots.Grant{Resource: slots.Resource{Kind: "account", ID: id}, LeaseID: lease + "-grant", Region: "west", Slots: 1, Revision: 1, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
+						require.NoError(t, primary.Issue(ctx, grant))
+					}
+					setPaused(true)
+					if regional {
+						// Remove the outstanding grant after proving it cannot renew, so
+						// the next denial is not attributable to exhausted capacity.
+						renew := grant
+						renew.Revision++
+						renew.ExpiresAt = renew.ExpiresAt.Add(time.Second)
+						require.ErrorIs(t, primary.Renew(ctx, renew), slots.ErrUnavailable)
+						require.NoError(t, primary.BeginDrain(ctx, grant.Region, grant.LeaseID))
+						require.NoError(t, primary.Close(ctx, grant.Region, slots.DrainReceipt{LeaseID: grant.LeaseID, Region: grant.Region, Revision: grant.Revision}))
+						grant.LeaseID += "-new"
+						require.ErrorIs(t, primary.Issue(ctx, grant), slots.ErrUnavailable)
+					}
+					ok, err = cache.AcquireAccountSlot(ctx, id, 2, lease+"-new")
+					require.NoError(t, err)
+					require.False(t, ok, "a committed pause must deny a stale limited selection")
+					ok, err = handoff(request)
+					require.ErrorIs(t, err, service.ErrLiveAccountIneligible)
+					require.False(t, ok)
+					setMax(0)
+					result, err := svc.AcquireAccountSlot(ctx, id, 0)
+					require.NoError(t, err)
+					require.False(t, result.Acquired, "a committed pause must deny an unlimited selection")
+					unlimited := request
+					unlimited.AccountMax, unlimited.AccountRequestID = 0, ""
+					ok, err = handoff(unlimited)
+					require.ErrorIs(t, err, service.ErrLiveAccountIneligible)
+					require.False(t, ok)
+					require.Zero(t, moves, "a definite refusal must not stop Key renewal")
+					setMax(2)
+					setPaused(false)
+					ok, err = handoff(request)
+					require.NoError(t, err)
+					require.True(t, ok, "both original sources must survive refusal")
+					require.Equal(t, 1, moves)
+					setPaused(true)
+					if regional {
+						ok, err = handoff(request)
+						require.NoError(t, err)
+						require.True(t, ok, "a committed identity replay does not allocate a new lease")
+						require.Equal(t, 1, moves)
+					}
+					require.NoError(t, live.ReleaseLiveLease(ctx, id, userID, keyID, lease))
+					count, err := cache.GetAccountConcurrency(ctx, id)
+					require.NoError(t, err)
+					require.Zero(t, count)
+					ok, err = keys.AcquireAPIKeySlot(ctx, keyID, 1, lease+"-key-after-release")
+					require.NoError(t, err)
+					require.True(t, ok, "pause must not prevent release of the old Key slot")
+					require.NoError(t, keys.ReleaseAPIKeySlot(ctx, keyID, lease+"-key-after-release"))
+				})
+			}
+		}
+	}
+}
+
 func TestIssue711RedisRegularPoolAdmission(t *testing.T) {
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

@@ -80,16 +80,13 @@ func (c *regionalConcurrencyCache) AllowUnlimitedAccount(ctx context.Context, id
 		return true, nil
 	}
 	var eligible bool
-	err := c.primary.DB.QueryRowContext(ctx, `SELECT EXISTS (
-        SELECT 1 FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable
-        AND concurrency<=0 AND NOT `+poolBindingSQL+`
-        AND NOT EXISTS (SELECT 1 FROM account_performance_monitors m WHERE m.account_id=accounts.id AND m.paused))`, id).Scan(&eligible)
+	err := c.primary.DB.QueryRowContext(ctx, independentUnlimitedAccountSQL, id).Scan(&eligible)
 	return eligible, err
 }
 
 func (c *regionalConcurrencyCache) AcquireAccountSlot(ctx context.Context, id int64, maxConcurrency int, request string) (bool, error) {
 	ok, err := c.acquire(ctx, "account", id, request, maxConcurrency)
-	if errors.Is(err, errRegionalPoolBinding) {
+	if errors.Is(err, errRegionalPoolBinding) || errors.Is(err, errRegionalAccountPaused) {
 		return false, nil
 	}
 	return ok, err

@@ -123,7 +123,7 @@ func (c *regionalConcurrencyCache) checkLiveAccount(ctx context.Context, tx *sql
 		return nil
 	}
 	currentMax, err := c.primary.Limit(ctx, tx, slots.Resource{Kind: "account", ID: id})
-	if errors.Is(err, errRegionalPoolBinding) || errors.Is(err, sql.ErrNoRows) || (err == nil && selectedMax <= 0 && currentMax > 0) {
+	if errors.Is(err, errRegionalPoolBinding) || errors.Is(err, errRegionalAccountPaused) || errors.Is(err, sql.ErrNoRows) || (err == nil && selectedMax <= 0 && currentMax > 0) {
 		return service.ErrLiveAccountIneligible
 	}
 	return err

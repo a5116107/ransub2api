@@ -872,9 +872,7 @@ func (c *concurrencyCache) AllowUnlimitedAccount(ctx context.Context, accountID 
 	ctx, cancel := context.WithTimeout(ctx, accountAdmissionTimeout)
 	defer cancel()
 	var allowed bool
-	err := c.accountAuthority.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable
-		AND concurrency<=0 AND NOT `+poolBindingSQL+`)`, accountID).Scan(&allowed)
+	err := c.accountAuthority.QueryRowContext(ctx, independentUnlimitedAccountSQL, accountID).Scan(&allowed)
 	return allowed, err
 }
 
@@ -1395,11 +1393,11 @@ func (c *concurrencyCache) withIndependentAccount(ctx context.Context, id int64,
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var pooled bool
+	var pooled, paused bool
 	var limit int
-	err = tx.QueryRowContext(ctx, `SELECT `+poolBindingSQL+`, concurrency
-		FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable FOR SHARE`, id).Scan(&pooled, &limit)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && pooled) {
+	err = tx.QueryRowContext(ctx, `SELECT `+poolBindingSQL+`, concurrency, `+accountAdmissionPausedSQL+`
+		FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable FOR SHARE`, id).Scan(&pooled, &limit, &paused)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (pooled || paused)) {
 		return false, errIndependentAccountIneligible
 	}
 	if err != nil {
