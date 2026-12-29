@@ -99,7 +99,7 @@ WHERE region_id=$1 AND lease_id=$2`, c.Region(), r.LeaseID)
 						t.Fatal("Ops handler did not reach the real Redis pipeline")
 					}
 					next := r
-					next.AccountID++
+					next.AccountID = c.NewUnlimitedAccount(t)
 					next.ReplacedAccountID = r.AccountID
 					ok, err := c.MigrateLiveLeaseAccount(ctx, next)
 					require.NoError(t, err)

@@ -85,13 +85,13 @@ func TestUserLiveLoadRegionalCreateSDPTerminalFailureClosesJoint(t *testing.T) {
 					require.NoError(t, err)
 					require.True(t, user.Acquired)
 					snapshot := &userLiveLoadSDPSnapshot{}
-					for i := int64(1); i <= 6; i++ {
-						aid := id + i
+					for i := 1; i <= 6; i++ {
+						aid := newUserLiveLoadAccount(t, 1)
 						acquireUserLiveLoadResource(t, c, "account", aid, "setup-account")
 						require.NoError(t, c.ReleaseAccountSlot(ctx, aid, "setup-account"))
 						snapshot.accounts = append(snapshot.accounts, &service.Account{
 							ID: aid, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
-							Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: int(i),
+							Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: i,
 							Credentials: map[string]any{"access_token": "offline-token", "chatgpt_account_id": "offline-account"},
 						})
 					}

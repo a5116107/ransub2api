@@ -57,7 +57,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           sha256sum backend/internal/integration/issue711/{snapshot_contention,pool_admission}_test.go \
             backend/internal/service/{api_key_queue_live,account_performance_release_regression}_test.go \
-            backend/internal/service/scheduler_snapshot_retired_group_batch_test.go > evidence/tests.sha256
+            backend/internal/service/scheduler_snapshot_retired_group_batch_test.go \
+            backend/internal/repository/{integration_harness,regional_admission*,regional_cutover*,regional_slot_lease*,user_live_load*}_test.go > evidence/tests.sha256
           go version | tee evidence/toolchain.txt
       - name: Restore exact defective production blob in isolated RED job
         if: matrix.mode != 'green'
@@ -188,6 +189,26 @@ jobs:
               grep -F -- 'stale rebuild restored a disabled account' ../evidence/integration.log
             fi
           fi
+      - name: Regional admission, Live handoff and admin status regression
+        if: matrix.mode == 'green'
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          SUB2API_TEST_POSTGRES_DSN: postgres://postgres:synthetic-ci-only@127.0.0.1:5432/regional_live?sslmode=disable
+          SUB2API_TEST_REDIS_URL: redis://127.0.0.1:6380/1
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Issue711 fixture resets its own database and default Redis DB.
+          docker exec -u postgres "$POSTGRES_CONTAINER" createdb -U postgres regional_live
+          go test -race -tags=integration ./internal/repository \
+            -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional)' \
+            -count=1 -v -timeout=5m 2>&1 | tee ../evidence/regional-live.log
+          if grep -Eq -- '--- SKIP:|no tests to run' ../evidence/regional-live.log; then
+            echo 'A skipped regional test is not evidence'
+            exit 1
+          fi
+          test "$(grep -Ec '^--- PASS: Test(RegionalAdmission|RegionalSlotLease|UserLiveLoadRegional)' ../evidence/regional-live.log)" -ge 26
       - uses: actions/upload-artifact@v7
         if: always()
         with:
