@@ -70,11 +70,13 @@ func lockBudget(ctx context.Context, tx *sql.Tx, r Resource) error {
 	if err := checkUpstreamResource(ctx, tx, r); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO regional_slot_budgets(kind,resource_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, r.Kind, r.ID); err != nil {
+	return lockBudgetRow(ctx, tx, r.Kind, r.ID)
+}
+func lockBudgetRow(ctx context.Context, tx *sql.Tx, kind string, id int64) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO regional_slot_budgets(kind,resource_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, kind, id); err != nil {
 		return err
 	}
-	var id int64
-	return tx.QueryRowContext(ctx, `SELECT resource_id FROM regional_slot_budgets WHERE kind=$1 AND resource_id=$2 FOR UPDATE`, r.Kind, r.ID).Scan(&id)
+	return tx.QueryRowContext(ctx, `SELECT resource_id FROM regional_slot_budgets WHERE kind=$1 AND resource_id=$2 FOR UPDATE`, kind, id).Scan(&id)
 }
 func now(ctx context.Context, tx *sql.Tx) (time.Time, error) {
 	var n time.Time
@@ -87,9 +89,10 @@ func now(ctx context.Context, tx *sql.Tx) (time.Time, error) {
 // An unlimited dimension need not obtain regional grants at all.
 type LimitReader func(context.Context, *sql.Tx, Resource) (int, error)
 type Primary struct {
-	DB         *sql.DB
-	Limit      LimitReader
-	GrantGuard func(context.Context, *sql.Tx) error
+	DB               *sql.DB
+	Limit            LimitReader
+	GrantGuard       func(context.Context, *sql.Tx) error
+	AccountAdmission func(context.Context, *sql.Tx, int64) (AccountAdmission, error)
 }
 
 func (p *Primary) limit(ctx context.Context, tx *sql.Tx, r Resource) (int, error) {
@@ -205,12 +208,25 @@ func (p *Primary) Issue(ctx context.Context, g Grant) error {
 // broker; they lock the SAME budget row. Do not combine grants with the legacy
 // Redis-only primary acquisition, which is unaware of leased-out capacity.
 func (p *Primary) Acquire(ctx context.Context, r Resource, id string, ceiling int) (bool, error) {
+	return p.acquire(ctx, r, id, ceiling, 0)
+}
+
+// AcquirePooledAccount is for an explicitly qualified pool route. Ordinary
+// and Live admission never opt in, even if their candidate snapshot is stale.
+func (p *Primary) AcquirePooledAccount(ctx context.Context, accountID, poolID int64, id string, ceiling int) (bool, error) {
+	if poolID <= 0 || p.AccountAdmission == nil {
+		return false, ErrUnavailable
+	}
+	return p.acquire(ctx, Resource{Kind: "account", ID: accountID}, id, ceiling, poolID)
+}
+
+func (p *Primary) acquire(ctx context.Context, r Resource, id string, ceiling int, poolID int64) (bool, error) {
 	tx, err := p.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	ok, err := p.AcquireTx(ctx, tx, r, id, ceiling)
+	ok, err := p.acquireTx(ctx, tx, r, id, ceiling, poolID)
 	if err != nil {
 		return false, err
 	}
@@ -220,6 +236,10 @@ func (p *Primary) Acquire(ctx context.Context, r Resource, id string, ceiling in
 // A positive ceiling can only narrow the authoritative budget; it cannot
 // change an existing request identity or reclaim leased-out capacity.
 func (p *Primary) AcquireTx(ctx context.Context, tx *sql.Tx, r Resource, id string, ceiling int) (bool, error) {
+	return p.acquireTx(ctx, tx, r, id, ceiling, 0)
+}
+
+func (p *Primary) acquireTx(ctx context.Context, tx *sql.Tx, r Resource, id string, ceiling int, poolID int64) (bool, error) {
 	if !validRequest(id) {
 		return false, errors.New("invalid slot request id")
 	}
@@ -227,22 +247,43 @@ func (p *Primary) AcquireTx(ctx context.Context, tx *sql.Tx, r Resource, id stri
 		return false, err
 	}
 	var released bool
-	err := tx.QueryRowContext(ctx, `SELECT released FROM regional_primary_slots WHERE kind=$1 AND resource_id=$2 AND request_id=$3`, r.Kind, r.ID, id).Scan(&released)
+	var originalPool sql.NullInt64
+	err := tx.QueryRowContext(ctx, `SELECT released,upstream_pool_id FROM regional_primary_slots WHERE kind=$1 AND resource_id=$2 AND request_id=$3`, r.Kind, r.ID, id).Scan(&released, &originalPool)
 	if err == nil {
-		return !released, nil
+		return !released && originalPool.Int64 == poolID, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	limit, err := p.limit(ctx, tx, r)
-	if err != nil {
+	var account AccountAdmission
+	if r.Kind == "account" && p.AccountAdmission != nil {
+		account, err = p.AccountAdmission(ctx, tx, r.ID)
+	} else {
+		account.Limit, err = p.limit(ctx, tx, r)
+	}
+	if err != nil || account.Limit <= 0 || account.PoolID != poolID {
 		return false, err
 	}
-	if limit <= 0 {
-		return false, nil
-	}
+	limit := account.Limit
 	if ceiling > 0 {
 		limit = min(limit, ceiling)
+	}
+	if r.Kind == "account" && p.AccountAdmission != nil {
+		draining, err := AccountPoolDraining(ctx, tx, r.ID, account.PoolID)
+		if err != nil || draining {
+			return false, err
+		}
+	}
+	if account.PoolID != 0 {
+		var belowLimit bool
+		err := tx.QueryRowContext(ctx, `SELECT primary_used+granted < $3 FROM regional_slot_budgets WHERE kind=$1 AND resource_id=$2`, r.Kind, r.ID, limit).Scan(&belowLimit)
+		if err != nil || !belowLimit {
+			return false, err
+		}
+		ok, err := reserveAccountPool(ctx, tx, r.ID, account)
+		if err != nil || !ok {
+			return false, err
+		}
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE regional_slot_budgets SET primary_used=primary_used+1 WHERE kind=$1 AND resource_id=$2 AND primary_used+granted < $3`, r.Kind, r.ID, limit)
 	if err != nil {
@@ -253,9 +294,12 @@ func (p *Primary) AcquireTx(ctx context.Context, tx *sql.Tx, r Resource, id stri
 		return false, err
 	}
 	if nrows != 1 {
+		if account.PoolID != 0 {
+			return false, ErrConflict // the caller must roll back both reservations
+		}
 		return false, nil
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO regional_primary_slots(kind,resource_id,request_id) VALUES($1,$2,$3)`, r.Kind, r.ID, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO regional_primary_slots(kind,resource_id,request_id,upstream_pool_id) VALUES($1,$2,$3,NULLIF($4::bigint,0))`, r.Kind, r.ID, id, account.PoolID); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -278,18 +322,19 @@ func (p *Primary) ReleaseTx(ctx context.Context, tx *sql.Tx, r Resource, id stri
 	if err := lockBudget(ctx, tx, r); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE regional_primary_slots SET released=true WHERE kind=$1 AND resource_id=$2 AND request_id=$3 AND NOT released`, r.Kind, r.ID, id)
-	if err != nil {
-		return err
-	}
-	nrows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if nrows == 1 {
+	var poolID sql.NullInt64
+	err := tx.QueryRowContext(ctx, `UPDATE regional_primary_slots SET released=true WHERE kind=$1 AND resource_id=$2 AND request_id=$3 AND NOT released RETURNING upstream_pool_id`, r.Kind, r.ID, id).Scan(&poolID)
+	if err == nil {
+		if poolID.Valid {
+			if err := releaseAccountPool(ctx, tx, poolID.Int64); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE regional_slot_budgets SET primary_used=primary_used-1 WHERE kind=$1 AND resource_id=$2`, r.Kind, r.ID); err != nil {
 			return err
 		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO regional_primary_slots(kind,resource_id,request_id,released) VALUES($1,$2,$3,true) ON CONFLICT DO NOTHING", r.Kind, r.ID, id); err != nil {
 		return err

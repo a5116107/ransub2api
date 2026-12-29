@@ -102,6 +102,167 @@ func TestIssue711RegionalPoolAdmission(t *testing.T) {
 
 }
 
+func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	west := repository.NewRegionalSlotAuthority(f.db)
+	f.db.SetMaxOpenConns(1)
+	// Do not reuse the accounts whose retired grant history is retained by
+	// other tests after their fixture resets the accounts table.
+	var a, b int64
+	for _, account := range []*int64{&a, &b} {
+		require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,schedulable,credentials,extra,concurrency) VALUES('s32-pool-member','openai','oauth','active',true,'{}','{}',2) RETURNING id`).Scan(account))
+	}
+	var pool, nextPool int64
+	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('s32-shared','{"concurrency":1}') RETURNING id`).Scan(&pool))
+	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('s32-next','{"concurrency":2}') RETURNING id`).Scan(&nextPool))
+	t.Cleanup(func() {
+		_, err := f.db.Exec(`DELETE FROM regional_live_handoffs WHERE region_id='' AND lease_id='s32-pool-live'`)
+		require.NoError(t, err)
+		_, err = f.db.Exec(`DELETE FROM regional_primary_slots WHERE kind='account' AND resource_id IN ($1,$2)`, a, b)
+		require.NoError(t, err)
+		_, err = f.db.Exec(`DELETE FROM regional_slot_budgets WHERE (kind='account' AND resource_id IN ($1,$2)) OR (kind='upstream_pool' AND resource_id IN ($3,$4))`, a, b, pool, nextPool)
+		require.NoError(t, err)
+		_, err = f.db.Exec(`DELETE FROM accounts WHERE id IN ($1,$2)`, a, b)
+		require.NoError(t, err)
+		_, err = f.db.Exec(`DELETE FROM upstream_pools WHERE id IN ($1,$2)`, pool, nextPool)
+		require.NoError(t, err)
+	})
+	// The second client uses a separate connection pool and Redis server.
+	eastDB := f.driver[1].DB()
+	var err error
+	eastDB.SetMaxOpenConns(1)
+	east := repository.NewRegionalSlotAuthority(eastDB)
+	var gateways [2]*service.ConcurrencyService
+	var caches [2]service.ConcurrencyCache
+	authorities := []*slots.Primary{west, east}
+	for i, primary := range authorities {
+		caches[i], err = repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(f.redis[i], 15, 30), primary, nil)
+		require.NoError(t, err)
+		gateways[i] = service.NewConcurrencyService(caches[i])
+		t.Cleanup(gateways[i].StopAPIKeyQueue)
+	}
+	bind := func(account, poolID int64, mirroredLimit int) {
+		t.Helper()
+		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=2, extra=jsonb_build_object('upstream_pool_id',$2::bigint,'upstream_pool_concurrency',$3::integer) WHERE id=$1`, account, poolID, mirroredLimit)
+		require.NoError(t, err)
+	}
+	// An independently admitted member must finish before the first pooled
+	// request. Changing the binding must not reclassify that old member.
+	old, err := gateways[0].AcquireAccountSlot(ctx, a, 2)
+	require.NoError(t, err)
+	require.True(t, old.Acquired)
+	defer old.ReleaseFunc()
+	bind(a, pool, 1)
+	bind(b, pool, 1)
+	blocked, err := gateways[1].AcquireAccountSlot(ctx, a, 2)
+	require.NoError(t, err)
+	require.False(t, blocked.Acquired, "ordinary admission must never opt into a pool")
+	ok, err := east.AcquirePooledAccount(ctx, a, pool, "s32-drain", 2)
+	require.NoError(t, err)
+	require.False(t, ok, "old independent request must drain before pooling")
+	old.ReleaseFunc()
+	blocked, err = gateways[1].AcquireAccountSlot(ctx, a, 2)
+	require.NoError(t, err)
+	require.False(t, blocked.Acquired, "ordinary admission must reject an empty, valid pool after the independent member drains")
+	ok, err = east.AcquirePooledAccount(ctx, a, nextPool, "s32-wrong-route", 2)
+	require.NoError(t, err)
+	require.False(t, ok, "an explicit route must match the committed account binding")
+	// Force the last write in the account+pool transaction to fail: a
+	// statement error after both counter updates must leave no held slot.
+	_, err = f.db.ExecContext(ctx, `ALTER TABLE regional_primary_slots ADD CONSTRAINT s32_rollback_test CHECK (request_id <> 's32-rejected')`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := f.db.Exec(`ALTER TABLE regional_primary_slots DROP CONSTRAINT s32_rollback_test`)
+		require.NoError(t, err)
+	})
+	ok, err = west.AcquirePooledAccount(ctx, a, pool, "s32-rejected", 2)
+	var failure *pq.Error
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, "23514", string(failure.Code))
+	require.False(t, ok)
+	count, err := caches[1].GetAccountConcurrency(ctx, a)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	type outcome struct {
+		index int
+		held  bool
+		err   error
+	}
+	outcomes := make(chan outcome, 2)
+	accounts := []int64{a, b}
+	requests := []string{"s32-race-a", "s32-race-b"}
+	for i := range authorities {
+		go func() {
+			held, err := authorities[i].AcquirePooledAccount(ctx, accounts[i], pool, requests[i], 2)
+			outcomes <- outcome{i, held, err}
+		}()
+	}
+	var winner, loser outcome
+	winners := 0
+	for range authorities {
+		o := <-outcomes
+		require.NoError(t, o.err)
+		if o.held {
+			defer func() {
+				require.NoError(t, caches[o.index].ReleaseAccountSlot(ctx, accounts[o.index], requests[o.index]))
+			}()
+			winner = o
+			winners++
+		} else {
+			loser = o
+		}
+	}
+	require.Equal(t, 1, winners, "two gateway clients must admit exactly one account into the same physical capacity")
+	winningAccount, losingAccount := accounts[winner.index], accounts[loser.index]
+	load, err := caches[loser.index].GetAccountConcurrency(ctx, losingAccount)
+	require.NoError(t, err)
+	require.Zero(t, load, "pool exhaustion must not commit an account reservation")
+	bind(winningAccount, nextPool, 2)
+	ok, err = authorities[loser.index].AcquirePooledAccount(ctx, winningAccount, pool, requests[winner.index], 2)
+	require.NoError(t, err)
+	require.True(t, ok, "same identity retries the original reservation, not the new pool")
+	ok, err = authorities[loser.index].AcquirePooledAccount(ctx, winningAccount, nextPool, requests[winner.index], 2)
+	require.NoError(t, err)
+	require.False(t, ok, "the original request identity cannot be replayed into a new pool")
+	for _, candidate := range [][2]int64{{winningAccount, nextPool}, {losingAccount, pool}} {
+		ok, err := authorities[loser.index].AcquirePooledAccount(ctx, candidate[0], candidate[1], "s32-blocked", 2)
+		require.NoError(t, err)
+		require.False(t, ok, "the old pool and the moved account both have to drain")
+	}
+	// A blocked Live transfer must not steal the ordinary pool member.
+	live := caches[winner.index].(service.LiveLeaseTransferCache)
+	_, err = live.AcquireLiveLeaseTransferring(ctx, service.LiveLeaseTransferRequest{LeaseID: "s32-pool-live", AccountID: winningAccount, AccountMax: 2, AccountRequestID: requests[winner.index], APIKeyID: 12, UserID: 11}, func() { t.Error("pooled account stopped ordinary renewal") })
+	require.ErrorIs(t, err, service.ErrLiveAccountIneligible)
+	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=0,extra='{}' WHERE id=$1`, winningAccount)
+	require.NoError(t, err)
+	blocked, err = gateways[loser.index].AcquireAccountSlot(ctx, winningAccount, 0)
+	require.NoError(t, err)
+	require.False(t, blocked.Acquired, "the unlimited shortcut must not bypass a draining pool member")
+	require.NoError(t, caches[winner.index].ReleaseAccountSlot(ctx, winningAccount, requests[winner.index]))
+	require.NoError(t, caches[winner.index].ReleaseAccountSlot(ctx, winningAccount, requests[winner.index]))
+	bind(winningAccount, nextPool, 2)
+	ok, err = authorities[loser.index].AcquirePooledAccount(ctx, winningAccount, pool, requests[winner.index], 2)
+	require.NoError(t, err)
+	require.False(t, ok, "late replay must not allocate against the new pool")
+	// A mismatched mirrored limit must not authorize extra upstream capacity.
+	bind(losingAccount, pool, 2)
+	ok, err = authorities[loser.index].AcquirePooledAccount(ctx, losingAccount, pool, "s32-invalid-mirror", 2)
+	require.NoError(t, err)
+	require.False(t, ok)
+	bind(losingAccount, pool, 1)
+	for _, candidate := range [][2]int64{{winningAccount, nextPool}, {losingAccount, pool}} {
+		ok, err = authorities[loser.index].AcquirePooledAccount(ctx, candidate[0], candidate[1], "s32-restored", 1)
+		require.NoError(t, err)
+		require.True(t, ok, "the old and new pools can be used once the original identity is released")
+		defer func() { require.NoError(t, caches[loser.index].ReleaseAccountSlot(ctx, candidate[0], "s32-restored")) }()
+		ok, err = authorities[winner.index].AcquirePooledAccount(ctx, candidate[0], candidate[1], "s32-ceiling", 1)
+		require.NoError(t, err)
+		require.False(t, ok, "pool capacity cannot override a stricter caller account ceiling")
+	}
+}
+
 func TestIssue711RegionalAccountAdmissionRespectsRequestedCeiling(t *testing.T) {
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
