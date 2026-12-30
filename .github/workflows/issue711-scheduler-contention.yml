@@ -182,6 +182,7 @@ jobs:
             for name in BatchedPublicationContention StaleRebuildCannotRestoreAccount PublicationFailureKeepsActiveAndFencesOldWriter TwoWritersDrainAccountChanges RegionalPoolAdmission RegionalSharedPoolCapacity RegionalAccountAdmissionRespectsRequestedCeiling RedisLiveBindingLock LiveRejectsStaleUnlimitedAccount WarmTurnAdmission PausedAccountAdmission AccountPauseAfterAdmissionLockWait RedisRegularPoolAdmission RedisPoolDrainAfterUnbind RedisRegularPoolLostReply RedisCanceledAccountGrant PoolFieldOwnership RedisCanceledKeyGrant; do
               grep -F -- "--- PASS: TestIssue711$name" ../evidence/integration.log
             done
+            grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/commit_rejected_after_both_reservations \(' ../evidence/integration.log
           else
             test "$result" -ne 0
             if [ "$MODE" = red-locks ]; then

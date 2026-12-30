@@ -213,6 +213,45 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 	count, err := caches[1].GetAccountConcurrency(ctx, a)
 	require.NoError(t, err)
 	require.Zero(t, count)
+
+	t.Run("commit rejected after both reservations", func(t *testing.T) {
+		const request = "s32-commit-rejected"
+		_, err := f.db.ExecContext(ctx, `CREATE FUNCTION s32_reject_commit_test() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'synthetic commit rejected' USING ERRCODE='23514'; END; $$`)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := f.db.Exec(`DROP FUNCTION s32_reject_commit_test() CASCADE`)
+			require.NoError(t, err)
+		})
+		_, err = f.db.ExecContext(ctx, `CREATE CONSTRAINT TRIGGER s32_reject_commit_test
+ AFTER INSERT ON regional_primary_slots DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+ WHEN (NEW.request_id = 's32-commit-rejected') EXECUTE FUNCTION s32_reject_commit_test()`)
+		require.NoError(t, err)
+		held, err := west.AcquirePooledAccount(ctx, a, pool, request, 2)
+		var rejected *pq.Error
+		require.ErrorAs(t, err, &rejected)
+		require.Equal(t, "23514", string(rejected.Code))
+		require.Equal(t, "synthetic commit rejected", rejected.Message)
+		load, err := east.Count(ctx, slots.Resource{Kind: "account", ID: a})
+		require.NoError(t, err)
+		require.Zero(t, load)
+		poolLoads, err := east.CountUpstreamPools(ctx, []int64{pool})
+		require.NoError(t, err)
+		require.Equal(t, map[int64]int{pool: 0}, poolLoads)
+		var records int
+		require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM regional_primary_slots WHERE kind='account' AND resource_id=$1 AND request_id=$2`, a, request).Scan(&records))
+		require.Zero(t, records)
+		require.False(t, held, "a rejected commit must not report a held seat")
+
+		// This injected constraint error is a known rollback, unlike a lost commit reply.
+		_, err = f.db.ExecContext(ctx, `DROP TRIGGER s32_reject_commit_test ON regional_primary_slots`)
+		require.NoError(t, err)
+		held, err = east.AcquirePooledAccount(ctx, a, pool, request, 2)
+		require.NoError(t, err)
+		require.True(t, held)
+		require.NoError(t, east.Release(ctx, slots.Resource{Kind: "account", ID: a}, request))
+	})
+
 	type outcome struct {
 		index int
 		held  bool

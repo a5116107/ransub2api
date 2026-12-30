@@ -230,7 +230,12 @@ func (p *Primary) acquire(ctx context.Context, r Resource, id string, ceiling in
 	if err != nil {
 		return false, err
 	}
-	return ok, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		// No send may proceed without an acknowledged commit. An ambiguous
+		// commit error does not prove the reservation was rolled back.
+		return false, err
+	}
+	return ok, nil
 }
 
 // A positive ceiling can only narrow the authoritative budget; it cannot
