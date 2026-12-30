@@ -120,7 +120,7 @@ func (c *regionalConcurrencyCache) MigrateLiveLeaseAccount(ctx context.Context, 
 // connection. Local subscribers use only their signed scheduler snapshot.
 func (c *regionalConcurrencyCache) checkLiveAccount(ctx context.Context, tx *sql.Tx, id int64, selectedMax int) error {
 	if c.primary == nil {
-		return nil
+		return service.RecheckLiveTransferAccount(ctx, id, selectedMax)
 	}
 	currentMax, err := c.primary.Limit(ctx, tx, slots.Resource{Kind: "account", ID: id})
 	if errors.Is(err, errRegionalPoolBinding) || errors.Is(err, errRegionalAccountPaused) || errors.Is(err, sql.ErrNoRows) || (err == nil && selectedMax <= 0 && currentMax > 0) {

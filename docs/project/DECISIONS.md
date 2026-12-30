@@ -9175,3 +9175,10 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 原版实测：文档只保留另一成员时仍成功新占槽。定稿在 PostgreSQL 18.1／双 Redis 8.4 复验：移除成员、字符串 ID、空数组及 null 均拒绝、不新增席位；恢复名单后重新竞争，同请求改绑后仍能按原池回执和回收。Issue711 race、区域／Live race（20.648s）、slots race（2.375s）、integration vet 及 diff 检查通过；3 个任务容器及匿名卷剩余均为 0。
 - 只关闭此子验收，不重复计数：40 项 26 完、13 在办、1 待开始。前一提交 `328bf1e2b1` 的同 SHA 托管 52582511396 为 4/4，与当前候选独立。真实请求资格接线、其他模式池化、失租结算、池写及维护者审批保持开放；生产未动。
 - Astra（Mill）独立复审无阻断；采纳其回归建议：恢复原池名单和账号绑定后，旧已释放 ID 仍拒绝，新 ID 可占用并回收。最终 Issue711 race 17/17（19.908s），0 跳过，vet 通过，夹具仍 0/0。单列下一项边界：区域订阅 Live 当前只在事务前复核签名快照，需用同步点验证两步间启用排除账号的新快照时不会发送 SDP 或丢失普通 Key 续租；尚未作为运行时故障复现。技术复审不代替托管批准。
+
+### 2026-12-30 · S32-04 区域 Live 锁后订阅快照复核子验收完成
+- 复现：测试连接持有 PostgreSQL `regional_slot_budgets` 行锁期间，订阅端启用撤销目标账号的新签名快照；放锁后旧版仍在首次交接及换号路径创建已撤销的 SQL Live 席位。原 availability 门已挡住 SDP；未观察到旧版向已撤销账号发送 SDP，也不据此推称生产事故。
+- 保留审核后的原复查；既有 SQL 交接在锁定预算之后、迁移席位或暂停续租前重读实际请求组的本地签名候选视图，核对组权限、可调度性、Live 能力、池绑定及不限额变有限额。主库继续由原 SQL 权威处理。不新增连接、Redis 调用、迁移或配置。期间已激活的快照生效，不宣称复核之后直到出站存在全序屏障。
+- PostgreSQL 18.1＋Redis 8.4 的订阅回归跨真实行锁验证两条路径：撤销账号零席位、零 SDP，首次交接保留普通 Key 续租，换号失败清理原联合身份。定稿 `go test -race -tags=integration ./internal/repository -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional)' -count=1 -v -timeout=5m` 27/27（23.914s）；服务 Live 单测 race（1.344s）、三包集成 vet 通过，零跳过。Astra 技术终审无阻断；按其反馈补验两条底层交接确切返回 `ErrLiveAccountIneligible`，排除超时和其他错误假绿。托管专项明确核验新增用例。
+- Issue711 旧库复跑暴露夹具遗漏：账号序列重置后，区域账本仍占用旧 ID，固定 `redis-drain` 测试池也未清。独立新库先跑 17/17（19.028s）；在原夹具重置中补清专用库的池与区域席位状态后，原旧库 `go test -race -tags=integration ./internal/integration/issue711 -run '^TestIssue711' -count=2 -v -timeout=5m` 34/34（27.739s，零跳过）。任务专用容器和匿名卷均剩 0。
+- 关闭 Live 锁后快照复核，不重复计数：40 项中 26 完成、13 在办、1 待开始（65%）。S32-04 父项待真实请求资格接线、其余池化模式、池写、失租停流及唯一结算。PR #22 含当前生产提交 `f8f983c43`，缺官方固定点 `a2f36b52d` 祖先；候选复审和托管检查不替代维护者审批或生产副本验收。生产未动。

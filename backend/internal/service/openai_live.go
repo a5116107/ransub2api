@@ -148,6 +148,33 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 	// Live 按通话时长计费，不属于 token 利润门的语义范围：显式豁免，避免
 	// 防御性装门按文本 D 过滤 Live 账号池且门与计费时刻不同源。
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
+	if snapshot := s.schedulerSnapshot; snapshot != nil && snapshot.localSnapshotReader != nil {
+		check := liveAccountRecheck(func(ctx context.Context, id int64, selectedMax int) error {
+			groupID := identity.GroupID
+			if primary, restricted := primaryOnlyGroupFromContext(ctx); restricted {
+				if groupID != nil && *groupID != primary {
+					return ErrLiveAccountIneligible
+				}
+				groupID = &primary
+			}
+			// Read membership and capabilities from the same local view, not
+			// account details that might still exist in another group's bucket.
+			current, _, err := snapshot.ListSchedulableAccounts(ctx, groupID, PlatformOpenAI, false)
+			if err != nil {
+				return err
+			}
+			for i := range current {
+				a := &current[i]
+				if a.ID == id && a.IsSchedulable() && s.openAIAccountMatchesRequestGroup(ctx, a, groupID) &&
+					a.supportsOpenAIEndpointCapabilityForRequest(ctx, OpenAIEndpointCapabilityLive) &&
+					(selectedMax > 0 || a.Concurrency <= 0) {
+					return nil
+				}
+			}
+			return ErrLiveAccountIneligible
+		})
+		ctx = context.WithValue(ctx, liveAccountRecheckKey{}, check)
+	}
 	var lastErr error
 	// joint tracks the Key/user Live members that survive across SDP retry
 	// attempts: accountID is the account member currently held (0 after it was
@@ -208,7 +235,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			}
 		}
 		// Moderation can outlive the signed snapshot used by selection.
-		// Recheck both initial and migration targets on the subscriber itself.
+		// Recheck both initial and migration targets before opening the handoff.
 		if snapshot := s.schedulerSnapshot; snapshot != nil && snapshot.localSnapshotReader != nil {
 			current, err := snapshot.GetAccount(ctx, account.ID)
 			if err != nil {

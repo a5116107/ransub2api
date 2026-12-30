@@ -3,16 +3,20 @@
 package repository
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/regional"
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -127,5 +131,213 @@ FROM regional_live_handoffs WHERE region_id=$1 AND (identity->>'UserID')::bigint
 				})
 			}
 		}
+	}
+}
+
+// Observe a real held Key renewal without waiting ten seconds between ticks.
+type liveSnapshotWaitCache struct {
+	*regionalConcurrencyCache
+	refreshed chan string
+}
+
+func (c *liveSnapshotWaitCache) APIKeySlotRefreshInterval() time.Duration {
+	return 40 * time.Millisecond
+}
+
+func (c *liveSnapshotWaitCache) RefreshAPIKeySlot(ctx context.Context, id int64, request string) (bool, error) {
+	held, err := c.regionalConcurrencyCache.RefreshAPIKeySlot(ctx, id, request)
+	if held && err == nil {
+		select {
+		case c.refreshed <- request:
+		default:
+		}
+	}
+	return held, err
+}
+
+// Observe the real transfer error so timeouts and other SQL errors cannot
+// masquerade as rejection by the signed snapshot.
+type liveSnapshotWaitTransferCache struct {
+	*regionalConcurrencyCache
+	results map[int64]error
+}
+
+func (c *liveSnapshotWaitTransferCache) AcquireLiveLeaseTransferring(ctx context.Context, r service.LiveLeaseTransferRequest, beforeMove func()) (bool, error) {
+	moved, err := c.regionalConcurrencyCache.AcquireLiveLeaseTransferring(ctx, r, beforeMove)
+	c.results[r.AccountID] = err
+	return moved, err
+}
+
+func (c *liveSnapshotWaitTransferCache) MigrateLiveLeaseAccount(ctx context.Context, r service.LiveLeaseTransferRequest) (bool, error) {
+	moved, err := c.regionalConcurrencyCache.MigrateLiveLeaseAccount(ctx, r)
+	c.results[r.AccountID] = err
+	return moved, err
+}
+
+func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T) {
+	for _, migrate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("migrate=%t", migrate), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			c := userLiveLoadRegionalCache(t, true)
+			db, err := sql.Open("postgres", integrationPostgresDSN)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, db.Close()) }()
+			db.SetMaxOpenConns(1)
+			var pid int
+			require.NoError(t, db.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+			wrapped, err := NewRegionalConcurrencyCache(c.ConcurrencyCache, nil, &slots.Local{DB: db, Region: c.region()})
+			require.NoError(t, err)
+			// Renew on the ordinary subscriber connection so observing the SQL
+			// handoff wait doesn't also pause the renewal in the test fixture.
+			keyCache := &liveSnapshotWaitCache{c, make(chan string, 1)}
+			keySvc := service.NewConcurrencyService(keyCache)
+			defer keySvc.StopAPIKeyQueue()
+			transfer := &liveSnapshotWaitTransferCache{wrapped.(*regionalConcurrencyCache), make(map[int64]error)}
+			concurrency := service.NewConcurrencyService(transfer)
+			id := time.Now().UnixNano()
+			user, err := concurrency.AcquireUserSlot(ctx, id, 0)
+			require.NoError(t, err)
+			defer user.ReleaseFunc()
+			acquireUserLiveLoadResource(t, c, "api_key", id, "setup-key")
+			require.NoError(t, c.ReleaseAPIKeySlot(ctx, id, "setup-key"))
+			keyCtx, closeKey := service.WithAPIKeyAdmissionOwner(ctx)
+			defer closeKey()
+			key, err := keySvc.ReserveAPIKeySlotWithWait(keyCtx, id, 1)
+			require.NoError(t, err)
+			require.NotNil(t, key)
+			defer key.Release()
+			keyID := key.RequestID()
+			require.NotEmpty(t, keyID)
+			var ids []int64
+			accounts := make([]*service.Account, 0, 2)
+			count := 1
+			if migrate {
+				count++
+			}
+			for i := range count {
+				aid := newUserLiveLoadAccount(t, 1)
+				acquireUserLiveLoadResource(t, c, "account", aid, "setup-account")
+				require.NoError(t, c.ReleaseAccountSlot(ctx, aid, "setup-account"))
+				ids = append(ids, aid)
+				accounts = append(accounts, &service.Account{
+					ID: aid, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+					Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: i + 1,
+					Credentials: map[string]any{"access_token": "offline-token", "chatgpt_account_id": "offline-account"},
+				})
+			}
+			codec, err := regional.NewCodec(map[string][]byte{"test": bytes.Repeat([]byte{9}, 32)})
+			require.NoError(t, err)
+			replica, err := regional.OpenReplica(filepath.Join(t.TempDir(), "scheduler"),
+				regional.Config{RegionID: c.region(), MaxSnapshotAgeSeconds: 60}, regional.SnapshotScheduler, codec,
+				service.RegionalSchedulerValidator(ids), true)
+			require.NoError(t, err)
+			publish := func(eligible []*service.Account) {
+				t.Helper()
+				availability := make([]service.RegionalAccountAvailability, 0, len(eligible))
+				for _, a := range eligible {
+					availability = append(availability, service.RegionalAccountAvailability{AccountID: a.ID, Reports: []*service.AvailabilityReport{}})
+				}
+				doc := service.RegionalSchedulerDocument{Version: 2, Availability: availability, Buckets: []service.RegionalSchedulerBucket{{
+					Bucket: service.SchedulerBucket{Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle}, Accounts: eligible,
+				}}}
+				body, err := json.Marshal(doc)
+				require.NoError(t, err)
+				require.NoError(t, replica.PublishNext(ctx, "test", time.Minute, body))
+			}
+			publish(accounts)
+			reader, err := service.NewRegionalSchedulerReader(replica)
+			require.NoError(t, err)
+			snapshot := service.NewSchedulerSnapshotService(nil, nil, nil, nil, nil)
+			snapshot.SetLocalSnapshotReader(reader)
+			upstream := &userLiveLoadSDPFailure{}
+			base, ok := c.ConcurrencyCache.(*concurrencyCache)
+			require.True(t, ok)
+			gateway := service.NewUserLiveLoadGatewayForTest(NewGatewayCache(base.rdb), concurrency, snapshot, upstream)
+			locker, err := c.database().BeginTx(ctx, nil)
+			require.NoError(t, err)
+			blocked := make(chan error, 1)
+			finished := make(chan error, 1)
+			var rejected, original int64
+			go func() {
+				defer close(finished)
+				_, err := gateway.CreateLiveCall(keyCtx, &service.LiveCallRequest{SDP: "v=0\r\n", Session: json.RawMessage(`{"model":"gpt-live"}`)},
+					service.LiveCallIdentity{UserID: id, APIKeyID: id, UserRequestID: user.RequestID, APIKeyConcurrencyLimit: 1, KeyReservation: key,
+						BeforeGeneration: func(ctx context.Context, selected *service.Account) error {
+							if migrate && original == 0 {
+								original = selected.ID
+								return nil
+							}
+							rejected = selected.ID
+							var locked int64
+							err := locker.QueryRowContext(ctx, `SELECT resource_id FROM regional_slot_budgets
+WHERE kind='account' AND resource_id=$1 FOR UPDATE`, rejected).Scan(&locked)
+							blocked <- err
+							return err
+						}}, 0)
+				finished <- err
+			}()
+			defer func() {
+				cancel()
+				_ = locker.Rollback()
+				for range finished {
+				}
+			}()
+			select {
+			case err := <-blocked:
+				require.NoError(t, err)
+			case err := <-finished:
+				t.Fatalf("Live did not reach the lock: %v", err)
+			case <-ctx.Done():
+				t.Fatal("Live did not reach the lock before the deadline")
+			}
+			require.Eventually(t, func() bool {
+				var waiting bool
+				err := c.database().QueryRowContext(ctx, `SELECT wait_event_type='Lock' AND query LIKE '%regional_slot_budgets%'
+FROM pg_stat_activity WHERE pid=$1`, pid).Scan(&waiting)
+				return err == nil && waiting
+			}, 2*time.Second, 5*time.Millisecond, "handoff must already be waiting after selection")
+			eligible := []*service.Account{}
+			for _, a := range accounts {
+				if a.ID != rejected {
+					eligible = append(eligible, a)
+				}
+			}
+			publish(eligible)
+			require.NoError(t, locker.Commit())
+			createErr := <-finished
+			require.Error(t, createErr)
+			require.ErrorIs(t, transfer.results[rejected], service.ErrLiveAccountIneligible)
+			wantSDP := 0
+			if migrate {
+				wantSDP++
+			}
+			require.Equal(t, wantSDP, upstream.calls, "revoked candidate must never receive SDP: %v", createErr)
+			var moved int
+			require.NoError(t, c.database().QueryRowContext(ctx, `SELECT count(*) FROM regional_local_slots s
+JOIN regional_local_slot_grants g USING(lease_id) WHERE g.region_id=$1 AND s.kind='account' AND s.resource_id=$2 AND s.request_id LIKE 'live:%'`, c.region(), rejected).Scan(&moved))
+			require.Zero(t, moved, "no Live member may have been created for the rejected account")
+			if migrate {
+				var owner int64
+				var state string
+				require.NoError(t, c.database().QueryRowContext(ctx, `SELECT (identity->>'AccountID')::bigint,state
+FROM regional_live_handoffs WHERE region_id=$1 AND (identity->>'UserID')::bigint=$2`, c.region(), id).Scan(&owner, &state))
+				require.Equal(t, original, owner)
+				require.Equal(t, "closed", state)
+			} else {
+				require.Equal(t, keyID, key.RequestID())
+				// Drop any earlier observation; require a new tick after refusal.
+				select {
+				case <-keyCache.refreshed:
+				default:
+				}
+				select {
+				case renewed := <-keyCache.refreshed:
+					require.Equal(t, keyID, renewed)
+				case <-time.After(time.Second):
+					t.Fatal("ordinary Key renewal stopped after refusal")
+				}
+			}
+		})
 	}
 }

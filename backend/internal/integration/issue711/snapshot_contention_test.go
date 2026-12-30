@@ -109,7 +109,12 @@ func setup(t *testing.T) *fixture {
 		if i == 0 {
 			f.db = db
 			require.NoError(t, repository.ApplyMigrations(ctx, db))
-			_, err = db.ExecContext(ctx, "TRUNCATE accounts, scheduler_outbox, scheduler_outbox_retries RESTART IDENTITY CASCADE")
+			// Regional ledgers and pool documents do not reference accounts with a foreign key.
+			// Clear them too before reusing account IDs or fixed fixture names.
+			_, err = db.ExecContext(ctx, `TRUNCATE accounts, scheduler_outbox, scheduler_outbox_retries,
+			    upstream_pools, regional_slot_budgets, regional_local_slot_grants,
+			    regional_slot_cancellations, regional_key_queue, regional_broker_operations,
+			    regional_live_handoffs, regional_slot_issue_rejections RESTART IDENTITY CASCADE`)
 			require.NoError(t, err)
 		}
 		f.redis[i] = redis.NewClient(&redis.Options{Addr: addresses[i], ContextTimeoutEnabled: true, MaxRetries: -1})

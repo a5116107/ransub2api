@@ -118,6 +118,20 @@ type LiveConcurrencyCache interface {
 	ReleaseLiveLease(ctx context.Context, accountID, userID, apiKeyID int64, leaseID string) error
 }
 
+type liveAccountRecheckKey struct{}
+
+type liveAccountRecheck func(context.Context, int64, int) error
+
+// RecheckLiveTransferAccount evaluates the request-local subscriber authority
+// after the SQL handoff has locked the relevant budgets. It must not read SQL
+// or Redis, pause renewal, or modify the transfer identity.
+func RecheckLiveTransferAccount(ctx context.Context, accountID int64, selectedMax int) error {
+	if check, ok := ctx.Value(liveAccountRecheckKey{}).(liveAccountRecheck); ok {
+		return check(ctx, accountID, selectedMax)
+	}
+	return nil
+}
+
 // LiveLeaseTransferRequest carries one ordinary account/user/key reservation
 // each. RequestID fields are the exact Redis members owned by the caller; an
 // empty ID is only valid when the matching Max is 0 (the dimension is
