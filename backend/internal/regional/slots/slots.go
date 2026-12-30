@@ -322,12 +322,19 @@ func (p *Primary) Release(ctx context.Context, r Resource, id string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := p.ReleaseTx(ctx, tx, r, id); err != nil {
+	if err := p.releaseTx(ctx, tx, r, id, true); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
-func (p *Primary) ReleaseTx(ctx context.Context, tx *sql.Tx, r Resource, id string) error {
+
+// ReleaseOrdinaryTx retires a non-pool slot or fences its late acquisition.
+// An existing pooled identity is left to its own release path.
+func (p *Primary) ReleaseOrdinaryTx(ctx context.Context, tx *sql.Tx, r Resource, id string) error {
+	return p.releaseTx(ctx, tx, r, id, false)
+}
+
+func (p *Primary) releaseTx(ctx context.Context, tx *sql.Tx, r Resource, id string, includePooled bool) error {
 	if !validRequest(id) {
 		return errors.New("invalid slot request id")
 	}
@@ -335,7 +342,8 @@ func (p *Primary) ReleaseTx(ctx context.Context, tx *sql.Tx, r Resource, id stri
 		return err
 	}
 	var poolID sql.NullInt64
-	err := tx.QueryRowContext(ctx, `UPDATE regional_primary_slots SET released=true WHERE kind=$1 AND resource_id=$2 AND request_id=$3 AND NOT released RETURNING upstream_pool_id`, r.Kind, r.ID, id).Scan(&poolID)
+	err := tx.QueryRowContext(ctx, `UPDATE regional_primary_slots SET released=true WHERE kind=$1 AND resource_id=$2 AND request_id=$3 AND NOT released
+ AND ($4 OR upstream_pool_id IS NULL) RETURNING upstream_pool_id`, r.Kind, r.ID, id, includePooled).Scan(&poolID)
 	if err == nil {
 		if poolID.Valid {
 			if err := releaseAccountPool(ctx, tx, poolID.Int64); err != nil {

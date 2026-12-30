@@ -201,6 +201,51 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 		require.Zero(t, records)
 	}
 	setLines(pool, bothLines)
+	t.Run("Live abort preserves pooled reservations", func(t *testing.T) {
+		live := caches[1].(service.LiveLeaseTransferCache)
+		resource := slots.Resource{Kind: "account", ID: a}
+		for _, tc := range []struct {
+			name, lease, request, source string
+		}{
+			{"ordinary source", "s32-abort-source", "s32-pooled-source", "s32-pooled-source"},
+			{"Live identity", "s32-abort-live-id", "live:s32-abort-live-id", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				held, err := west.AcquirePooledAccount(ctx, a, pool, tc.request, 2)
+				require.NoError(t, err)
+				require.True(t, held)
+				t.Cleanup(func() {
+					require.NoError(t, west.Release(ctx, resource, tc.request))
+					_, err := f.db.Exec(`DELETE FROM regional_live_handoffs WHERE region_id='' AND lease_id=$1`, tc.lease)
+					require.NoError(t, err)
+				})
+				r := service.LiveLeaseTransferRequest{AccountID: a, AccountMax: 2, AccountRequestID: tc.source, UserID: a, APIKeyID: a, LeaseID: tc.lease}
+				require.NoError(t, live.AbortLiveLeaseTransfer(ctx, r))
+				held, err = live.AcquireLiveLeaseTransferring(ctx, r, nil)
+				require.ErrorIs(t, err, service.ErrLiveLeaseTransferFenced)
+				require.False(t, held, "abort still fences late Live handoff")
+
+				var storedPool int64
+				var released bool
+				require.NoError(t, f.db.QueryRowContext(ctx, `SELECT upstream_pool_id,released FROM regional_primary_slots
+ WHERE kind='account' AND resource_id=$1 AND request_id=$2`, a, tc.request).Scan(&storedPool, &released))
+				require.Equal(t, pool, storedPool)
+				require.False(t, released, "Live abort must not release the pooled request")
+				for kind, id := range map[string]int64{"account": a, "upstream_pool": pool} {
+					var used int
+					require.NoError(t, f.db.QueryRowContext(ctx, `SELECT primary_used FROM regional_slot_budgets WHERE kind=$1 AND resource_id=$2`, kind, id).Scan(&used))
+					require.Equal(t, 1, used, "%s budget stays held by the pooled request", kind)
+				}
+				held, err = east.AcquirePooledAccount(ctx, b, pool, tc.request+"-other", 2)
+				require.NoError(t, err)
+				require.False(t, held, "the other account cannot consume still-held capacity")
+				require.NoError(t, west.Release(ctx, resource, tc.request))
+				held, err = east.AcquirePooledAccount(ctx, a, pool, tc.request, 2)
+				require.NoError(t, err)
+				require.False(t, held, "release by the actual owner retires the identity")
+			})
+		}
+	})
 	// Force the last write in the account+pool transaction to fail: a
 	// statement error after both counter updates must leave no held slot.
 	_, err = f.db.ExecContext(ctx, `ALTER TABLE regional_primary_slots ADD CONSTRAINT s32_rollback_test CHECK (request_id <> 's32-rejected')`)

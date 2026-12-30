@@ -87,7 +87,7 @@ func (c *regionalConcurrencyCache) moveLiveMember(ctx context.Context, tx *sql.T
 	var result sql.Result
 	var err error
 	if c.primary != nil {
-		result, err = tx.ExecContext(ctx, "UPDATE regional_primary_slots SET request_id=$4 WHERE kind=$1 AND resource_id=$2 AND request_id=$3 AND NOT released", m.Resource.Kind, m.Resource.ID, m.Source, destination)
+		result, err = tx.ExecContext(ctx, "UPDATE regional_primary_slots SET request_id=$4 WHERE kind=$1 AND resource_id=$2 AND request_id=$3 AND NOT released AND upstream_pool_id IS NULL", m.Resource.Kind, m.Resource.ID, m.Source, destination)
 	} else {
 		result, err = tx.ExecContext(ctx, "UPDATE regional_local_slots s SET request_id=$4 FROM regional_local_slot_grants g WHERE s.lease_id=g.lease_id AND g.region_id=$5 AND s.kind=$1 AND s.resource_id=$2 AND s.request_id=$3 AND NOT s.released", m.Resource.Kind, m.Resource.ID, m.Source, destination, c.region())
 	}
@@ -166,7 +166,7 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 		if r.ReplacedAccountID == 0 && old.AccountMax > 0 {
 			var held bool
 			if c.primary != nil {
-				err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM regional_primary_slots WHERE kind='account' AND resource_id=$1 AND request_id=$2 AND NOT released)", old.AccountID, "live:"+r.LeaseID).Scan(&held)
+				err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM regional_primary_slots WHERE kind='account' AND resource_id=$1 AND request_id=$2 AND NOT released AND upstream_pool_id IS NULL)", old.AccountID, "live:"+r.LeaseID).Scan(&held)
 			} else {
 				err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM regional_local_slots WHERE kind='account' AND resource_id=$1 AND request_id=$2 AND NOT released)", old.AccountID, "live:"+r.LeaseID).Scan(&held)
 			}

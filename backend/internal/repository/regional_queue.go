@@ -29,7 +29,7 @@ func (c *regionalConcurrencyCache) acquireTx(ctx context.Context, tx *sql.Tx, r 
 }
 func (c *regionalConcurrencyCache) releaseTx(ctx context.Context, tx *sql.Tx, r slots.Resource, id string) error {
 	if c.primary != nil {
-		return c.primary.ReleaseTx(ctx, tx, r, id)
+		return c.primary.ReleaseOrdinaryTx(ctx, tx, r, id)
 	}
 	return c.local.ReleaseResourceTx(ctx, tx, r, id)
 }
