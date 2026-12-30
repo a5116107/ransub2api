@@ -183,6 +183,7 @@ jobs:
               grep -F -- "--- PASS: TestIssue711$name" ../evidence/integration.log
             done
             grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/commit_rejected_after_both_reservations \(' ../evidence/integration.log
+            grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/commit_acknowledgment_lost_after_both_reservations \(' ../evidence/integration.log
           else
             test "$result" -ne 0
             if [ "$MODE" = red-locks ]; then

@@ -4,10 +4,13 @@ package issue711_test
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -252,6 +255,75 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 		require.NoError(t, east.Release(ctx, slots.Resource{Kind: "account", ID: a}, request))
 	})
 
+	t.Run("commit acknowledgment lost after both reservations", func(t *testing.T) {
+		const request = "s32-commit-ack-lost"
+		const otherRequest = "s32-other-confirmed"
+		resource := slots.Resource{Kind: "account", ID: a}
+		other := slots.Resource{Kind: "account", ID: b}
+		base, err := pq.NewConnector(os.Getenv("ISSUE711_POSTGRES_DSN"))
+		require.NoError(t, err)
+		lost := errors.New("synthetic PostgreSQL commit acknowledgment lost")
+		faultDB := sql.OpenDB(lostCommitAckConnector{Connector: base, err: lost})
+		t.Cleanup(func() { require.NoError(t, faultDB.Close()) })
+		faultAuthority := repository.NewRegionalSlotAuthority(faultDB)
+
+		assertLoads := func(aLoad, bLoad, poolLoad, nextLoad int) {
+			t.Helper()
+			for r, want := range map[slots.Resource]int{resource: aLoad, other: bLoad} {
+				got, err := east.Count(ctx, r)
+				require.NoError(t, err)
+				require.Equal(t, want, got, "account %d", r.ID)
+			}
+			got, err := east.CountUpstreamPools(ctx, []int64{pool, nextPool})
+			require.NoError(t, err)
+			require.Equal(t, map[int64]int{pool: poolLoad, nextPool: nextLoad}, got)
+		}
+		assertOriginalRow := func(wantReleased bool) {
+			t.Helper()
+			var savedPool int64
+			var released bool
+			require.NoError(t, eastDB.QueryRowContext(ctx, `SELECT upstream_pool_id,released FROM regional_primary_slots
+ WHERE kind='account' AND resource_id=$1 AND request_id=$2`, a, request).Scan(&savedPool, &released))
+			require.Equal(t, pool, savedPool)
+			require.Equal(t, wantReleased, released)
+		}
+
+		bind(b, nextPool, 2)
+		held, err := east.AcquirePooledAccount(ctx, b, nextPool, otherRequest, 2)
+		require.NoError(t, err)
+		require.True(t, held)
+		held, err = faultAuthority.AcquirePooledAccount(ctx, a, pool, request, 2)
+		require.ErrorIs(t, err, lost)
+		require.False(t, held, "a committed seat with no acknowledgment is not permission to send")
+		assertOriginalRow(false)
+		assertLoads(1, 1, 1, 1)
+
+		// Do not turn a lost acknowledgment into another send attempt. The
+		// original reservation exists, even if the account is now bound elsewhere.
+		bind(a, nextPool, 2)
+		held, err = east.AcquirePooledAccount(ctx, a, nextPool, request, 2)
+		require.NoError(t, err)
+		require.False(t, held, "the same account and request cannot acquire in a different pool")
+		require.NoError(t, east.Release(ctx, other, request))
+		require.NoError(t, east.Release(ctx, resource, otherRequest))
+		assertOriginalRow(false)
+		assertLoads(1, 1, 1, 1)
+
+		// This test never starts an upstream send; it can therefore release
+		// the original account/request, not the account's current binding.
+		require.NoError(t, east.Release(ctx, resource, request))
+		require.NoError(t, east.Release(ctx, resource, request))
+		assertOriginalRow(true)
+		assertLoads(0, 1, 0, 1)
+		bind(a, pool, 1)
+		held, err = east.AcquirePooledAccount(ctx, a, pool, request, 2)
+		require.NoError(t, err)
+		require.False(t, held, "a late retry cannot reopen the released reservation")
+		require.NoError(t, east.Release(ctx, other, otherRequest))
+		bind(b, pool, 1)
+		assertLoads(0, 0, 0, 0)
+	})
+
 	type outcome struct {
 		index int
 		held  bool
@@ -340,6 +412,54 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, ok, "pool capacity cannot override a stricter caller account ceiling")
 	}
+}
+
+// Inject the failure at the database/sql boundary, only after the real
+// PostgreSQL driver has acknowledged COMMIT. Keep the other client untouched
+// so it can read the durable outcome independently of the failing client.
+type lostCommitAckConnector struct {
+	driver.Connector
+	err error
+}
+
+type pqContextConn interface {
+	driver.Conn
+	driver.ConnBeginTx
+	driver.ExecerContext
+	driver.QueryerContext
+}
+
+func (c lostCommitAckConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return lostCommitAckConn{pqContextConn: conn.(pqContextConn), err: c.err}, nil
+}
+
+type lostCommitAckConn struct {
+	pqContextConn
+	err error
+}
+
+func (c lostCommitAckConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	tx, err := c.pqContextConn.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return lostCommitAckTx{Tx: tx, err: c.err}, nil
+}
+
+type lostCommitAckTx struct {
+	driver.Tx
+	err error
+}
+
+func (tx lostCommitAckTx) Commit() error {
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	return tx.err
 }
 
 func TestIssue711RegionalAccountAdmissionRespectsRequestedCeiling(t *testing.T) {
