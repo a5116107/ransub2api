@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"github.com/lib/pq"
 )
 
 // AccountAdmission is read under the account budget lock. A positive PoolID
@@ -26,6 +28,31 @@ func AccountPoolDraining(ctx context.Context, tx *sql.Tx, accountID, poolID int6
 }
 
 const upstreamPoolBudget = "upstream_pool"
+
+// CountUpstreamPools reads committed shared seats, including draining members.
+// A pool budget is never granted to subscribers; a missing row means zero.
+func (p *Primary) CountUpstreamPools(ctx context.Context, ids []int64) (map[int64]int, error) {
+	rows, err := p.DB.QueryContext(ctx, `SELECT requested.id,COALESCE(b.primary_used,0)
+ FROM unnest($1::bigint[]) AS requested(id)
+ LEFT JOIN regional_slot_budgets b ON b.kind=$2 AND b.resource_id=requested.id`, pq.Array(ids), upstreamPoolBudget)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	counts := make(map[int64]int, len(ids))
+	for rows.Next() {
+		var id int64
+		var count int
+		if err := rows.Scan(&id, &count); err != nil {
+			return nil, err
+		}
+		counts[id] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return counts, nil
+}
 
 func reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID int64, admission AccountAdmission) (bool, error) {
 	// Account grants contain no pool member. Any outstanding independent

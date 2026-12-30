@@ -9188,3 +9188,9 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - Astra 复审提示的两条边界均先复现后修复：首次失格读不缓存池绑定和暂停，解限后立即恢复，随后复用正常缓存；OpenAI 直转 Chat 二次拒绝用原始请求上下文判断首次重选，已发送 Responses 后进入协议回退时不重选。两协议处理器 6 场验证仅候补接单、槽位申请与释放数一致。移除重复测试开关。CI 纳入 handler 和热缓存回归，修正 `! grep` 未拦截跳过；Bash 实测通过、子项跳过、无匹配分别退出 0、1、1。
 - 独立 PG18.1 和双 Redis8.4：`go -C backend test -race -tags integration ./internal/integration/issue711 -run '^TestIssue711' -count=1 -v -timeout=5m` 定稿 18/18（17.515s），区域/Live 与 AI 暂停回归 28/28（26.747s，直转与负缓存补丁前）；均零跳过。本地 unit race 定向 115/115、工作流同筛选 100/100（重叠不累加）；两套 vet 与 diff 通过。Astra 增量复审无阻断；本轮容器及匿名卷均剩 0。回退代码会恢复旧准入风险。
 - 关闭上述子验收。统一 40 项、26 完成、13 在办、1 待开始。S32-04 真实销售产品×来源组×模型×请求范围资格及共享席位仍待接入；非默认运行模式、池写、失租停流及唯一结算另验。PR #22 仍待官方净差异与祖先、最终候选必检和维护者审批；生产未动。
+
+### 2026-12-31 · S32-04 管理列表共享池实占子验收完成
+- 注册管理 GET 接口的真实 PostgreSQL／Redis 红测复现：主库从未占用的池返回 `null` 而非 `0`。池级占用原位改为一次限时批量读主库共享池账本，只取已提交席位；不根据保存文档、Redis 或线路用量推算，不改配置或请求热路径。
+- 真请求到管理路由验明：无预算行是 `0`、池与普通账号席位分开、同批不同池独立、订阅和读取故障为未知。移除最后一条线路后仍可看到排空中的席位，释放后归零；保留原线路读取、绑定修订和 Redis 不改写约束。只读接口回滚无需迁移，不涉及生产业务派发。
+- `go test -race -tags integration ./internal/repository -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional|TestUpstreamPoolListCurrentBindingHTTP$)'` 28/28（23.082s）；独立 PG18.1／双 Redis8.4 Issue711 race 18/18（19.694s，专用容器归零）；注册路由与采购资格/供给定向 race 11 个顶层用例通过，集成 vet 和 diff 检查通过。既有托管专项新增此 GET 的明确 PASS 断言；托管结果另按候选 SHA 核实。
+- 关闭共享池占用读回子验收，不重复计数。统一 40 项、26 完成、13 在办、1 待开始。S32-04 父项仍需在真实发送前绑定销售产品、来源组、模型和请求范围，验证当前资格及池租约，并证明取消、失租与清理的正确性；未启用业务派发或池写。生产未动。

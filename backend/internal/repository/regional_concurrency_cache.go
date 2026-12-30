@@ -128,6 +128,12 @@ func (c *regionalConcurrencyCache) ReleaseTrackedUserSlot(ctx context.Context, i
 func (c *regionalConcurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, ids []int64) (map[int64]int, error) {
 	return c.counts(ctx, "account", ids)
 }
+func (c *regionalConcurrencyCache) CountUpstreamPools(ctx context.Context, ids []int64) (map[int64]int, error) {
+	if c.runtimeFailed.Load() || c.primary == nil {
+		return nil, slots.ErrUnavailable
+	}
+	return c.primary.CountUpstreamPools(ctx, ids)
+}
 func (c *regionalConcurrencyCache) counts(ctx context.Context, kind string, ids []int64) (map[int64]int, error) {
 	out := make(map[int64]int, len(ids))
 	for _, id := range ids {

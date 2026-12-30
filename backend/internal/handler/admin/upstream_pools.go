@@ -32,11 +32,9 @@ func (h *AccountHandler) ListUpstreamPools(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	for i := range ps {
-		if err = h.upstreamBillingProbe.PopulatePool(ctx, &ps[i], h.concurrencyService); err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
+	if err = h.upstreamBillingProbe.PopulatePools(ctx, ps, h.concurrencyService); err != nil {
+		response.ErrorFrom(c, err)
+		return
 	}
 	// Channel ownership comes from the existing operations directory. Never
 	// store a second, potentially stale channel assignment in a pool document.

@@ -153,10 +153,41 @@ func (s *UpstreamBillingProbeService) Pools(ctx context.Context, id int64) ([]Up
 	return result, rows.Err()
 }
 
-// PopulatePool replaces saved account labels and load with current local data.
-// Shared pool usage is unavailable until the shared lease authority is wired.
-func (s *UpstreamBillingProbeService) PopulatePool(ctx context.Context, p *UpstreamPool, slots *ConcurrencyService) error {
-	p.InUse = nil
+// PopulatePools replaces saved usage with live observations. A pool can still
+// hold draining seats after its last line is removed.
+func (s *UpstreamBillingProbeService) PopulatePools(ctx context.Context, pools []UpstreamPool, slots *ConcurrencyService) error {
+	ids := make([]int64, 0, len(pools))
+	for i := range pools {
+		pools[i].InUse = nil
+		ids = append(ids, pools[i].ID)
+	}
+	if slots != nil && len(ids) != 0 {
+		// Only the primary admission authority can supply this optional read.
+		if reader, ok := slots.cache.(interface {
+			CountUpstreamPools(context.Context, []int64) (map[int64]int, error)
+		}); ok {
+			readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			counts, err := reader.CountUpstreamPools(readCtx, ids)
+			cancel()
+			if err == nil {
+				for i := range pools {
+					if n, found := counts[pools[i].ID]; found && n >= 0 {
+						pools[i].InUse = &n
+					}
+				}
+			}
+		}
+	}
+	for i := range pools {
+		if err := s.populatePoolLines(ctx, &pools[i], slots); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// populatePoolLines replaces saved account labels and load with current local data.
+func (s *UpstreamBillingProbeService) populatePoolLines(ctx context.Context, p *UpstreamPool, slots *ConcurrencyService) error {
 	ids := make([]int64, 0, len(p.Lines))
 	for i := range p.Lines {
 		p.Lines[i].InUse = nil

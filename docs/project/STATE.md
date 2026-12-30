@@ -1,7 +1,7 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-40项26完。S32-04 主库热缓存与直转切号过；接续真实选池资格。
+40项26完。S32-04 管理列表共享池实占已验；接续请求资格与租约。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
@@ -86,7 +86,7 @@
 |PR21候选|done|调度69+4、菜单42、.14/.9双史、.17标准史过|
 |S32-01/02|done|固定基线、510冲突；398保留|
 |S32-03|in_progress|工单/本地包双史过；待正式包和生产副本|
-|S32-04|in_progress|主库池容量/排空/暂停/成员、Live锁后、热缓存改绑与恢复、直转首发重选过；待请求资格/池化/池写/结算|
+|S32-04|in_progress|主库占用读回/排空、Live锁后、热缓存、直转重选过；待请求资格/租约/池化/池写/结算|
 |S32-05|in_progress|占款/去重、合成逐笔扣款/成本回放过；待实支及正式包核对|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
 |S32-07|in_progress|PR22草稿；候选专项/官方祖先/必检/审批/发行/上线待验|
