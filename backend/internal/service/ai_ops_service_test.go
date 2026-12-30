@@ -25,7 +25,9 @@ func (r *aiOpsAdmissionRepo) AIOpsRuntime(context.Context, []int64) (map[int64]A
 func TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection(t *testing.T) {
 	a := ticketTestAccount(901)
 	r := &aiOpsAdmissionRepo{turnAdmissionRepo: turnAdmissionRepo{account: a}}
-	s := &OpenAIGatewayService{accountRepo: r}
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.OpenAITurnAdmissionCacheTTLSeconds = 300
+	s := &OpenAIGatewayService{accountRepo: r, cfg: cfg}
 	_, err := s.latestOpenAITurnAccountForGroup(context.Background(), a, 0, false)
 	require.NoError(t, err)
 	r.paused = true
@@ -35,6 +37,7 @@ func TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection(t *testing.T) {
 	r.errAI = errors.New("unavailable")
 	_, err = s.latestOpenAITurnAccountForGroup(context.Background(), a, 0, false)
 	require.Error(t, err)
+	require.Equal(t, 1, r.reads, "runtime control must be checked even on a cache hit")
 }
 
 func TestAIOpsHostGateRequiresExplicitFullDeployment(t *testing.T) {

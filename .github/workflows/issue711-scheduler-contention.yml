@@ -119,14 +119,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -race -tags=unit ./internal/service ./internal/repository \
-            -run '^(TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
+          go test -race -tags=unit ./internal/service ./internal/repository ./internal/handler \
+            -run '^(TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/unit-green.log
-          ! grep -Eq 'no tests to run|--- SKIP:' ../evidence/unit-green.log
+          if grep -Eq 'no tests to run|--- SKIP:' ../evidence/unit-green.log; then
+            echo 'Skipped or missing unit tests are not evidence'
+            exit 1
+          fi
           for name in ReconcilesOnce RechecksNextCall DoesNotCacheFailure CapturesConcurrentReopen; do
             grep -F -- "--- PASS: TestSchedulerRetiredGroupBatch$name" ../evidence/unit-green.log
           done
-          for name in APIKeyAdmissionRejectsLateImmediateGrant APIKeyQueueDelayedAckReleasesExpiredLease APIKeyAdmissionLeaseLossCancelsDetachedHTTPTransport OpenAISelectionSkipsPoolBeforeStickyWait GatewaySelectionSkipsPoolBeforeRoutedStickyWait ProcurementAccountControlsRejectProtectedAccounts RegionalPoolAccountCannotUseIndependentGrants CreateLiveCallSkipsPoolBindingsBeforeTransfer CreateLiveCallRechecksPoolOnTransferAndMigration CreateLiveCallSkipsFourStaleSelectionsWithoutSpendingSDPAttempts CreateLiveCallRechecksLocalSnapshotAfterModeration CreateLiveCallRejectsStaleUnlimitedLocalSnapshot CreateLiveCallKeepsKeyRenewalAfterRegionalRefusal LiveSidebandReconnectAfterPoolBinding; do
+          for name in OpenAIInitialAdmissionReselectsDisabledAccountBeforeSending OpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL ForwardAsChatCompletions_RawRebindBeforeSend AIOpsPauseIsCheckedAfterAdmissionCacheSelection APIKeyAdmissionRejectsLateImmediateGrant APIKeyQueueDelayedAckReleasesExpiredLease APIKeyAdmissionLeaseLossCancelsDetachedHTTPTransport OpenAISelectionSkipsPoolBeforeStickyWait GatewaySelectionSkipsPoolBeforeRoutedStickyWait ProcurementAccountControlsRejectProtectedAccounts RegionalPoolAccountCannotUseIndependentGrants CreateLiveCallSkipsPoolBindingsBeforeTransfer CreateLiveCallRechecksPoolOnTransferAndMigration CreateLiveCallSkipsFourStaleSelectionsWithoutSpendingSDPAttempts CreateLiveCallRechecksLocalSnapshotAfterModeration CreateLiveCallRejectsStaleUnlimitedLocalSnapshot CreateLiveCallKeepsKeyRenewalAfterRegionalRefusal LiveSidebandReconnectAfterPoolBinding; do
             grep -F -- "--- PASS: Test$name" ../evidence/unit-green.log
           done
       - name: Retired-group behavioral RED against exact baseline
@@ -176,7 +179,7 @@ jobs:
           fi
           if [ "$MODE" = green ]; then
             test "$result" -eq 0
-            for name in BatchedPublicationContention StaleRebuildCannotRestoreAccount PublicationFailureKeepsActiveAndFencesOldWriter TwoWritersDrainAccountChanges RegionalPoolAdmission RegionalSharedPoolCapacity RegionalAccountAdmissionRespectsRequestedCeiling RedisLiveBindingLock LiveRejectsStaleUnlimitedAccount PausedAccountAdmission AccountPauseAfterAdmissionLockWait RedisRegularPoolAdmission RedisPoolDrainAfterUnbind RedisRegularPoolLostReply RedisCanceledAccountGrant PoolFieldOwnership RedisCanceledKeyGrant; do
+            for name in BatchedPublicationContention StaleRebuildCannotRestoreAccount PublicationFailureKeepsActiveAndFencesOldWriter TwoWritersDrainAccountChanges RegionalPoolAdmission RegionalSharedPoolCapacity RegionalAccountAdmissionRespectsRequestedCeiling RedisLiveBindingLock LiveRejectsStaleUnlimitedAccount WarmTurnAdmission PausedAccountAdmission AccountPauseAfterAdmissionLockWait RedisRegularPoolAdmission RedisPoolDrainAfterUnbind RedisRegularPoolLostReply RedisCanceledAccountGrant PoolFieldOwnership RedisCanceledKeyGrant; do
               grep -F -- "--- PASS: TestIssue711$name" ../evidence/integration.log
             done
           else

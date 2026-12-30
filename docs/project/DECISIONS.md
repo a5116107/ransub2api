@@ -9182,3 +9182,9 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - PostgreSQL 18.1＋Redis 8.4 的订阅回归跨真实行锁验证两条路径：撤销账号零席位、零 SDP，首次交接保留普通 Key 续租，换号失败清理原联合身份。定稿 `go test -race -tags=integration ./internal/repository -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional)' -count=1 -v -timeout=5m` 27/27（23.914s）；服务 Live 单测 race（1.344s）、三包集成 vet 通过，零跳过。Astra 技术终审无阻断；按其反馈补验两条底层交接确切返回 `ErrLiveAccountIneligible`，排除超时和其他错误假绿。托管专项明确核验新增用例。
 - Issue711 旧库复跑暴露夹具遗漏：账号序列重置后，区域账本仍占用旧 ID，固定 `redis-drain` 测试池也未清。独立新库先跑 17/17（19.028s）；在原夹具重置中补清专用库的池与区域席位状态后，原旧库 `go test -race -tags=integration ./internal/integration/issue711 -run '^TestIssue711' -count=2 -v -timeout=5m` 34/34（27.739s，零跳过）。任务专用容器和匿名卷均剩 0。
 - 关闭 Live 锁后快照复核，不重复计数：40 项中 26 完成、13 在办、1 待开始（65%）。S32-04 父项待真实请求资格接线、其余池化模式、池写、失租停流及唯一结算。PR #22 含当前生产提交 `f8f983c43`，缺官方固定点 `a2f36b52d` 祖先；候选复审和托管检查不替代维护者审批或生产副本验收。生产未动。
+
+### 2026-12-30 · S32-04 主库热缓存复核、恢复与直转首发重选子验收完成
+- 基线 `c83240d5a2`。开启 300 秒准入缓存后，普通账号改绑池，复用原账号的下一轮 Responses 仍实际发送（本地 HTTP 接收数预期 1、实得 2）。在现有主库运行态查询中合并性能及 AI 暂停，复用池字段存在性判断；即使绑定残缺也拒绝普通路径。订阅端仍按本地签名视图。没有新增数据库往返、迁移或配置；不代表授权共享池派发，也不承诺终检后至发包时的改绑互斥。
+- Astra 复审提示的两条边界均先复现后修复：首次失格读不缓存池绑定和暂停，解限后立即恢复，随后复用正常缓存；OpenAI 直转 Chat 二次拒绝用原始请求上下文判断首次重选，已发送 Responses 后进入协议回退时不重选。两协议处理器 6 场验证仅候补接单、槽位申请与释放数一致。移除重复测试开关。CI 纳入 handler 和热缓存回归，修正 `! grep` 未拦截跳过；Bash 实测通过、子项跳过、无匹配分别退出 0、1、1。
+- 独立 PG18.1 和双 Redis8.4：`go -C backend test -race -tags integration ./internal/integration/issue711 -run '^TestIssue711' -count=1 -v -timeout=5m` 定稿 18/18（17.515s），区域/Live 与 AI 暂停回归 28/28（26.747s，直转与负缓存补丁前）；均零跳过。本地 unit race 定向 115/115、工作流同筛选 100/100（重叠不累加）；两套 vet 与 diff 通过。Astra 增量复审无阻断；本轮容器及匿名卷均剩 0。回退代码会恢复旧准入风险。
+- 关闭上述子验收。统一 40 项、26 完成、13 在办、1 待开始。S32-04 真实销售产品×来源组×模型×请求范围资格及共享席位仍待接入；非默认运行模式、池写、失租停流及唯一结算另验。PR #22 仍待官方净差异与祖先、最终候选必检和维护者审批；生产未动。

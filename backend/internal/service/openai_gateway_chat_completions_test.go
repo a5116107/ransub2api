@@ -324,6 +324,40 @@ func (reader *openAIChatFallbackDelayReader) Read(buffer []byte) (int, error) {
 	return reader.Reader.Read(buffer)
 }
 
+func TestForwardAsChatCompletions_RawRebindBeforeSend(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("afterResponses=%t", fallback), func(t *testing.T) {
+			body := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hello"}],"stream":false}`)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			account := structuredInputRetryTestAccount()
+			account.Status, account.Schedulable = StatusActive, true
+			account.Extra[openai_compat.ExtraKeyResponsesSupported] = false
+			if fallback {
+				delete(account.Extra, openai_compat.ExtraKeyResponsesSupported)
+			}
+			bound := *account
+			bound.Extra = map[string]any{"upstream_pool_id": 7}
+			repo := &turnAdmissionRepo{accounts: []*Account{account, &bound}}
+			upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: http.NoBody}}
+			svc := &OpenAIGatewayService{cfg: structuredInputRetryTestConfig(), accountRepo: repo, httpUpstream: upstream}
+			_, err := svc.ForwardAsChatCompletions(t.Context(), c, account, body, "", "")
+			var denied *OpenAITurnAdmissionError
+			require.ErrorAs(t, err, &denied)
+			require.Equal(t, "account_ineligible", denied.Reason)
+			require.Equal(t, 2, repo.reads)
+			require.False(t, c.Writer.Written())
+			if fallback {
+				require.Len(t, upstream.requests, 1)
+				require.Equal(t, "/v1/responses", upstream.requests[0].URL.Path)
+			} else {
+				require.Empty(t, upstream.requests)
+			}
+			require.Equal(t, !fallback, IsOpenAIInitialAdmissionRejection(err))
+		})
+	}
+}
+
 func TestForwardAsChatCompletions_RawFallbackPreservesResponsesTiming(t *testing.T) {
 	for _, unknown := range []bool{false, true} {
 		for _, stream := range []bool{false, true} {

@@ -120,6 +120,7 @@ type AIOpsAction struct {
 
 type AIOpsRuntime struct {
 	Paused      bool
+	PoolBound   bool
 	Concurrency int
 	LoadFactor  *int
 	Revision    int64

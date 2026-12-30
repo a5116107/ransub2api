@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
@@ -532,6 +536,72 @@ func TestIssue711LiveRejectsStaleUnlimitedAccount(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestIssue711WarmTurnAdmission(t *testing.T) {
+	f := setup(t)
+	f.db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var sends atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		assert.Equal(t, "/v1/responses", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"resp_test","object":"response","status":"completed","model":"gpt-5.1","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer upstream.Close()
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.AllowPrivateHosts = true
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Gateway.Scheduling.OpenAITurnAdmissionCacheTTLSeconds = 300
+	for i, repo := range f.repo {
+		id := f.ids[i]
+		exec := func(query string, args ...any) {
+			t.Helper()
+			_, err := f.db.ExecContext(ctx, query, append([]any{id}, args...)...)
+			require.NoError(t, err)
+		}
+		exec(`UPDATE accounts SET type='apikey',credentials=jsonb_build_object('api_key','synthetic','base_url',$2::text),extra='{}' WHERE id=$1`, upstream.URL)
+		selected, err := repo.GetByID(ctx, id)
+		require.NoError(t, err)
+		gateway := service.NewOpenAIGatewayService(repo, nil, nil, nil, nil, nil, nil, repository.NewGatewayCache(f.redis[i]), cfg, nil, nil, nil, nil, nil, repository.NewHTTPUpstream(cfg), nil, nil, nil, nil, nil, nil, nil, nil)
+		defer gateway.CloseOpenAIWSPool()
+		defer gateway.StopOpenAICodexTicketHarvester()
+		// Reuse the original selected account and a warm process cache, as on a later turn.
+		forward := func(allowed bool) {
+			t.Helper()
+			before := sends.Load()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			result, err := gateway.Forward(ctx, c, selected, []byte(`{"model":"gpt-5.1","input":"hello","stream":false}`))
+			if allowed {
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.Equal(t, before+1, sends.Load())
+				return
+			}
+			require.Equal(t, before, sends.Load(), "stale independent account reached upstream")
+			var denied *service.OpenAITurnAdmissionError
+			require.ErrorAs(t, err, &denied)
+			require.Equal(t, "account_ineligible", denied.Reason)
+			require.True(t, service.IsOpenAIInitialAdmissionRejection(err))
+		}
+		forward(true)
+		for _, extra := range []string{`{"upstream_pool_id":7,"upstream_pool_concurrency":2}`, `{"upstream_pool_id":null}`, `{"upstream_pool_concurrency":"bad"}`} {
+			exec(`UPDATE accounts SET extra=$2::jsonb WHERE id=$1`, extra)
+			forward(false)
+		}
+		exec(`UPDATE accounts SET extra='{}' WHERE id=$1`)
+		forward(true)
+		exec(`INSERT INTO account_performance_monitors(account_id,paused) VALUES($1,true)`)
+		forward(false)
+		exec(`INSERT INTO ai_ops_controls(account_id,ai_paused) VALUES($1,true)`)
+		exec(`UPDATE account_performance_monitors SET paused=false WHERE account_id=$1`)
+		forward(false)
+		exec(`UPDATE ai_ops_controls SET ai_paused=false WHERE account_id=$1`)
+		forward(true)
 	}
 }
 

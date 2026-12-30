@@ -385,7 +385,9 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 				if err != nil || latest == nil || latest.ID != selected.ID {
 					return nil, denyOpenAITurn("latest_state_unavailable")
 				}
-				if cacheTTL > 0 && !gatewayView {
+				// A first read during a pause or pool transition must not keep
+				// the account unavailable for the entire TTL after recovery.
+				if cacheTTL > 0 && !gatewayView && !latest.PerformancePaused && !latest.hasUpstreamPoolBinding() {
 					s.openAITurnAdmissionCache.store(latest, parent)
 				}
 			}
@@ -398,9 +400,8 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 	if latest.Platform != selected.Platform || (latest.Type != selected.Type && selected.AuthConnectionID == "") {
 		return nil, denyOpenAITurn("account_binding_changed")
 	}
-	// Independent AI pauses must be checked at the final send boundary as well
-	// as slot acquisition. The normal account admission cache cannot grant
-	// permission after an AI control transaction paused the selected account.
+	// A cached independent turn must not outlive a pool binding or either
+	// pause authority. Reuse the uncached runtime read, not the cached Extra.
 	if s != nil && s.accountRepo != nil && (s.schedulerSnapshot == nil || s.schedulerSnapshot.localSnapshotReader == nil) {
 		if guard, ok := s.accountRepo.(interface {
 			AIOpsRuntime(context.Context, []int64) (map[int64]AIOpsRuntime, error)
@@ -412,7 +413,7 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 				return nil, denyOpenAITurn("latest_state_unavailable")
 			}
 			control, found := controls[latest.ID]
-			if !found || control.Paused {
+			if !found || control.Paused || control.PoolBound {
 				return nil, denyOpenAITurn("account_ineligible")
 			}
 		}

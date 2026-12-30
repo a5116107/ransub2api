@@ -31,7 +31,6 @@ type initialAdmissionRepo struct {
 	excelBPSFailoverAccountRepo
 	cache        service.GatewayCache
 	changed      map[int64]bool
-	disabled     map[int64]bool
 	readErr      error
 	onRead       func()
 	updateLatest func(*service.Account)
@@ -51,9 +50,6 @@ func (r *initialAdmissionRepo) GetOpenAITurnAdmission(ctx context.Context, id in
 	if a != nil && r.changed[id] {
 		a.Extra = maps.Clone(a.Extra)
 		a.Extra["openai_excel_bps"] = false
-	}
-	if a != nil && r.disabled[id] {
-		a.Schedulable = false
 	}
 	if a != nil && r.updateLatest != nil {
 		r.updateLatest(a)
@@ -435,25 +431,42 @@ func TestOpenAIBareServerFailureSwitchesOnlyBeforeOutput(t *testing.T) {
 }
 
 func TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending(t *testing.T) {
-	for _, chat := range []bool{false, true} {
-		t.Run(fmt.Sprintf("chat=%t", chat), func(t *testing.T) {
-			repo := &initialAdmissionRepo{disabled: map[int64]bool{1: true}}
-			upstream := &excelBPSFailoverUpstream{answer: func(int) *http.Response { return excelBPSCompleted() }}
-			h := newInitialAdmissionHandler(t, repo, upstream)
-			c, rec := newExcelBPSFailoverTestContext(context.Background(), false)
-			if chat {
-				c.Request.URL.Path = "/v1/chat/completions"
-				h.ChatCompletions(c)
-			} else {
-				h.Responses(c)
-			}
-			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-			require.Equal(t, []int64{2}, upstream.calls(), "the disabled account must not send; another eligible account serves")
-			repo.slots.mu.Lock()
-			defer repo.slots.mu.Unlock()
-			require.Equal(t, 2, repo.slots.accountAcquireCalls)
-			require.Equal(t, repo.slots.accountAcquireCalls, repo.slots.accountReleaseCalls)
-		})
+	for _, tc := range []struct {
+		name   string
+		change func(*service.Account)
+	}{
+		{"disabled", func(a *service.Account) { a.Schedulable = false }},
+		{"pool_bound", func(a *service.Account) {
+			a.Extra = maps.Clone(a.Extra)
+			a.Extra["upstream_pool_id"] = 7
+			a.Extra["upstream_pool_concurrency"] = 2
+		}},
+		{"paused", func(a *service.Account) { a.PerformancePaused = true }},
+	} {
+		for _, chat := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/chat=%t", tc.name, chat), func(t *testing.T) {
+				repo := &initialAdmissionRepo{updateLatest: func(a *service.Account) {
+					if a.ID == 1 {
+						tc.change(a)
+					}
+				}}
+				upstream := &excelBPSFailoverUpstream{answer: func(int) *http.Response { return excelBPSCompleted() }}
+				h := newInitialAdmissionHandler(t, repo, upstream)
+				c, rec := newExcelBPSFailoverTestContext(context.Background(), false)
+				if chat {
+					c.Request.URL.Path = "/v1/chat/completions"
+					h.ChatCompletions(c)
+				} else {
+					h.Responses(c)
+				}
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Equal(t, []int64{2}, upstream.calls(), "the ineligible account must not send; another eligible account serves")
+				repo.slots.mu.Lock()
+				defer repo.slots.mu.Unlock()
+				require.Equal(t, 2, repo.slots.accountAcquireCalls)
+				require.Equal(t, repo.slots.accountAcquireCalls, repo.slots.accountReleaseCalls)
+			})
+		}
 	}
 }
 
