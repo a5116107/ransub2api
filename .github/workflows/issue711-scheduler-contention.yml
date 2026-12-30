@@ -184,6 +184,8 @@ jobs:
             done
             grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/commit_rejected_after_both_reservations \(' ../evidence/integration.log
             grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/commit_acknowledgment_lost_after_both_reservations \(' ../evidence/integration.log
+            grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/one_request_cannot_occupy_two_independent_pools \(' ../evidence/integration.log
+            grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/identity_index_refuses_duplicate_historical_rows \(' ../evidence/integration.log
           else
             test "$result" -ne 0
             if [ "$MODE" = red-locks ]; then

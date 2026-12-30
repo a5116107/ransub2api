@@ -29,6 +29,26 @@ func AccountPoolDraining(ctx context.Context, tx *sql.Tx, accountID, poolID int6
 
 const upstreamPoolBudget = "upstream_pool"
 
+// A pool request can cross accounts or pools in competing schedulers. Serialize
+// its exact identity before taking either budget; hash collisions only wait.
+// Released rows still own the identity. The budget lock below this check
+// serializes reads of the matching seat with releases for the original account.
+func lockPooledRequest(ctx context.Context, tx *sql.Tx, accountID int64, requestID string) error {
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(72423,hashtext($1))`, requestID); err != nil {
+		return err
+	}
+	var owner int64
+	err := tx.QueryRowContext(ctx, `SELECT resource_id FROM regional_primary_slots
+ WHERE request_id=$1 AND upstream_pool_id IS NOT NULL`, requestID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err == nil && owner != accountID {
+		return ErrConflict
+	}
+	return err
+}
+
 // CountUpstreamPools reads committed shared seats, including draining members.
 // A pool budget is never granted to subscribers; a missing row means zero.
 func (p *Primary) CountUpstreamPools(ctx context.Context, ids []int64) (map[int64]int, error) {

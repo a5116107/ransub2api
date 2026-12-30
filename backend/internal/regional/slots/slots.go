@@ -211,8 +211,10 @@ func (p *Primary) Acquire(ctx context.Context, r Resource, id string, ceiling in
 	return p.acquire(ctx, r, id, ceiling, 0)
 }
 
-// AcquirePooledAccount is for an explicitly qualified pool route. Ordinary
-// and Live admission never opt in, even if their candidate snapshot is stale.
+// AcquirePooledAccount reserves capacity for one request and original route.
+// The caller must check request qualification and obtain exclusive permission
+// to send separately: an idempotent reservation replay also returns true.
+// Ordinary and Live admission never opt in, even with stale snapshots.
 func (p *Primary) AcquirePooledAccount(ctx context.Context, accountID, poolID int64, id string, ceiling int) (bool, error) {
 	if poolID <= 0 || p.AccountAdmission == nil {
 		return false, ErrUnavailable
@@ -247,6 +249,11 @@ func (p *Primary) AcquireTx(ctx context.Context, tx *sql.Tx, r Resource, id stri
 func (p *Primary) acquireTx(ctx context.Context, tx *sql.Tx, r Resource, id string, ceiling int, poolID int64) (bool, error) {
 	if !validRequest(id) {
 		return false, errors.New("invalid slot request id")
+	}
+	if poolID != 0 {
+		if err := lockPooledRequest(ctx, tx, r.ID, id); err != nil {
+			return false, err
+		}
 	}
 	if err := lockBudget(ctx, tx, r); err != nil {
 		return false, err

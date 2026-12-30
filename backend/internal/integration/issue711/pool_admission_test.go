@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/gin-gonic/gin"
 	"github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
@@ -300,6 +301,9 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 
 		// Do not turn a lost acknowledgment into another send attempt. The
 		// original reservation exists, even if the account is now bound elsewhere.
+		held, err = east.AcquirePooledAccount(ctx, b, nextPool, request, 2)
+		require.ErrorIs(t, err, slots.ErrConflict, "an unknown commit must not authorize a different account or pool")
+		require.False(t, held)
 		bind(a, nextPool, 2)
 		held, err = east.AcquirePooledAccount(ctx, a, nextPool, request, 2)
 		require.NoError(t, err)
@@ -319,9 +323,112 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 		held, err = east.AcquirePooledAccount(ctx, a, pool, request, 2)
 		require.NoError(t, err)
 		require.False(t, held, "a late retry cannot reopen the released reservation")
+		held, err = east.AcquirePooledAccount(ctx, b, nextPool, request, 2)
+		require.ErrorIs(t, err, slots.ErrConflict)
+		require.False(t, held)
 		require.NoError(t, east.Release(ctx, other, otherRequest))
 		bind(b, pool, 1)
 		assertLoads(0, 0, 0, 0)
+	})
+
+	t.Run("one request cannot occupy two independent pools", func(t *testing.T) {
+		bind(b, nextPool, 2)
+		const request = "s32-cross-pool-request"
+		accounts, pools := [2]int64{a, b}, [2]int64{pool, nextPool}
+		type outcome struct {
+			index int
+			held  bool
+			err   error
+		}
+		results := make(chan outcome, 2)
+		start := make(chan struct{})
+		for i, authority := range authorities {
+			go func() {
+				<-start
+				held, err := authority.AcquirePooledAccount(ctx, accounts[i], pools[i], request, 2)
+				results <- outcome{i, held, err}
+			}()
+		}
+		close(start)
+		first, second := <-results, <-results
+		if !first.held {
+			first, second = second, first
+		}
+		require.NoError(t, first.err)
+		require.True(t, first.held)
+		require.False(t, second.held, "one request must not hold a second seat even in another pool")
+		require.ErrorIs(t, second.err, slots.ErrConflict)
+		winner, loser := accounts[first.index], accounts[second.index]
+		winnerPool, loserPool := pools[first.index], pools[second.index]
+		winnerResource := slots.Resource{Kind: "account", ID: winner}
+		loserResource := slots.Resource{Kind: "account", ID: loser}
+
+		// Replaying the original reservation is idempotent; a cleanup for the
+		// wrong account must not release it or allow another pool to take over.
+		held, err := east.AcquirePooledAccount(ctx, winner, winnerPool, request, 2)
+		require.NoError(t, err)
+		require.True(t, held)
+		require.NoError(t, east.Release(ctx, loserResource, request))
+		load, err := east.Count(ctx, winnerResource)
+		require.NoError(t, err)
+		require.Equal(t, 1, load)
+		load, err = east.Count(ctx, loserResource)
+		require.NoError(t, err)
+		require.Zero(t, load)
+		loads, err := east.CountUpstreamPools(ctx, []int64{winnerPool, loserPool})
+		require.NoError(t, err)
+		require.Equal(t, map[int64]int{winnerPool: 1, loserPool: 0}, loads)
+		require.NoError(t, east.Release(ctx, winnerResource, request))
+		held, err = west.AcquirePooledAccount(ctx, loser, loserPool, request, 2)
+		require.ErrorIs(t, err, slots.ErrConflict, "release must not erase the original request identity")
+		require.False(t, held)
+		held, err = west.AcquirePooledAccount(ctx, winner, winnerPool, request, 2)
+		require.NoError(t, err)
+		require.False(t, held, "late retries never reopen a released reservation")
+		loads, err = east.CountUpstreamPools(ctx, []int64{winnerPool, loserPool})
+		require.NoError(t, err)
+		require.Equal(t, map[int64]int{winnerPool: 0, loserPool: 0}, loads)
+		held, err = east.AcquirePooledAccount(ctx, loser, loserPool, request+"-new", 2)
+		require.NoError(t, err)
+		require.True(t, held, "a different request may use the previously losing route")
+		require.NoError(t, east.Release(ctx, loserResource, request+"-new"))
+		bind(b, pool, 1)
+	})
+
+	t.Run("identity index refuses duplicate historical rows", func(t *testing.T) {
+		ddl, err := migrations.FS.ReadFile("446_regional_pooled_request_identity.sql")
+		require.NoError(t, err)
+		tx, err := f.db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, `DROP INDEX regional_primary_slots_pooled_request_uidx`)
+		require.NoError(t, err)
+		const request = "s32-historical-released"
+		_, err = tx.ExecContext(ctx, `INSERT INTO regional_primary_slots(kind,resource_id,request_id,released,upstream_pool_id)
+ VALUES ('account',$1,$3,true,$4),('account',$2,$3,true,$5)`, a, b, request, pool, nextPool)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, `SAVEPOINT before_pooled_index`)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, string(ddl))
+		var duplicate *pq.Error
+		require.ErrorAs(t, err, &duplicate)
+		require.Equal(t, "23505", string(duplicate.Code))
+		_, err = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT before_pooled_index`)
+		require.NoError(t, err)
+		var rows int
+		require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM regional_primary_slots WHERE request_id=$1 AND released`, request).Scan(&rows))
+		require.Equal(t, 2, rows, "a failed index build must not erase history")
+		_, err = tx.ExecContext(ctx, `DELETE FROM regional_primary_slots WHERE request_id=$1 AND resource_id=$2`, request, b)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, string(ddl))
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, `INSERT INTO regional_primary_slots(kind,resource_id,request_id,released)
+ VALUES ('account',$1,$2,true)`, b, request)
+		require.NoError(t, err, "the index must not change the independent account ledger's key scope")
+		var originalPool int64
+		require.NoError(t, tx.QueryRowContext(ctx, `SELECT upstream_pool_id FROM regional_primary_slots
+ WHERE request_id=$1 AND resource_id=$2 AND released`, request, a).Scan(&originalPool))
+		require.Equal(t, pool, originalPool)
 	})
 
 	type outcome struct {
@@ -404,10 +511,11 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 	require.False(t, ok)
 	bind(losingAccount, pool, 1)
 	for _, candidate := range [][2]int64{{winningAccount, nextPool}, {losingAccount, pool}} {
-		ok, err = authorities[loser.index].AcquirePooledAccount(ctx, candidate[0], candidate[1], "s32-restored", 1)
+		request := fmt.Sprintf("s32-restored-%d", candidate[0])
+		ok, err = authorities[loser.index].AcquirePooledAccount(ctx, candidate[0], candidate[1], request, 1)
 		require.NoError(t, err)
 		require.True(t, ok, "the old and new pools can be used once the original identity is released")
-		defer func() { require.NoError(t, caches[loser.index].ReleaseAccountSlot(ctx, candidate[0], "s32-restored")) }()
+		defer func() { require.NoError(t, caches[loser.index].ReleaseAccountSlot(ctx, candidate[0], request)) }()
 		ok, err = authorities[winner.index].AcquirePooledAccount(ctx, candidate[0], candidate[1], "s32-ceiling", 1)
 		require.NoError(t, err)
 		require.False(t, ok, "pool capacity cannot override a stricter caller account ceiling")
