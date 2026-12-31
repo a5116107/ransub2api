@@ -139,7 +139,11 @@ func applyQualityIsolation(ctx context.Context, tx *sql.Tx, plan *service.Schedu
 			return "", err
 		}
 	}
-	if err := json.Unmarshal(rawExtra, &account.Extra); err != nil {
+	if err := decodeQualityModelJSON(rawExtra, &account.Extra); err != nil {
+		return "", err
+	}
+	before, err := qualityExtraJSON(account.Extra, service.QualityModelIsolationKey)
+	if err != nil {
 		return "", err
 	}
 	beforeGroups, err := qualityGroups(ctx, tx, plan.AccountID)
@@ -213,30 +217,11 @@ func applyQualityIsolation(ctx context.Context, tx *sql.Tx, plan *service.Schedu
 		action = "groups_restored_models_isolated"
 		groupChanged = true
 	}
-	updatedExtra, err := json.Marshal(account.Extra)
+	changed, err := writeQualityAccountExtra(ctx, tx, plan.AccountID, account.Extra, service.QualityModelIsolationKey, before, nil, groupChanged)
 	if err != nil {
 		return "", err
 	}
-	// Compare decoded JSON to avoid spurious writes from PostgreSQL key ordering.
-	var original, updated any
-	if err = json.Unmarshal(rawExtra, &original); err != nil {
-		return "", err
-	}
-	if err = json.Unmarshal(updatedExtra, &updated); err != nil {
-		return "", err
-	}
-	originalJSON, err := json.Marshal(original)
-	if err != nil {
-		return "", err
-	}
-	updatedJSON, err := json.Marshal(updated)
-	if err != nil {
-		return "", err
-	}
-	if string(originalJSON) != string(updatedJSON) || groupChanged {
-		if _, err = tx.ExecContext(ctx, `UPDATE accounts SET extra=$2::jsonb,updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 microsecond') WHERE id=$1`, plan.AccountID, string(updatedExtra)); err != nil {
-			return "", err
-		}
+	if changed {
 		if groupChanged {
 			if state.Groups != nil {
 				removed = state.Groups.Removed

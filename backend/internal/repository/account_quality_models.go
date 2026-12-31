@@ -46,13 +46,57 @@ func checkQualityCooldownTargets(plan *service.ScheduledTestPlan, account *servi
 	return nil
 }
 
+// Model snapshots can contain native metadata. Keep JSON numbers exact both when
+// comparing ownership and when restoring the original entry from its snapshot.
+func decodeQualityModelJSON(raw []byte, dest any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return decoder.Decode(dest)
+}
+
+func qualityExtraJSON(extra map[string]any, key string) ([]byte, error) {
+	if value, ok := extra[key]; ok {
+		return json.Marshal(value)
+	}
+	return nil, nil
+}
+
+// The caller holds the account row lock. Only the owned key is set or removed;
+// SQL NULL means deletion, whereas an encoded "null" is a JSON value.
+func writeQualityAccountExtra(ctx context.Context, tx *sql.Tx, accountID int64, extra map[string]any, key string, before []byte, concurrency *int, touch bool) (bool, error) {
+	raw, err := qualityExtraJSON(extra, key)
+	if err != nil {
+		return false, err
+	}
+	if !touch && concurrency == nil && bytes.Equal(raw, before) {
+		return false, nil
+	}
+	var payload *string
+	if raw != nil {
+		encoded := string(raw)
+		payload = &encoded
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE accounts
+		SET extra=CASE WHEN $3::jsonb IS NULL THEN COALESCE(NULLIF(extra,'null'::jsonb),'{}'::jsonb)-$2::text
+			ELSE jsonb_set(COALESCE(NULLIF(extra,'null'::jsonb),'{}'::jsonb),ARRAY[$2::text],$3::jsonb) END,
+			concurrency=COALESCE($4::int,concurrency),
+			updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 microsecond')
+		WHERE id=$1 AND ($5 OR extra->$2::text IS DISTINCT FROM $3::jsonb
+			OR concurrency IS DISTINCT FROM COALESCE($4::int,concurrency))`, accountID, key, payload, concurrency, touch)
+	if err != nil {
+		return false, err
+	}
+	rows, err := res.RowsAffected()
+	return rows > 0, err
+}
+
 func cooldownEntryEqual(current any, applied json.RawMessage) bool {
 	raw, err := json.Marshal(current)
 	if err != nil {
 		return false
 	}
 	var decoded any
-	if json.Unmarshal(applied, &decoded) != nil {
+	if decodeQualityModelJSON(applied, &decoded) != nil {
 		return false
 	}
 	expected, _ := json.Marshal(decoded)
@@ -87,7 +131,7 @@ func pruneExpiredQualityModels(account *service.Account, state *qualityState, no
 	limits, _ := account.Extra[qualityModelStorage(state)].(map[string]any)
 	for model, applied := range state.ModelApplied {
 		var entry any
-		if json.Unmarshal(applied, &entry) != nil {
+		if decodeQualityModelJSON(applied, &entry) != nil {
 			continue
 		}
 		until := cooldownEntryUntil(entry)
@@ -242,7 +286,7 @@ func transitionQualityModelsScoped(account *service.Account, state *qualityState
 			continue
 		}
 		var original any
-		if err := json.Unmarshal(previous, &original); err != nil {
+		if err := decodeQualityModelJSON(previous, &original); err != nil {
 			return "", err
 		}
 		if (state.PersistentModels && original != nil) || service.IsQualityModelCooldown(original) || cooldownEntryUntil(original).After(now) {
@@ -377,9 +421,15 @@ func applyQualityModelOutcome(ctx context.Context, tx *sql.Tx, plan *service.Sch
 	if err := json.Unmarshal(credentials, &account.Credentials); err != nil {
 		return "", err
 	}
-	if err := json.Unmarshal(extra, &account.Extra); err != nil {
+	if err := decodeQualityModelJSON(extra, &account.Extra); err != nil {
 		return "", err
 	}
+	key := qualityModelStorage(&state)
+	before, err := qualityExtraJSON(account.Extra, key)
+	if err != nil {
+		return "", err
+	}
+	beforeConcurrency := account.Concurrency
 	// API Key recovery keeps its manual concurrency; OAuth owns the native ramp.
 	state.NativeRecovery = state.NativeRecovery && account.Type == service.AccountTypeOAuth
 	if err := checkQualityCooldownTargets(plan, account, &state); err != nil {
@@ -390,7 +440,6 @@ func applyQualityModelOutcome(ctx context.Context, tx *sql.Tx, plan *service.Sch
 	if err != nil {
 		return "", err
 	}
-	beforeConcurrency := account.Concurrency
 	restore := plan.PelicanConfig.Quality.AutoRestore || plan.PelicanConfig.Quality.TriggerOnUpstream5xx
 	var action string
 	modelActions := map[string]string{}
@@ -425,26 +474,15 @@ func applyQualityModelOutcome(ctx context.Context, tx *sql.Tx, plan *service.Sch
 	if err != nil {
 		return "", err
 	}
-	updated, err := json.Marshal(account.Extra)
+	var concurrency *int
+	if account.Concurrency != beforeConcurrency {
+		concurrency = &account.Concurrency
+	}
+	changed, err := writeQualityAccountExtra(ctx, tx, plan.AccountID, account.Extra, key, before, concurrency, false)
 	if err != nil {
 		return "", err
 	}
-	// Database JSON order differs; compare canonical decoded content.
-	var original any
-	var current any
-	if err := json.Unmarshal(extra, &original); err != nil {
-		return "", err
-	}
-	if err := json.Unmarshal(updated, &current); err != nil {
-		return "", err
-	}
-	originalRaw, _ := json.Marshal(original)
-	currentRaw, _ := json.Marshal(current)
-	changed := !bytes.Equal(originalRaw, currentRaw) || beforeConcurrency != account.Concurrency
 	if changed {
-		if _, err = tx.ExecContext(ctx, `UPDATE accounts SET extra=$2::jsonb,concurrency=$3,updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 microsecond') WHERE id=$1`, plan.AccountID, string(updated), account.Concurrency); err != nil {
-			return "", err
-		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO scheduler_outbox(event_type,account_id,payload) VALUES('account_changed',$1,'{}')`, plan.AccountID); err != nil {
 			return "", err
 		}
@@ -453,11 +491,7 @@ func applyQualityModelOutcome(ctx context.Context, tx *sql.Tx, plan *service.Sch
 		if err := blockNativeRecoveryRamp(ctx, tx, account.Extra, account.Concurrency); err != nil {
 			return "", err
 		}
-		updated, err = json.Marshal(account.Extra)
-		if err != nil {
-			return "", err
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE accounts SET extra=$2::jsonb,updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 microsecond') WHERE id=$1`, plan.AccountID, string(updated)); err != nil {
+		if _, err = writeQualityAccountExtra(ctx, tx, plan.AccountID, account.Extra, service.AutoConfigConcurrencyExtraKey, nil, nil, true); err != nil {
 			return "", err
 		}
 	}
@@ -465,11 +499,7 @@ func applyQualityModelOutcome(ctx context.Context, tx *sql.Tx, plan *service.Sch
 		if err := armNativeRecoveryRamp(ctx, tx, account.Extra, account.Concurrency, *state.RecoveryTarget); err != nil {
 			return "", err
 		}
-		updated, err = json.Marshal(account.Extra)
-		if err != nil {
-			return "", err
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE accounts SET extra=$2::jsonb,updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 microsecond') WHERE id=$1`, plan.AccountID, string(updated)); err != nil {
+		if _, err = writeQualityAccountExtra(ctx, tx, plan.AccountID, account.Extra, service.AutoConfigConcurrencyExtraKey, nil, nil, true); err != nil {
 			return "", err
 		}
 	}

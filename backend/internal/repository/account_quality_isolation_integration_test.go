@@ -78,6 +78,21 @@ func TestQualityIsolationGroupsFollowIndependentModelRecovery(t *testing.T) {
 	require.NoError(t, f.plans.Delete(context.Background(), f.plan.ID))
 }
 
+func TestQualityIsolationPreservesExactPoolBinding(t *testing.T) {
+	f, _, _ := newQualityIsolationFixture(t)
+	f.exec(`UPDATE accounts SET extra=$2::jsonb WHERE id=$1`, exactQualityPoolExtra)
+	for _, step := range []struct{ sol, astra, action string }{
+		{"failed", "passed", "models_isolated"},
+		{"failed", "failed", "groups_removed"},
+		{"failed", "passed", "groups_restored_models_isolated"},
+		{"passed", "passed", "restored"},
+	} {
+		require.Equal(t, step.action, isolationRound(f, step.sol, step.astra))
+		assertQualityExtraContains(t, f.account, exactQualityPoolExtra)
+	}
+	require.NotContains(t, f.extra(), service.QualityModelIsolationKey)
+}
+
 func qualityIsolationID(id int64) string { raw, _ := json.Marshal(id); return string(raw) }
 
 func TestQualityIsolationUnknownAndSkippedCannotRemoveOrRestoreGroups(t *testing.T) {
