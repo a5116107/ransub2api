@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-40项26完。初始域名实库21/21；续独立登录、专项及审批。
+40项26完。普通归还隔离已验；续池资格、独立登录。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务（65%）
@@ -85,11 +85,11 @@
 |S32-03|in_progress|付费退款/初始域名过；独立登录/包/副本待验|
 |441 账号仅流式|done|重选/会话/退避、HTTP、PG、Redis、UI过|
 |S32-04|in_progress|排空/提交/唯一席/Live/重选/时钟过；待资格/独占/失租/池写/结算|
-|S32-04 终检/池锁/清单|done|HTTP、暂停、百池/区域批读、删除恢复、歧义线路、普通误释放过；115/18/34|
+|S32-04 终检/池锁/清单|done|HTTP、暂停、百池/区域批读、删除恢复、歧义线路、普通归还隔离过；18/31|
 |S32-05|in_progress|双减/释放/重放及共享Redis无人重放恢复子项关闭；待实支/正式包|
 |S32-05 千问报价|done|状态/内容复用原价、重放单扣、分站拒绝零账；PG37过|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
-|S32-07|in_progress|PR22草稿；候选待专项/独立维护者审批及上线|
+|S32-07|in_progress|PR22草稿；旧点专项过，新点待专项/独立审批及上线|
 ## 外部等待
 - S32-03：启用前运维验跨副本附件回收，管理员确认预审模型及外发（§13.5）。
 - PR19：直更/跨主机/431/432/434、跨区和其他协议待核。

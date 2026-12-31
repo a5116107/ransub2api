@@ -116,7 +116,6 @@ func TestIssue711RegionalPoolAdmission(t *testing.T) {
 // Both seat ownership and cleanup still go through the real regional cache.
 type ordinaryReplyLost struct {
 	service.ConcurrencyCache
-	service.OrdinaryAccountReleaser
 	before   func(string)
 	acquired bool
 }
@@ -278,10 +277,7 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 	t.Run("ordinary cleanup preserves pooled owner", func(t *testing.T) {
 		var request string
 		resource := slots.Resource{Kind: "account", ID: a}
-		cache := &ordinaryReplyLost{
-			ConcurrencyCache:        caches[0],
-			OrdinaryAccountReleaser: caches[0].(service.OrdinaryAccountReleaser),
-		}
+		cache := &ordinaryReplyLost{ConcurrencyCache: caches[0]}
 		cache.before = func(id string) {
 			request = id
 			held, err := east.AcquirePooledAccount(ctx, a, pool, id, 2)
@@ -305,11 +301,15 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 		}
 		require.False(t, cache.acquired)
 		assertUsage(1)
+		// The ordinary cache entry point must preserve the same owner even
+		// when its caller does not go through the concurrency service.
+		require.NoError(t, caches[1].ReleaseAccountSlot(ctx, a, request))
+		assertUsage(1)
 		held, err := west.AcquirePooledAccount(ctx, b, pool, "s32-competing", 2)
 		require.NoError(t, err)
 		require.False(t, held, "a lost ordinary reply must not free a pooled seat")
 		for range 2 {
-			require.NoError(t, caches[1].ReleaseAccountSlot(ctx, a, request))
+			require.NoError(t, west.Release(ctx, resource, request))
 		}
 		assertUsage(0)
 
@@ -684,7 +684,7 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 		require.NoError(t, o.err)
 		if o.held {
 			defer func() {
-				require.NoError(t, caches[o.index].ReleaseAccountSlot(ctx, accounts[o.index], requests[o.index]))
+				require.NoError(t, authorities[o.index].Release(ctx, slots.Resource{Kind: "account", ID: accounts[o.index]}, requests[o.index]))
 			}()
 			winner = o
 			winners++
@@ -719,8 +719,8 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 	blocked, err = gateways[loser.index].AcquireAccountSlot(ctx, winningAccount, 0)
 	require.NoError(t, err)
 	require.False(t, blocked.Acquired, "the unlimited shortcut must not bypass a draining pool member")
-	require.NoError(t, caches[winner.index].ReleaseAccountSlot(ctx, winningAccount, requests[winner.index]))
-	require.NoError(t, caches[winner.index].ReleaseAccountSlot(ctx, winningAccount, requests[winner.index]))
+	require.NoError(t, authorities[winner.index].Release(ctx, slots.Resource{Kind: "account", ID: winningAccount}, requests[winner.index]))
+	require.NoError(t, authorities[winner.index].Release(ctx, slots.Resource{Kind: "account", ID: winningAccount}, requests[winner.index]))
 	bind(winningAccount, nextPool, 2)
 	ok, err = authorities[loser.index].AcquirePooledAccount(ctx, winningAccount, pool, requests[winner.index], 2)
 	require.NoError(t, err)
@@ -747,7 +747,9 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 		ok, err = authorities[loser.index].AcquirePooledAccount(ctx, candidate[0], candidate[1], request, 1)
 		require.NoError(t, err)
 		require.True(t, ok, "the old and new pools can be used once the original identity is released")
-		defer func() { require.NoError(t, caches[loser.index].ReleaseAccountSlot(ctx, candidate[0], request)) }()
+		defer func() {
+			require.NoError(t, authorities[loser.index].Release(ctx, slots.Resource{Kind: "account", ID: candidate[0]}, request))
+		}()
 		ok, err = authorities[winner.index].AcquirePooledAccount(ctx, candidate[0], candidate[1], "s32-ceiling", 1)
 		require.NoError(t, err)
 		require.False(t, ok, "pool capacity cannot override a stricter caller account ceiling")

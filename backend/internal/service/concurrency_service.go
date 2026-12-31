@@ -25,6 +25,7 @@ type ConcurrencyCache interface {
 	// 账号槽位管理
 	// 键格式: concurrency:account:{accountID}（有序集合，成员为 requestID）
 	AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error)
+	// ReleaseAccountSlot retires only a reservation made through the ordinary account path.
 	ReleaseAccountSlot(ctx context.Context, accountID int64, requestID string) error
 	GetAccountConcurrency(ctx context.Context, accountID int64) (int, error)
 	GetAccountConcurrencyBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error)
@@ -54,12 +55,6 @@ type ConcurrencyCache interface {
 
 	// Startup reclaims expired slots only; peer prefixes and waiting counters remain valid.
 	CleanupStaleProcessSlots(ctx context.Context, activeRequestPrefix string) error
-}
-
-// OrdinaryAccountReleaser narrows cleanup on caches that also own pooled
-// accounts. An ambiguous ordinary acquisition is not proof of pool ownership.
-type OrdinaryAccountReleaser interface {
-	ReleaseOrdinaryAccountSlot(context.Context, int64, string) error
 }
 
 type APIKeyConcurrencyCache interface {
@@ -410,11 +405,7 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 
 	acquired, err := s.cache.AcquireAccountSlot(ctx, accountID, maxConcurrency, requestID)
 	release := func() {
-		retire := s.cache.ReleaseAccountSlot
-		if ordinary, ok := s.cache.(OrdinaryAccountReleaser); ok {
-			retire = ordinary.ReleaseOrdinaryAccountSlot
-		}
-		releaseConcurrencySlot(ctx, "account", accountID, requestID, retire)
+		releaseConcurrencySlot(ctx, "account", accountID, requestID, s.cache.ReleaseAccountSlot)
 	}
 	if err == nil && acquired {
 		// A confirmed reservation still belongs to admission until the
