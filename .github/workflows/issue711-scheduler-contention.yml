@@ -233,7 +233,8 @@ jobs:
             echo 'A skipped regional test is not evidence'
             exit 1
           fi
-          test "$(grep -Ec '^--- PASS: Test(RegionalAdmission|RegionalSlotLease|UserLiveLoadRegional)' ../evidence/regional-live.log)" -ge 27
+          test "$(grep -Ec '^--- PASS: Test(RegionalAdmission|RegionalSlotLease|UserLiveLoadRegional)' ../evidence/regional-live.log)" -ge 28
+          grep -F -- '--- PASS: TestRegionalSlotLeaseRejectsFutureGrant (' ../evidence/regional-live.log
           grep -F -- '--- PASS: TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait' ../evidence/regional-live.log
           grep -F -- '--- PASS: TestUpstreamPoolListCurrentBindingHTTP' ../evidence/regional-live.log
       - uses: actions/upload-artifact@v7

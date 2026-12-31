@@ -56,7 +56,7 @@ func acquireUserLiveLoadResource(t *testing.T, c *regionalConcurrencyCache, kind
 	t.Helper()
 	ctx := context.Background()
 	if c.local != nil {
-		now := time.Now().UTC().Add(-time.Millisecond).Truncate(time.Microsecond)
+		now := slotGrantTime(t)
 		g := slots.Grant{LeaseID: fmt.Sprintf("load-%s-%d", kind, id), Region: c.local.Region, Resource: slots.Resource{Kind: kind, ID: id}, Slots: 1, Revision: 1, IssuedAt: now, ExpiresAt: now.Add(time.Hour)}
 		require.NoError(t, userLiveLoadSlotAuthority().Issue(ctx, g))
 		require.NoError(t, c.local.Install(ctx, g))
