@@ -20,6 +20,7 @@ var (
 	ErrSubsiteOpeningFeeChanged           = infraerrors.Conflict("SITE_OPENING_FEE_CHANGED", "Opening fee changed. Refresh and confirm the current amount.")
 	ErrSubsiteOpeningFeeUnavailable       = infraerrors.Conflict("SITE_OPENING_FEE_UNAVAILABLE", "The opening fee is not configured correctly.")
 	ErrSubsitePaidOpeningUnavailable      = infraerrors.Conflict("SITE_PAID_OPENING_UNAVAILABLE", "Paid site applications are not yet available.")
+	ErrSubsiteDomainTaken                 = infraerrors.Conflict("SITE_DOMAIN_TAKEN", "This domain is already registered")
 	ErrSubsiteDNS                         = infraerrors.BadRequest("SITE_DNS_UNVERIFIED", "Domain verification record did not match")
 	ErrSubsiteForbidden                   = infraerrors.Forbidden("SITE_ACCESS_DENIED", "Site or group is unavailable for this operation")
 	ErrSubsiteInvalid                     = infraerrors.BadRequest("SITE_INVALID_INPUT", "Invalid site details or pricing")
@@ -28,6 +29,21 @@ var (
 type SubsiteOpeningConfig struct {
 	OpeningFee           string `json:"opening_fee"`
 	PaidOpeningAvailable bool   `json:"paid_opening_available"`
+}
+
+// SubsiteApplication preserves the original site fields for older clients.
+type SubsiteApplication struct {
+	*Subsite
+	InitialDomain *SubsiteDomain `json:"initial_domain,omitempty"`
+}
+
+type SubsiteOpeningInput struct {
+	SiteName      string
+	ExpectedFee   json.Number
+	PayOpeningFee bool
+	CustomDomain  string
+	RequestHost   string
+	FrontendHost  string
 }
 
 // ParseSubsiteOpeningFee accepts only nonnegative fixed-point prices that
@@ -103,7 +119,7 @@ type SubsiteRepository interface {
 	// Owner operations take the authenticated user first, then the site ID.
 	ListOwned(context.Context, int64) ([]Subsite, error)
 	OpeningConfig(context.Context, int64) (SubsiteOpeningConfig, error)
-	Create(ctx context.Context, owner int64, name string, expectedFee json.Number, payOpeningFee bool) (*Subsite, error)
+	Create(ctx context.Context, owner int64, input SubsiteOpeningInput) (*SubsiteApplication, error)
 	GetOwned(context.Context, int64, int64) (*Subsite, error)
 	UpdateBrand(context.Context, int64, int64, Subsite) error
 	Domains(context.Context, int64, int64) ([]SubsiteDomain, error)

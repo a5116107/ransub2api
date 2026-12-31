@@ -29,6 +29,7 @@ import (
 type collaborationHTTP struct {
 	settings *service.SettingService
 	audit    *service.AuditLogService
+	server   *httptest.Server
 	request  func(actor, method, path, body string, want int) string
 }
 
@@ -85,7 +86,7 @@ func collaborationWithDNS(t *testing.T, f teamHTTPFixture, lookup func(context.C
 		}
 		return string(data)
 	}
-	return collaborationHTTP{settings: settings, audit: audit, request: request}
+	return collaborationHTTP{settings: settings, audit: audit, server: server, request: request}
 }
 
 func TestAdminCollaborationSettingsHTTP(t *testing.T) {

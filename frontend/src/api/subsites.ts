@@ -20,6 +20,12 @@ export interface SubsiteDomain {
   domain: string
   status: 'pending' | 'verified' | 'active' | 'revoked'
 }
+export interface SubsiteDomainReceipt extends SubsiteDomain {
+  verification_token: string
+}
+export interface SubsiteApplication extends Subsite {
+  initial_domain?: SubsiteDomainReceipt
+}
 export interface SubsiteGroup extends AgentGroupRate {
   display_name: string
 }
@@ -50,8 +56,12 @@ export const subsitesAPI = {
   async openingConfig(signal: AbortSignal) {
     return (await apiClient.get<{ opening_fee: string; paid_opening_available?: boolean }>(`${root}/opening-config`, { signal })).data
   },
-  async create(site_name: string, expected_fee: number, payOpeningFee = false) {
-    return (await apiClient.post<Subsite>(root, { site_name, expected_fee, ...(payOpeningFee ? { pay_opening_fee: true } : {}) })).data
+  async create(site_name: string, expected_fee: number, payOpeningFee = false, customDomain?: string) {
+    return (await apiClient.post<SubsiteApplication>(root, {
+      site_name, expected_fee,
+      ...(payOpeningFee ? { pay_opening_fee: true } : {}),
+      ...(customDomain ? { domain_mode: 'custom', custom_domain: customDomain } : {}),
+    })).data
   },
   async detail(id: number) {
     return (await apiClient.get<Subsite>(`${root}/${id}`)).data
@@ -65,7 +75,7 @@ export const subsitesAPI = {
     return (await apiClient.get<SubsiteDomain[]>(`${root}/${id}/domains`)).data
   },
   async addDomain(id: number, domain: string) {
-    return (await apiClient.post<SubsiteDomain & { verification_token: string }>(`${root}/${id}/domains`, { domain })).data
+    return (await apiClient.post<SubsiteDomainReceipt>(`${root}/${id}/domains`, { domain })).data
   },
   async verify(id: number, domainId: number) {
     return (await apiClient.post<{ verified: boolean }>(`${root}/${id}/domains/${domainId}/verify`)).data

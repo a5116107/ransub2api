@@ -175,6 +175,78 @@ describe('site owner console', () => {
     expect(api.create).toHaveBeenCalledTimes(1)
   })
 
+  it('opens the domain tab with the one-time receipt and clears it on refresh', async () => {
+    const pending = { ...active, status: 'pending' }
+    const initial = { ...receipt, verification_token: 'a'.repeat(48) }
+    api.list.mockResolvedValueOnce([]).mockResolvedValue([pending])
+    api.detail.mockResolvedValue(pending)
+    api.domains.mockResolvedValue([{ ...receipt, verification_token: undefined }])
+    api.create.mockResolvedValue({ ...pending, initial_domain: initial })
+    const { view, get, submit, click } = await render()
+    expect((get('opening-domain-mode').element as HTMLSelectElement).value).toBe('none')
+    expect(view.find('[data-testid=opening-custom-domain]').exists()).toBe(false)
+    await get('site-name').setValue('Shop')
+    await get('opening-domain-mode').setValue('custom')
+    expect(get('apply').attributes('disabled')).toBeDefined()
+    await get('opening-custom-domain').setValue('Example.ORG.')
+    await submit()
+    expect(api.create).toHaveBeenCalledWith('Shop', 0, false, 'Example.ORG.')
+    expect(api.list).toHaveBeenCalledTimes(1)
+    expect(get('tab-domains').attributes('aria-pressed')).toBe('true')
+    expect(view.text()).toContain(`_sub2api-verification.example.org TXT ${initial.verification_token}`)
+    await click('refresh-sites')
+    expect(view.text()).toContain('example.org')
+    expect(view.text()).not.toContain(initial.verification_token)
+  })
+
+  it('keeps the form after a taken domain without retrying or retaining consent', async () => {
+    api.list.mockResolvedValue([])
+    api.openingConfig.mockResolvedValue({ opening_fee: '4.56', paid_opening_available: true })
+    api.create.mockRejectedValue({ status: 409, reason: 'SITE_DOMAIN_TAKEN' })
+    const { view, get, submit } = await render()
+    await get('site-name').setValue('Shop')
+    await get('opening-domain-mode').setValue('custom')
+    await get('opening-custom-domain').setValue('example.org')
+    await get('confirm-opening-fee').setValue(true)
+    await submit()
+    expect(view.get('[role=alert]').text()).toBe('companySites.domainTaken')
+    expect((get('site-name').element as HTMLInputElement).value).toBe('Shop')
+    expect((get('opening-custom-domain').element as HTMLInputElement).value).toBe('example.org')
+    expect((get('confirm-opening-fee').element as HTMLInputElement).checked).toBe(false)
+    expect(get('apply').attributes('disabled')).toBeDefined()
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(api.create).toHaveBeenCalledWith('Shop', 4.56, true, 'example.org')
+  })
+
+  it('does not display a domain receipt after an access change, even if the original user returns', async () => {
+    let finish!: (value: unknown) => void
+    api.list.mockResolvedValue([])
+    api.create.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const { view, get, submit } = await render()
+    await get('site-name').setValue('Shop')
+    await get('opening-domain-mode').setValue('custom')
+    await get('opening-custom-domain').setValue('example.org')
+    await submit()
+    auth.user.id = 15
+    auth.user.id = 12
+    finish({ ...active, status: 'pending', initial_domain: { ...receipt, verification_token: 'a'.repeat(48) } })
+    await flushPromises()
+    expect(view.find('[data-testid=tab-domains]').exists()).toBe(false)
+    expect(view.text()).not.toContain('a'.repeat(48))
+  })
+
+  it('withholds a receipt belonging to a different site', async () => {
+    api.list.mockResolvedValue([])
+    api.create.mockResolvedValue({ ...active, status: 'pending', initial_domain: { ...receipt, subsite_id: 99, verification_token: 'a'.repeat(48) } })
+    const { view, get, submit } = await render()
+    await get('site-name').setValue('Shop')
+    await get('opening-domain-mode').setValue('custom')
+    await get('opening-custom-domain').setValue('example.org')
+    await submit()
+    expect(view.get('[role=alert]').text()).toBe('companySites.unconfirmed')
+    expect(view.text()).not.toContain('a'.repeat(48))
+  })
+
   it('submits only once while an application is in progress', async () => {
     let finish!: (value: unknown) => void
     api.list.mockResolvedValue([])

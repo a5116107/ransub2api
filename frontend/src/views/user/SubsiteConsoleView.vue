@@ -11,17 +11,27 @@
       <p v-if="error" role="alert" class="card break-words p-4">{{ error }}</p>
       <p v-if="busy" role="status">{{ t('common.loading') }}</p>
       <p v-if="openingFeeUnavailable" role="status" class="card p-4">{{ label('openingFeeUnavailable') }}</p>
-      <form v-if="canApply" class="card flex flex-wrap items-end gap-3 p-5" @submit.prevent="create">
+      <form v-if="canApply" class="card grid min-w-0 gap-4 p-5 sm:grid-cols-2" @submit.prevent="create">
         <label class="min-w-0 flex-1">{{ label('site_name') }}
           <input v-model.trim="name" data-testid="site-name" required maxlength="100" class="input mt-2 w-full" :disabled="busy" />
         </label>
-        <div>
+        <label class="min-w-0">{{ label('domains') }}
+          <select v-model="domainMode" data-testid="opening-domain-mode" class="input mt-2 w-full" :disabled="busy">
+            <option value="none">{{ label('bindDomainLater') }}</option>
+            <option value="custom">{{ label('useOwnDomain') }}</option>
+          </select>
+        </label>
+        <label v-if="domainMode === 'custom'" class="min-w-0 sm:col-span-2">{{ label('domain') }}
+          <input v-model.trim="customDomain" data-testid="opening-custom-domain" required maxlength="254"
+            class="input mt-2 w-full" placeholder="ai.example.com" autocapitalize="none" :spellcheck="false" :disabled="busy" />
+        </label>
+        <div class="sm:col-span-2">
           <p class="mb-2 text-sm" data-testid="opening-fee">{{ t('companySites.openingFee', { amount: openingFee }) }}</p>
           <label v-if="paidQuote && paidOpeningAvailable" class="mb-2 flex items-start gap-2 text-sm">
             <input v-model="paymentConfirmed" data-testid="confirm-opening-fee" type="checkbox" class="mt-1 shrink-0" :disabled="busy" required />
             {{ t('companySites.confirmOpeningFee', { amount: openingFee }) }}
           </label>
-          <button class="btn btn-primary" data-testid="apply" :disabled="busy || !name || !canPay">{{ label('apply') }}</button>
+          <button class="btn btn-primary" data-testid="apply" :disabled="busy || !name || !canPay || (domainMode === 'custom' && !customDomain)">{{ label('apply') }}</button>
           <p v-if="paidQuote && !paidOpeningAvailable" class="mt-2 text-sm">{{ label('paidOpeningUnavailable') }}</p>
         </div>
       </form>
@@ -115,7 +125,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AgentCommissionLedger from '@/components/common/AgentCommissionLedger.vue'
 import { validAgentRate } from '@/api/ledger'
-import { customerPageSize, subsitesAPI as api, type Subsite, type SubsiteCustomer, type SubsiteDomain, type SubsiteGroup, type SubsiteLedger } from '@/api/subsites'
+import { customerPageSize, subsitesAPI as api, type Subsite, type SubsiteCustomer, type SubsiteDomain, type SubsiteDomainReceipt, type SubsiteGroup, type SubsiteLedger } from '@/api/subsites'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
@@ -137,13 +147,15 @@ const tab = ref<Tab>('brand')
 const busy = ref(false)
 const error = ref('')
 const name = ref('')
+const domainMode = ref<'none' | 'custom'>('none')
+const customDomain = ref('')
 const openingFee = ref<string | null>(null)
 const openingFeeUnavailable = ref(false)
 const paidOpeningAvailable = ref(false)
 const paymentConfirmed = ref(false)
 const domain = ref('')
 const domains = ref<SubsiteDomain[]>([])
-const receipt = ref<Awaited<ReturnType<typeof api.addDomain>> | null>(null)
+const receipt = ref<SubsiteDomainReceipt | null>(null)
 const groups = ref<SubsiteGroup[]>([])
 const page = ref(1)
 const customers = ref<SubsiteCustomer[]>([])
@@ -194,17 +206,21 @@ async function loadQuote() {
 }
 async function run(action: () => Promise<void>) {
   if (busy.value) return
+  const version = accessVersion
   busy.value = true
   error.value = ''
   try {
     await action()
   } catch (e) {
+    if (version !== accessVersion) return
     const status = (e as { status?: number })?.status
     const reason = extractApiErrorCode(e)
     if (reason === 'SITE_OPENING_FEE_CHANGED' || reason === 'SITE_OPENING_FEE_UNAVAILABLE' || reason === 'SITE_PAID_OPENING_UNAVAILABLE') {
       clearQuote()
       error.value = label(reason === 'SITE_OPENING_FEE_CHANGED' ? 'openingFeeChanged' :
         reason === 'SITE_OPENING_FEE_UNAVAILABLE' ? 'openingFeeUnavailable' : 'paidOpeningUnavailable')
+    } else if (reason === 'SITE_DOMAIN_TAKEN') {
+      error.value = label('domainTaken')
     } else {
       if (status === 401 || status === 403 || status === 409 || status === 503 || !site.value) {
         clearQuote()
@@ -258,15 +274,40 @@ function openTab(key: Tab) {
   if (id && key !== tab.value) void run(() => readSite(id, key))
 }
 function create() {
-  if (!canApply.value || !name.value || !canPay.value) return
   const fee = openingFee.value
+  const owner = auth.user?.id
+  const version = accessVersion
+  const custom = domainMode.value === 'custom' ? customDomain.value : undefined
+  if (!owner || fee === null || !canApply.value || !name.value || !canPay.value || custom === '') return
   void run(async () => {
     paymentConfirmed.value = false
-    const created = fee === '0.00' ? await api.create(name.value, 0) : await api.create(name.value, Number(fee), true)
-    ensure(created?.id > 0 && created.owner_user_id === auth.user?.id && created.status === 'pending')
-    name.value = ''
-    await reload(created.id)
+    const created = custom ? await api.create(name.value, Number(fee), fee !== '0.00', custom) :
+      fee === '0.00' ? await api.create(name.value, 0) : await api.create(name.value, Number(fee), true)
+    if (version !== accessVersion || owner !== auth.user?.id) return
+    ensure(created?.id > 0 && created.owner_user_id === owner && created.status === 'pending')
+    const { initial_domain: added, ...current } = created
+    if (custom) {
+      ensure(!!added && added.id > 0 && added.subsite_id === current.id && added.status === 'pending' &&
+        !!added.domain && /^[0-9a-f]{48}$/.test(added.verification_token))
+    }
+    clearOpeningForm()
+    if (custom && added) {
+      // The token is only returned here. Show it without waiting for another read.
+      clearQuote()
+      clearDetails()
+      sites.value = [...(sites.value ?? []), current]
+      site.value = { ...current }
+      tab.value = 'domains'
+      showDomainReceipt(added)
+    } else {
+      await reload(current.id)
+    }
   })
+}
+function clearOpeningForm() {
+  name.value = ''
+  domainMode.value = 'none'
+  customDomain.value = ''
 }
 function saveBrand() {
   const current = site.value
@@ -277,14 +318,17 @@ function saveBrand() {
     app.showSuccess(label('saved'))
   })
 }
+function showDomainReceipt(added: SubsiteDomainReceipt) {
+  receipt.value = added
+  domains.value.push({ id: added.id, subsite_id: added.subsite_id, domain: added.domain, status: added.status })
+}
 function addDomain() {
   const id = site.value?.id
   if (!id || !editable.value || !domain.value || domains.value.length >= 10) return
   void run(async () => {
     const added = await api.addDomain(id, domain.value)
     ensure(added?.subsite_id === id && added.id > 0 && !!added.domain && !!added.verification_token && site.value?.id === id)
-    receipt.value = added
-    domains.value.push({ id: added.id, subsite_id: id, domain: added.domain, status: added.status })
+    showDomainReceipt(added)
     domain.value = ''
   })
 }
@@ -321,11 +365,11 @@ watch([() => auth.user?.id, () => app.cachedPublicSettings?.subsites_enabled], (
   if (enabled === true && userId === previous) return
   accessVersion++
   sites.value = null
-  name.value = ''
+  clearOpeningForm()
   clearQuote()
   clearDetails()
   error.value = label(enabled === true ? 'failed' : 'unavailable')
-})
+}, { flush: 'sync' })
 onBeforeUnmount(() => {
   accessVersion++
   clearQuote()

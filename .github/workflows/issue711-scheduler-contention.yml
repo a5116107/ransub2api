@@ -251,7 +251,7 @@ jobs:
           # The Issue711 fixture resets its own database and default Redis DB.
           docker exec -u postgres "$POSTGRES_CONTAINER" createdb -U postgres regional_live
           go test -race -tags=integration ./internal/repository \
-            -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional|TestSessionLimitCacheSuite$|TestStreamOnlyAccountStorage$|TestWanVideoSettlementReplay$|TestAppOAuth(Postgres|SiteIsolation)$|TestUpstreamPoolListCurrentBindingHTTP$|TestSubsite(OpeningFee|PaidOpening)|TestUsageBillingDirect(DoesNotDebitRefilledBalance|RecoversWithoutReplay)$|TestBillingCacheSuite$|TestMigration(AdminExtensionDrift|Ransub18ReupgradePreservesLateWrites|UpstreamPoolLeavesExistingAccountsUnassigned)$)' \
+            -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional|TestSessionLimitCacheSuite$|TestStreamOnlyAccountStorage$|TestWanVideoSettlementReplay$|TestAppOAuth(Postgres|SiteIsolation)$|TestUpstreamPoolListCurrentBindingHTTP$|TestSubsite(OpeningFee|PaidOpening)|TestMySite(InitialCustomDomain(Concurrent)?|DomainsHTTP)$|TestUsageBillingDirect(DoesNotDebitRefilledBalance|RecoversWithoutReplay)$|TestBillingCacheSuite$|TestMigration(AdminExtensionDrift|Ransub18ReupgradePreservesLateWrites|UpstreamPoolLeavesExistingAccountsUnassigned)$)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/regional-live.log
           if grep -Eq -- '--- SKIP:|no tests to run' ../evidence/regional-live.log; then
             echo 'A skipped regional test is not evidence'
@@ -275,6 +275,9 @@ jobs:
           done
           for test in FundsAndRefund Concurrent; do
             grep -F -- "--- PASS: TestSubsitePaidOpening${test} (" ../evidence/regional-live.log
+          done
+          for test in InitialCustomDomain InitialCustomDomainConcurrent DomainsHTTP; do
+            grep -F -- "--- PASS: TestMySite${test} (" ../evidence/regional-live.log
           done
           for test in reservation_disabled reservation_enabled delete_failed delete_reply_lost commit_reply_lost; do
             grep -F -- "--- PASS: TestUsageBillingDirectDoesNotDebitRefilledBalance/${test} (" ../evidence/regional-live.log

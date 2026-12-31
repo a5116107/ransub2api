@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"net"
 	"net/url"
@@ -71,14 +70,37 @@ func (h *SubsiteHandler) Create(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var name string
-	var fee json.Number
-	var pay bool
-	if !httputil.DecodeFields(c, map[string]any{"site_name": &name, "expected_fee": &fee, "pay_opening_fee": &pay}, "expected_fee", "pay_opening_fee") || (pay && fee == "") {
+	var input service.SubsiteOpeningInput
+	var mode string
+	if !httputil.DecodeFields(c, map[string]any{
+		"site_name": &input.SiteName, "expected_fee": &input.ExpectedFee, "pay_opening_fee": &input.PayOpeningFee,
+		"domain_mode": &mode, "custom_domain": &input.CustomDomain,
+	}, "expected_fee", "pay_opening_fee", "domain_mode", "custom_domain") || (input.PayOpeningFee && input.ExpectedFee == "") {
 		response.BadRequest(c, "Expected site_name; confirming payment requires numeric expected_fee")
 		return
 	}
-	data, err := h.sites.Create(c.Request.Context(), uid, name, fee, pay)
+	switch mode {
+	case "", "none":
+		if input.CustomDomain != "" {
+			response.ErrorFrom(c, service.ErrSubsiteInvalid)
+			return
+		}
+	case "custom":
+		domain, err := service.NormalizeSubsiteDomain(input.CustomDomain)
+		if response.ErrorFrom(c, err) {
+			return
+		}
+		input.CustomDomain = domain
+		input.RequestHost = subsiteRequestHost(c)
+		input.FrontendHost = h.frontendHost
+	default:
+		response.ErrorFrom(c, service.ErrSubsiteInvalid)
+		return
+	}
+	if input.CustomDomain != "" {
+		c.Header("Cache-Control", "private, no-store")
+	}
+	data, err := h.sites.Create(c.Request.Context(), uid, input)
 	if !response.ErrorFrom(c, err) {
 		response.Created(c, data)
 	}
@@ -182,6 +204,11 @@ func (h *SubsiteHandler) Domains(c *gin.Context) {
 	}
 }
 
+func subsiteRequestHost(c *gin.Context) string {
+	host, _ := service.NormalizeSubsiteDomain((&url.URL{Host: c.Request.Host}).Hostname())
+	return host
+}
+
 func (h *SubsiteHandler) AddDomain(c *gin.Context) {
 	uid, id, ok := ownerSite(c)
 	if !ok {
@@ -193,8 +220,7 @@ func (h *SubsiteHandler) AddDomain(c *gin.Context) {
 		return
 	}
 	domain, err := service.NormalizeSubsiteDomain(raw)
-	requestHost, _ := service.NormalizeSubsiteDomain((&url.URL{Host: c.Request.Host}).Hostname())
-	if err != nil || domain == requestHost || domain == h.frontendHost {
+	if err != nil || domain == subsiteRequestHost(c) || domain == h.frontendHost {
 		response.ErrorFrom(c, service.ErrSubsiteInvalid)
 		return
 	}

@@ -3,7 +3,10 @@ package repository
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 
@@ -33,26 +36,50 @@ func (r *subsiteRepository) Domains(ctx context.Context, owner, id int64) ([]ser
 }
 
 func (r *subsiteRepository) AddDomain(ctx context.Context, owner, id int64, raw string) (*service.SubsiteDomain, error) {
-	domain, err := service.NormalizeSubsiteDomain(raw)
-	if err != nil {
-		return nil, err
-	}
 	tx, _, err := r.ownedSite(ctx, owner, id, true)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var count int
-	var api, web string
-	err = tx.QueryRowContext(ctx, `SELECT count(*),
-        COALESCE((SELECT value FROM settings WHERE key='api_base_url'),''),
-        COALESCE((SELECT value FROM settings WHERE key='frontend_url'),'')
-        FROM subsite_domains WHERE subsite_id=$1`, id).Scan(&count, &api, &web)
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM subsite_domains WHERE subsite_id=$1`, id).Scan(&count)
 	if err != nil {
 		return nil, subsiteError(err)
 	}
 	if count >= 10 {
 		return nil, service.ErrSubsiteInvalid
+	}
+	domain, err := customSubsiteDomain(ctx, tx, raw)
+	if err != nil {
+		return nil, err
+	}
+	d, err := insertCustomSubsiteDomain(ctx, tx, id, domain)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, subsiteError(err)
+	}
+	return d, nil
+}
+
+func customSubsiteDomain(ctx context.Context, tx *sql.Tx, raw string, reservedHosts ...string) (string, error) {
+	domain, err := service.NormalizeSubsiteDomain(raw)
+	if err != nil {
+		return "", err
+	}
+	for _, host := range reservedHosts {
+		if domain == host {
+			return "", service.ErrSubsiteInvalid
+		}
+	}
+	var api, web, platform string
+	err = tx.QueryRowContext(ctx, `SELECT
+  COALESCE((SELECT value FROM settings WHERE key='api_base_url' FOR SHARE),''),
+  COALESCE((SELECT value FROM settings WHERE key='frontend_url' FOR SHARE),''),
+  COALESCE((SELECT value FROM settings WHERE key='subsite_platform_domain_suffixes' FOR SHARE),'[]')`).Scan(&api, &web, &platform)
+	if err != nil {
+		return "", subsiteError(err)
 	}
 	for _, base := range []string{api, web} {
 		if base == "" {
@@ -60,24 +87,44 @@ func (r *subsiteRepository) AddDomain(ctx context.Context, owner, id int64, raw 
 		}
 		u, err := url.Parse(strings.TrimSpace(base))
 		if err != nil {
-			return nil, service.ErrSubsiteInvalid
+			return "", service.ErrSubsiteInvalid
 		}
 		host, _ := service.NormalizeSubsiteDomain(u.Hostname())
 		if domain == host {
-			return nil, service.ErrSubsiteInvalid
+			return "", service.ErrSubsiteInvalid
 		}
 	}
+	var suffixes []string
+	if err := json.Unmarshal([]byte(platform), &suffixes); err != nil || suffixes == nil || len(suffixes) > 50 {
+		return "", service.ErrServiceUnavailable
+	}
+	for _, candidate := range suffixes {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		suffix, err := service.NormalizeSubsiteDomain(candidate)
+		if err != nil {
+			return "", service.ErrServiceUnavailable
+		}
+		if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
+			return "", service.ErrSubsiteInvalid
+		}
+	}
+	return domain, nil
+}
+
+func insertCustomSubsiteDomain(ctx context.Context, tx *sql.Tx, id int64, domain string) (*service.SubsiteDomain, error) {
 	var b [24]byte
-	if _, err = rand.Read(b[:]); err != nil {
+	if _, err := rand.Read(b[:]); err != nil {
 		return nil, service.ErrServiceUnavailable.WithCause(err)
 	}
 	d := &service.SubsiteDomain{SubsiteID: id, Domain: domain, VerificationToken: hex.EncodeToString(b[:])}
-	err = tx.QueryRowContext(ctx, `INSERT INTO subsite_domains(subsite_id,domain,verification_token)
-        VALUES($1,$2,$3) RETURNING id,status`, id, domain, d.VerificationToken).Scan(&d.ID, &d.Status)
-	if err != nil {
-		return nil, subsiteError(err)
+	err := tx.QueryRowContext(ctx, `INSERT INTO subsite_domains(subsite_id,domain,verification_token)
+  VALUES($1,$2,$3) ON CONFLICT(domain) DO NOTHING RETURNING id,status`, id, domain, d.VerificationToken).Scan(&d.ID, &d.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrSubsiteDomainTaken
 	}
-	if err = tx.Commit(); err != nil {
+	if err != nil {
 		return nil, subsiteError(err)
 	}
 	return d, nil

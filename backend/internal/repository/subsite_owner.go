@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 
@@ -127,7 +126,8 @@ func (r *subsiteRepository) OpeningConfig(ctx context.Context, owner int64) (ser
 	return service.SubsiteOpeningConfig{OpeningFee: fee.StringFixed(2), PaidOpeningAvailable: true}, nil
 }
 
-func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string, expectedFee json.Number, payOpeningFee bool) (*service.Subsite, error) {
+func (r *subsiteRepository) Create(ctx context.Context, owner int64, opening service.SubsiteOpeningInput) (*service.SubsiteApplication, error) {
+	expectedFee, payOpeningFee := opening.ExpectedFee, opening.PayOpeningFee
 	if payOpeningFee && expectedFee == "" {
 		return nil, service.ErrSubsiteInvalid
 	}
@@ -139,7 +139,7 @@ func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string
 			return nil, service.ErrSubsiteInvalid
 		}
 	}
-	input := service.Subsite{SiteName: name}
+	input := service.Subsite{SiteName: opening.SiteName}
 	if err := input.NormalizeBrand(); err != nil {
 		return nil, err
 	}
@@ -157,6 +157,13 @@ func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string
 			return nil, service.ErrSubsiteConflict
 		}
 		return nil, service.ErrSubsiteOpeningFeeChanged
+	}
+	var domain string
+	if opening.CustomDomain != "" {
+		domain, err = customSubsiteDomain(ctx, tx, opening.CustomDomain, opening.RequestHost, opening.FrontendHost)
+		if err != nil {
+			return nil, err
+		}
 	}
 	charge := !fee.IsZero()
 	amount := fee.StringFixed(2)
@@ -198,13 +205,20 @@ func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string
 	if err != nil {
 		return nil, err
 	}
+	application := &service.SubsiteApplication{Subsite: site}
+	if domain != "" {
+		application.InitialDomain, err = insertCustomSubsiteDomain(ctx, tx, site.ID, domain)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, subsiteError(err)
 	}
 	if charge {
 		invalidateWalletBalance(r.cache, owner)
 	}
-	return site, nil
+	return application, nil
 }
 
 func (r *subsiteRepository) UpdateBrand(ctx context.Context, owner, id int64, s service.Subsite) error {
