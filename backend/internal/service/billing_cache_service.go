@@ -57,7 +57,6 @@ const (
 	cacheWriteRefillBalance cacheWriteKind = iota
 	cacheWriteSetSubscription
 	cacheWriteUpdateSubscriptionUsage
-	cacheWriteDeductBalance
 	cacheWriteUpdateRateLimitUsage
 )
 
@@ -241,12 +240,6 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 					logger.LegacyPrintf("service.billing_cache", "Warning: update subscription cache failed for user %d group %d: %v", task.userID, task.groupID, err)
 				}
 			}
-		case cacheWriteDeductBalance:
-			if s.cache != nil {
-				if err := s.cache.DeductUserBalance(ctx, task.userID, task.amount); err != nil {
-					logger.LegacyPrintf("service.billing_cache", "Warning: deduct balance cache failed for user %d: %v", task.userID, err)
-				}
-			}
 		case cacheWriteUpdateRateLimitUsage:
 			if s.cache != nil {
 				if err := s.cache.UpdateAPIKeyRateLimitUsage(ctx, task.apiKeyID, task.amount); err != nil {
@@ -267,8 +260,6 @@ func cacheWriteKindName(kind cacheWriteKind) string {
 		return "set_subscription"
 	case cacheWriteUpdateSubscriptionUsage:
 		return "update_subscription_usage"
-	case cacheWriteDeductBalance:
-		return "deduct_balance"
 	case cacheWriteUpdateRateLimitUsage:
 		return "update_rate_limit_usage"
 	default:
@@ -388,34 +379,6 @@ func (s *BillingCacheService) getUserBalanceFromDB(ctx context.Context, userID i
 		return 0, fmt.Errorf("get user balance: %w", err)
 	}
 	return user.Balance, nil
-}
-
-// DeductBalanceCache 扣减余额缓存（同步调用）
-func (s *BillingCacheService) DeductBalanceCache(ctx context.Context, userID int64, amount float64) error {
-	if s.cache == nil {
-		return nil
-	}
-	return s.cache.DeductUserBalance(ctx, userID, amount)
-}
-
-// QueueDeductBalance 异步扣减余额缓存
-func (s *BillingCacheService) QueueDeductBalance(userID int64, amount float64) {
-	if s.cache == nil {
-		return
-	}
-	// 队列满时同步回退，避免关键扣减被静默丢弃。
-	if s.enqueueCacheWrite(cacheWriteTask{
-		kind:   cacheWriteDeductBalance,
-		userID: userID,
-		amount: amount,
-	}) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
-	defer cancel()
-	if err := s.DeductBalanceCache(ctx, userID, amount); err != nil {
-		logger.LegacyPrintf("service.billing_cache", "Warning: deduct balance cache fallback failed for user %d: %v", userID, err)
-	}
 }
 
 // InvalidateUserBalance 失效用户余额缓存

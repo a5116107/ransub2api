@@ -89,18 +89,6 @@ var (
 		return 1
 	`)
 
-	deductBalanceScript = redis.NewScript(`
-		redis.call('DEL', KEYS[2])
-		local current = redis.call('GET', KEYS[1])
-		if current == false then
-			return 0
-		end
-		local newVal = tonumber(current) - tonumber(ARGV[1])
-		redis.call('SET', KEYS[1], newVal)
-		redis.call('EXPIRE', KEYS[1], ARGV[2])
-		return 1
-	`)
-
 	updateSubUsageScript = redis.NewScript(`
 		local exists = redis.call('EXISTS', KEYS[1])
 		if exists == 0 then
@@ -186,16 +174,6 @@ func (c *billingCache) StartBalanceRefill(ctx context.Context, userID int64) (st
 
 func (c *billingCache) RefillUserBalance(ctx context.Context, userID int64, permit string, balance float64) error {
 	return refillBalanceScript.Run(ctx, c.rdb, []string{billingBalanceKey(userID), balanceRefillKey(userID)}, permit, balance, jitteredTTL().Milliseconds()).Err()
-}
-
-func (c *billingCache) DeductUserBalance(ctx context.Context, userID int64, amount float64) error {
-	key := billingBalanceKey(userID)
-	_, err := deductBalanceScript.Run(ctx, c.rdb, []string{key, balanceRefillKey(userID)}, amount, int(jitteredTTL().Seconds())).Result()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		log.Printf("Warning: deduct balance cache failed for user %d: %v", userID, err)
-		return err
-	}
-	return nil
 }
 
 func (c *billingCache) InvalidateUserBalance(ctx context.Context, userID int64) error {

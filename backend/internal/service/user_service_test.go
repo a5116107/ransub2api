@@ -325,7 +325,6 @@ func (m *mockBillingCache) RefillUserBalance(context.Context, int64, string, flo
 	panic("unexpected RefillUserBalance call")
 }
 
-func (m *mockBillingCache) DeductUserBalance(context.Context, int64, float64) error { return nil }
 func (m *mockBillingCache) InvalidateUserBalance(_ context.Context, userID int64) error {
 	m.invalidateCallCount.Add(1)
 	m.mu.Lock()

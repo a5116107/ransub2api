@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -384,4 +385,189 @@ func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, pl
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_used FROM api_keys WHERE id=$1`, key.ID).Scan(&quota))
 	require.InDelta(t, 10-expectedTotal, balance, 1e-8)
 	require.InDelta(t, expectedTotal, quota, 1e-8)
+}
+
+type afterDirectUsageCommitRepo struct {
+	*usageBillingRepository
+	afterCommit func(*service.UsageBillingCommand) error
+}
+
+func (r *afterDirectUsageCommitRepo) ApplyUsage(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog) (*service.UsageBillingRecovery, error) {
+	out, err := r.usageBillingRepository.ApplyUsage(ctx, cmd, usage)
+	if err == nil && out != nil && out.Result.Applied {
+		if err := r.afterCommit(cmd); err != nil {
+			return nil, err
+		}
+	}
+	return out, err
+}
+
+// Fault only the balance DEL; GET and subsequent commands remain healthy.
+type directBalanceDELHook struct {
+	userID       int64
+	calls        int
+	failFirst    error
+	executeFirst bool
+	beforeDEL    func()
+}
+
+func (*directBalanceDELHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (*directBalanceDELHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (h *directBalanceDELHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() != "del" || len(cmd.Args()) != 3 || !strings.HasSuffix(fmt.Sprint(cmd.Args()[1]), billingBalanceKey(h.userID)) || !strings.HasSuffix(fmt.Sprint(cmd.Args()[2]), balanceRefillKey(h.userID)) {
+			return next(ctx, cmd)
+		}
+		h.calls++
+		if h.beforeDEL != nil {
+			h.beforeDEL()
+		}
+		if h.calls != 1 || h.failFirst == nil {
+			return next(ctx, cmd)
+		}
+		if h.executeFirst {
+			if err := next(ctx, cmd); err != nil {
+				return err
+			}
+		}
+		return h.failFirst
+	}
+}
+
+func TestUsageBillingDirectDoesNotDebitRefilledBalance(t *testing.T) {
+	for _, tc := range []struct {
+		name                                     string
+		enabled, failDEL, executeDEL, lostCommit bool
+	}{
+		{name: "reservation_disabled"},
+		{name: "reservation_enabled", enabled: true},
+		{name: "delete_failed", failDEL: true},
+		{name: "delete_reply_lost", failDEL: true, executeDEL: true},
+		{name: "commit_reply_lost", lostCommit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db, client := newBillingAuditDatabase(t)
+			user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@test.invalid", PasswordHash: "fixture", Balance: 1})
+			group := &service.Group{Name: "direct-refill", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}
+			price := .25
+			group.ModelPricing = []service.ChannelModelPricing{{Platform: service.PlatformOpenAI, Models: []string{"gpt-5.1"}, BillingMode: service.BillingModeToken, InputPrice: &price}}
+			groups := NewGroupRepository(client, db)
+			require.NoError(t, groups.Create(ctx, group))
+			key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, GroupID: &group.ID, Key: uuid.NewString(), Name: "direct-refill"})
+			key.Group = group
+			account := mustCreateAccount(t, client, &service.Account{Name: "direct-refill", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey})
+			cfg := &config.Config{}
+			cfg.Default.RateMultiplier, cfg.Runtime.Role = 1, config.RuntimeRoleGateway
+			cfg.Billing.InflightReservation.Enabled = tc.enabled
+			cfg.Billing.InflightReservation.TTLSeconds = 60
+			users := NewUserRepository(client, db)
+			rdb := testRedis(t)
+			cache := &billingCache{rdb: rdb}
+			lost := errors.New("simulated lost settlement response")
+			del := &directBalanceDELHook{userID: user.ID, executeFirst: tc.executeDEL}
+			if tc.failDEL {
+				del.failFirst = lost
+			}
+			rdb.AddHook(del)
+			settling := service.NewBillingCacheService(cache, users, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(settling.Stop)
+			refilling := service.NewBillingCacheService(cache, users, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(refilling.Stop)
+			commits := 0
+			repo := &afterDirectUsageCommitRepo{usageBillingRepository: assertions.Type[*usageBillingRepository](t, NewUsageBillingRepository(nil, db)), afterCommit: func(cmd *service.UsageBillingCommand) error {
+				commits++
+				require.Equal(t, .25, cmd.BalanceCost)
+				// Simulate a second gateway loading after the SQL commit but before
+				// the first gateway has finished its Redis side effects.
+				balance, err := refilling.GetUserBalance(ctx, user.ID)
+				require.NoError(t, err)
+				require.Equal(t, .75, balance)
+				refilling.Stop()
+				balance, err = cache.GetUserBalance(ctx, user.ID)
+				require.NoError(t, err)
+				require.Equal(t, .75, balance)
+				if tc.failDEL || tc.lostCommit {
+					require.NoError(t, cache.SetUserBalance(ctx, user.ID, 1))
+				}
+				if tc.lostCommit {
+					return lost
+				}
+				return nil
+			}}
+			billing := service.NewBillingService(cfg, nil)
+			channels := service.NewChannelService(NewChannelRepository(db), groups, nil, nil, nil)
+			svc := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), repo, users, nil, nil, nil, cfg, nil, nil, billing, nil, settling, nil, &service.DeferredService{}, nil, nil, service.NewModelPricingResolver(channels, billing), channels, nil, nil, nil)
+			t.Cleanup(svc.StopOpenAICodexTicketHarvester)
+			input := &service.OpenAIRecordUsageInput{Result: &service.OpenAIForwardResult{RequestID: uuid.NewString(), Model: "gpt-5.1", Usage: service.OpenAIUsage{InputTokens: 1}}, User: user, APIKey: key, Account: account}
+			if tc.enabled {
+				require.NoError(t, cache.SetUserBalance(ctx, user.ID, 1))
+				first, err := settling.ReserveInflight(ctx, user, group, nil, .25)
+				require.NoError(t, err)
+				t.Cleanup(first.HandlerDone)
+				other, err := settling.ReserveInflight(ctx, user, group, nil, .25)
+				require.NoError(t, err)
+				t.Cleanup(other.HandlerDone)
+				taskDone := first.Acquire()
+				t.Cleanup(taskDone)
+				first.HandlerDone()
+				require.EqualValues(t, 2, inflightCount(t, cache, user.ID))
+				require.NoError(t, cache.InvalidateUserBalance(ctx, user.ID))
+				del.calls = 0
+				del.beforeDEL = func() { require.EqualValues(t, 2, inflightCount(t, cache, user.ID)) }
+				require.NoError(t, svc.RecordUsage(ctx, input))
+				taskDone()
+				require.EqualValues(t, 1, inflightCount(t, cache, user.ID))
+				del.beforeDEL = nil
+			} else if tc.lostCommit {
+				require.ErrorIs(t, svc.RecordUsage(ctx, input), lost)
+				require.Zero(t, del.calls)
+			} else {
+				require.NoError(t, svc.RecordUsage(ctx, input), "confirmed SQL charge is not a failed bill")
+			}
+			if (tc.failDEL && !tc.executeDEL) || tc.lostCommit {
+				stale, err := cache.GetUserBalance(ctx, user.ID)
+				require.NoError(t, err)
+				require.Equal(t, 1.0, stale, "failed or absent DEL leaves stale cache until replay")
+			} else {
+				_, err := cache.GetUserBalance(ctx, user.ID)
+				require.ErrorIs(t, err, redis.Nil)
+			}
+			require.NoError(t, svc.RecordUsage(ctx, input))
+			require.Equal(t, 1, commits)
+			wantInvalidations := 2
+			if tc.lostCommit {
+				wantInvalidations = 1
+			}
+			require.Equal(t, wantInvalidations, del.calls)
+			if !tc.enabled && !tc.failDEL && !tc.lostCommit {
+				t.Run("fingerprint_conflict_keeps_balance_cache", func(t *testing.T) {
+					require.NoError(t, cache.SetUserBalance(ctx, user.ID, .75))
+					changed := *input
+					changedResult := *input.Result
+					changedResult.Usage.InputTokens++
+					changed.Result = &changedResult
+					require.ErrorIs(t, svc.RecordUsage(ctx, &changed), service.ErrUsageBillingRequestConflict)
+					require.Equal(t, wantInvalidations, del.calls)
+					balance, err := cache.GetUserBalance(ctx, user.ID)
+					require.NoError(t, err)
+					require.Equal(t, .75, balance)
+				})
+			}
+			var stored float64
+			var usages int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, user.ID).Scan(&stored))
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs WHERE api_key_id=$1`, key.ID).Scan(&usages))
+			require.Equal(t, .75, stored)
+			require.Equal(t, 1, usages)
+			settling.Stop()
+			reading := service.NewBillingCacheService(cache, users, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(reading.Stop)
+			balance, err := reading.GetUserBalance(ctx, user.ID)
+			require.NoError(t, err)
+			require.Equal(t, .75, balance, "already-refilled committed balance must not be debited again")
+		})
+	}
 }

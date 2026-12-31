@@ -192,6 +192,13 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 				}
 			}
 			finalizePostUsageBilling(finalizeCtx, p, deps, &recovered.Result)
+		} else if recovered != nil && recovered.Settled && cmd.TeamID == nil && cmd.BalanceCost > 0 {
+			// An exact replay confirmed canonical usage. Repair its balance
+			// cache even if the original commit or DEL response was lost.
+			// Do not rerun financial, quota or notification side effects.
+			finalizeCtx, cancel := detachedBillingContext(ctx)
+			defer cancel()
+			invalidateBalanceAfterUsage(finalizeCtx, deps.billingCacheService, cmd.UserID)
 		}
 	} else {
 		auth, _ := p.APIKeyService.(APIKeyAuthCacheInvalidator)

@@ -12,7 +12,6 @@ import (
 )
 
 type billingCacheWorkerStub struct {
-	balanceUpdates      int64
 	subscriptionUpdates int64
 }
 
@@ -21,7 +20,6 @@ func (b *billingCacheWorkerStub) GetUserBalance(ctx context.Context, userID int6
 }
 
 func (b *billingCacheWorkerStub) SetUserBalance(ctx context.Context, userID int64, balance float64) error {
-	atomic.AddInt64(&b.balanceUpdates, 1)
 	return nil
 }
 
@@ -33,11 +31,6 @@ func (b *billingCacheWorkerStub) RefillUserBalance(context.Context, int64, strin
 	panic("unexpected RefillUserBalance call")
 }
 
-func (b *billingCacheWorkerStub) DeductUserBalance(ctx context.Context, userID int64, amount float64) error {
-	atomic.AddInt64(&b.balanceUpdates, 1)
-	return nil
-}
-
 func (b *billingCacheWorkerStub) InvalidateUserBalance(ctx context.Context, userID int64) error {
 	return nil
 }
@@ -47,7 +40,6 @@ func (b *billingCacheWorkerStub) GetSubscriptionCache(ctx context.Context, userI
 }
 
 func (b *billingCacheWorkerStub) SetSubscriptionCache(ctx context.Context, userID, groupID int64, data *SubscriptionCacheData) error {
-	atomic.AddInt64(&b.subscriptionUpdates, 1)
 	return nil
 }
 
@@ -111,15 +103,9 @@ func TestBillingCacheServiceQueueHighLoad(t *testing.T) {
 
 	start := time.Now()
 	for i := 0; i < cacheWriteBufferSize*2; i++ {
-		svc.QueueDeductBalance(1, 1)
+		svc.QueueUpdateSubscriptionUsage(1, 2, 1.5)
 	}
 	require.Less(t, time.Since(start), 2*time.Second)
-
-	svc.QueueUpdateSubscriptionUsage(1, 2, 1.5)
-
-	require.Eventually(t, func() bool {
-		return atomic.LoadInt64(&cache.balanceUpdates) > 0
-	}, 2*time.Second, 10*time.Millisecond)
 
 	require.Eventually(t, func() bool {
 		return atomic.LoadInt64(&cache.subscriptionUpdates) > 0
@@ -132,9 +118,10 @@ func TestBillingCacheServiceEnqueueAfterStopReturnsFalse(t *testing.T) {
 	svc.Stop()
 
 	enqueued := svc.enqueueCacheWrite(cacheWriteTask{
-		kind:   cacheWriteDeductBalance,
-		userID: 1,
-		amount: 1,
+		kind:    cacheWriteUpdateSubscriptionUsage,
+		groupID: 2,
+		userID:  1,
+		amount:  1,
 	})
 	require.False(t, enqueued)
 }

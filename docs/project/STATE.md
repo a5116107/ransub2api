@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-40项26完。441报价确认已验；续普通扣费缓存与预留顺序。
+40项26完。普通扣费消除双减；续跨副本失效与无人重放恢复。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务（65%）
@@ -86,7 +86,7 @@
 |441 账号仅流式|done|重选/会话/退避、HTTP、PG、Redis、UI过|
 |S32-04|in_progress|排空/提交/唯一席/Live/重选/时钟过；待资格/独占/失租/池写/结算|
 |S32-04 终检/池锁/清单|done|HTTP、暂停、百池/区域批读、删除恢复、歧义线路、普通误释放过；115/18/34|
-|S32-05|in_progress|占款/去重、合成账回放过；待扣费缓存/释放顺序、实支/正式包|
+|S32-05|in_progress|双减/释放/精确重放过；待失效恢复、实支/正式包|
 |S32-05 千问报价|done|状态/内容复用原价、重放单扣、分站拒绝零账；PG37过|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
 |S32-07|in_progress|PR22草稿；候选待专项/必检/独立审批及上线|

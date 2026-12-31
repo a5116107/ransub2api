@@ -177,10 +177,8 @@ func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *bill
 		if cost.ActualCost > 0 {
 			if err := deps.userRepo.DeductBalance(billingCtx, p.User.ID, cost.ActualCost); err != nil {
 				slog.Error("deduct balance failed", "user_id", p.User.ID, "error", err)
-			} else if deps.billingCacheService != nil {
-				if err := deps.billingCacheService.InvalidateUserBalance(billingCtx, p.User.ID); err != nil {
-					slog.Warn("invalidate balance cache after legacy deduction failed", "user_id", p.User.ID, "error", err)
-				}
+			} else {
+				invalidateBalanceAfterUsage(billingCtx, deps.billingCacheService, p.User.ID)
 			}
 		}
 	}
@@ -509,7 +507,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 			deps.billingCacheService.QueueUpdateSubscriptionUsage(p.User.ID, *p.APIKey.GroupID, p.Cost.ActualCost)
 		}
 	} else if p.Cost.ActualCost > 0 && p.User != nil && (p.APIKey == nil || p.APIKey.TeamID == nil) {
-		syncBalanceCacheAfterDeduction(ctx, p, deps, result)
+		invalidateBalanceAfterUsage(ctx, deps.billingCacheService, p.User.ID)
 	}
 
 	if p.Cost.ActualCost > 0 && p.APIKey != nil && p.APIKey.HasRateLimits() && deps.billingCacheService != nil {
@@ -567,36 +565,16 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	}
 }
 
-func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
-	if p == nil || p.Cost == nil || p.User == nil || deps == nil || deps.billingCacheService == nil {
+// Only invalidate after the SQL write: another gateway may already have
+// refilled the committed balance. A Redis delta would debit it a second time.
+// Do this before the billing task returns and releases its reservation reference.
+func invalidateBalanceAfterUsage(ctx context.Context, cache *BillingCacheService, userID int64) {
+	if cache == nil {
 		return
 	}
-	if result != nil && result.BalanceQueued {
-		_ = deps.billingCacheService.InvalidateUserBalance(ctx, p.User.ID)
-		return
-	}
-	if result != nil && (result.AutoCreditIssued || result.NewBalance != nil && deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance)) {
-		if err := deps.billingCacheService.InvalidateUserBalance(ctx, p.User.ID); err != nil {
-			slog.Warn("invalidate balance cache after exhausted deduction failed",
-				"user_id", p.User.ID,
-				"new_balance", *result.NewBalance,
-				"balance_overdrafted", result.BalanceOverdrafted,
-				"error", err,
-			)
-		}
-		return
-	}
-	if deps.billingCacheService.InflightReservationEnabled() {
-		// 在途预留开启时同步扣减余额缓存：计费任务结束后才会释放预留，
-		// 必须保证此时准入读取的缓存余额已反映本次扣费，否则释放与扣减之间
-		// 仍存在「在途=0 且余额未扣」的窗口。本函数运行在计费 worker 中，不在请求热路径。
-		err := deps.billingCacheService.DeductBalanceCache(ctx, p.User.ID, p.Cost.ActualCost)
-		if err == nil {
-			return
-		}
-		logger.LegacyPrintf("service.gateway", "Warning: sync deduct balance cache failed for user %d, falling back to queue: %v", p.User.ID, err)
-	}
-	deps.billingCacheService.QueueDeductBalance(p.User.ID, p.Cost.ActualCost)
+	// BillingCacheService logs the failure. A cache error cannot undo SQL or
+	// justify returning a failed debit to the caller after a confirmed commit.
+	_ = cache.InvalidateUserBalance(ctx, userID)
 }
 
 // notifyBalanceLow sends balance low notification after deduction.

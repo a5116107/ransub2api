@@ -59,10 +59,10 @@ func TestBalanceRefillPermitExpiryAndInvalidation(t *testing.T) {
 	permit, err := cache.StartBalanceRefill(ctx, userID)
 	require.NoError(t, err)
 	require.NotEmpty(t, permit)
-	require.NoError(t, cache.DeductUserBalance(ctx, userID, 1)) // no cache key to deduct from
+	require.NoError(t, cache.InvalidateUserBalance(ctx, userID)) // no balance key, but a refill is in progress
 	require.NoError(t, cache.RefillUserBalance(ctx, userID, permit, 10))
 	_, err = cache.GetUserBalance(ctx, userID)
-	require.ErrorIs(t, err, redis.Nil, "a debit on a cache miss still revokes the pending refill")
+	require.ErrorIs(t, err, redis.Nil, "an invalidation on a cache miss still revokes the pending refill")
 }
 
 func inflightCount(t *testing.T, cache *billingCache, userID int64) int64 {
@@ -325,9 +325,9 @@ func TestInflightReservation_ScriptErrorSurfaces(t *testing.T) {
 	_ = rdb.Close()
 }
 
-// 回归：原实现在 handler 返回时即释放预留，而计费（RecordUsage → 余额缓存扣减）是异步的，
+// 回归：原实现在 handler 返回时即释放预留，而计费（RecordUsage → 余额缓存失效）是异步的，
 // 窗口内的顺序请求看到「在途=0 且余额未扣」全部放行（余额 $1、5×$0.9 → -4.40）。
-// 现在预留由计费任务在余额缓存扣减之后才释放。
+// 现在预留由计费任务在余额缓存失效之后才释放。
 func TestInflightReservation_SequentialInBillingWindowAdmitsOnlyWhatBalanceCovers(t *testing.T) {
 	_, cache, svc := newInflightTestEnv(t, true, 60)
 	ctx := context.Background()
@@ -347,7 +347,7 @@ func TestInflightReservation_SequentialInBillingWindowAdmitsOnlyWhatBalanceCover
 		taskDone := res.Acquire() // handler submits the async billing task
 		res.HandlerDone()         // handler returns before billing lands
 		pendingBilling = append(pendingBilling, func() {
-			require.NoError(t, cache.DeductUserBalance(ctx, user.ID, cost))
+			require.NoError(t, cache.InvalidateUserBalance(ctx, user.ID))
 			taskDone()
 		})
 	}
@@ -356,9 +356,8 @@ func TestInflightReservation_SequentialInBillingWindowAdmitsOnlyWhatBalanceCover
 	for _, bill := range pendingBilling {
 		bill()
 	}
-	bal, err := cache.GetUserBalance(ctx, user.ID)
-	require.NoError(t, err)
-	require.InDelta(t, 0.1, bal, 1e-9)
+	_, err := cache.GetUserBalance(ctx, user.ID)
+	require.ErrorIs(t, err, redis.Nil)
 	require.Equal(t, int64(0), inflightCount(t, cache, user.ID))
 }
 

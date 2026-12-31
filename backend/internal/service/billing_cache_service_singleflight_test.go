@@ -35,10 +35,6 @@ func (s *billingCacheMissStub) RefillUserBalance(context.Context, int64, string,
 	return nil
 }
 
-func (s *billingCacheMissStub) DeductUserBalance(ctx context.Context, userID int64, amount float64) error {
-	return nil
-}
-
 func (s *billingCacheMissStub) InvalidateUserBalance(ctx context.Context, userID int64) error {
 	return nil
 }

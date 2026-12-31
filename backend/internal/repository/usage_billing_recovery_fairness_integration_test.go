@@ -40,10 +40,6 @@ func (c *fairnessBillingCache) DeleteUserPlatformQuotaCache(_ context.Context, u
 	return nil
 }
 
-func (*fairnessBillingCache) DeductUserBalance(context.Context, int64, float64) error {
-	panic("durable recovery must invalidate cache, never replay a monetary delta")
-}
-
 func startFairnessRecovery(t *testing.T, repo *usageBillingRepository, cache *service.BillingCacheService) (*service.UsageRecordWorkerPool, *admissionRecoveryObserver) {
 	t.Helper()
 	observer := &admissionRecoveryObserver{
