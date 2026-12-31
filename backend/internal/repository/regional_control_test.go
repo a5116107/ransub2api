@@ -26,9 +26,46 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/regional/control"
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/regional/video"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRegionalSlotLeaseBatchSingleQuery(t *testing.T) {
+	ctx := t.Context()
+	for _, local := range []bool{false, true} {
+		t.Run(fmt.Sprintf("local=%t", local), func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			c := &regionalConcurrencyCache{}
+			if local {
+				c.local = &slots.Local{DB: db, Region: "us"}
+			} else {
+				c.primary = NewRegionalSlotAuthority(db)
+			}
+			ids := make([]int64, 100)
+			for i := range ids {
+				ids[i] = int64(i + 1)
+			}
+			empty, err := c.GetAccountConcurrencyBatch(ctx, nil)
+			require.NoError(t, err)
+			require.Empty(t, empty)
+			mock.ExpectQuery("FROM regional_").WillReturnRows(sqlmock.NewRows([]string{"resource_id", "used"}).AddRow(100, 3))
+			counts, err := service.NewConcurrencyService(c).GetAccountConcurrencySnapshot(ctx, ids)
+			require.NoError(t, err)
+			require.Len(t, counts, 100)
+			require.Equal(t, 3, counts[100])
+			require.Zero(t, counts[1])
+			mock.ExpectQuery("FROM regional_").WillReturnRows(sqlmock.NewRows([]string{"resource_id", "used"}).
+				AddRow(100, 3).AddRow(99, 1).RowError(1, context.Canceled))
+			counts, err = c.GetAccountConcurrencyBatch(ctx, ids)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Nil(t, counts)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
 
 func TestRegionalControlSlotLifetimeUsesAuthorityClock(t *testing.T) {
 	_, _, client, _ := regionalControlTLS(t)

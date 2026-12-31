@@ -1738,6 +1738,31 @@ func (c *concurrencyCache) GetAccountWaitingCount(ctx context.Context, accountID
 	return val, nil
 }
 
+// Regional admission uses SQL for occupancy. Only read Redis wait counters;
+// do not touch the regular account or Live slot sets.
+func (c *concurrencyCache) accountWaitCounts(ctx context.Context, ids []int64) (map[int64]int, error) {
+	pipe := c.rdb.Pipeline()
+	cmds := make(map[int64]*redis.StringCmd, len(ids))
+	for _, id := range ids {
+		if cmds[id] == nil {
+			cmds[id] = pipe.Get(ctx, accountWaitKey(id))
+		}
+	}
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	waits := make(map[int64]int, len(cmds))
+	for id, cmd := range cmds {
+		// A missing earlier key can mask a later error in Exec.
+		n, err := cmd.Int()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return nil, fmt.Errorf("account %d waiting count: %w", id, err)
+		}
+		waits[id] = n
+	}
+	return waits, nil
+}
+
 func (c *concurrencyCache) GetAccountsLoadBatch(ctx context.Context, accounts []service.AccountWithConcurrency) (map[int64]*service.AccountLoadInfo, error) {
 	if len(accounts) == 0 {
 		return map[int64]*service.AccountLoadInfo{}, nil

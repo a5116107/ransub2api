@@ -42,6 +42,63 @@ func slotLeaseFixture(t *testing.T) (*slots.Primary, *slots.Local, slots.Grant) 
 	})
 	return p, l, grant
 }
+
+func TestRegionalSlotLeaseBatchUsage(t *testing.T) {
+	ctx := t.Context()
+	p, l, g := slotLeaseFixture(t)
+	id := g.Resource.ID
+	require.NoError(t, p.Issue(ctx, g))
+	require.NoError(t, l.Install(ctx, g))
+	ok, err := p.Acquire(ctx, g.Resource, "primary", 0)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = l.Acquire(ctx, g.LeaseID, "local")
+	require.NoError(t, err)
+	require.True(t, ok)
+	rdb := testRedis(t)
+	base := NewConcurrencyCache(rdb, 15, 30)
+	for _, tc := range []struct {
+		primary *slots.Primary
+		local   *slots.Local
+		want    int
+	}{{p, nil, 3}, {nil, l, 1}, {nil, &slots.Local{DB: l.DB, Region: "other"}, 0}} {
+		cache, err := NewRegionalConcurrencyCache(base, tc.primary, tc.local)
+		require.NoError(t, err)
+		loads, err := cache.GetUsersLoadBatch(ctx, []service.UserWithConcurrency{{ID: id, MaxConcurrency: 1}, {ID: -1}, {ID: id, MaxConcurrency: 4}})
+		require.NoError(t, err)
+		require.Equal(t, tc.want, loads[id].CurrentConcurrency)
+		require.Equal(t, tc.want*25, loads[id].LoadRate)
+		require.Zero(t, loads[-1].CurrentConcurrency)
+	}
+	c := &regionalConcurrencyCache{ConcurrencyCache: base, primary: p}
+	account := newUserLiveLoadAccount(t, 4)
+	acquireUserLiveLoadResource(t, c, "account", account, "batch-account")
+	t.Cleanup(func() {
+		require.NoError(t, c.ReleaseAccountSlot(context.Background(), account, "batch-account"))
+		_, err := integrationDB.Exec(`DELETE FROM regional_primary_slots WHERE kind='account' AND resource_id=$1 AND released`, account)
+		require.NoError(t, err)
+		_, err = integrationDB.Exec(`DELETE FROM regional_slot_budgets WHERE kind='account' AND resource_id=$1 AND primary_used=0 AND granted=0`, account)
+		require.NoError(t, err)
+	})
+	accounts := []service.AccountWithConcurrency{{ID: -1}, {ID: account, MaxConcurrency: 4}}
+	require.NoError(t, rdb.Set(ctx, accountWaitKey(account), 2, 0).Err())
+	loads, err := c.GetAccountsLoadBatch(ctx, accounts)
+	require.NoError(t, err)
+	require.Equal(t, 1, loads[account].CurrentConcurrency)
+	require.Equal(t, 2, loads[account].WaitingCount)
+	require.Equal(t, 75, loads[account].LoadRate)
+	require.Zero(t, loads[-1].LoadRate)
+	require.NoError(t, rdb.Del(ctx, accountWaitKey(account)).Err())
+	require.NoError(t, rdb.HSet(ctx, accountWaitKey(account), "field", "wrong-type").Err())
+	loads, err = c.GetAccountsLoadBatch(ctx, accounts)
+	require.ErrorContains(t, err, "WRONGTYPE")
+	require.Nil(t, loads)
+	require.NoError(t, rdb.Del(ctx, accountWaitKey(account)).Err())
+	loads, err = c.GetAccountsLoadBatch(ctx, accounts)
+	require.NoError(t, err)
+	require.Equal(t, 25, loads[account].LoadRate)
+}
+
 func TestRegionalSlotLeaseSharedPoolPrimaryAndUSCannotOversubscribe(t *testing.T) {
 	ctx := context.Background()
 	p, l, g := slotLeaseFixture(t)

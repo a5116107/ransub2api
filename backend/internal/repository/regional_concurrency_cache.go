@@ -135,15 +135,10 @@ func (c *regionalConcurrencyCache) CountUpstreamPools(ctx context.Context, ids [
 	return c.primary.CountUpstreamPools(ctx, ids)
 }
 func (c *regionalConcurrencyCache) counts(ctx context.Context, kind string, ids []int64) (map[int64]int, error) {
-	out := make(map[int64]int, len(ids))
-	for _, id := range ids {
-		n, err := c.count(ctx, kind, id)
-		if err != nil {
-			return nil, err
-		}
-		out[id] = n
+	if c.primary != nil {
+		return c.primary.CountBatch(ctx, kind, ids)
 	}
-	return out, nil
+	return c.local.CountBatch(ctx, kind, ids)
 }
 func (c *regionalConcurrencyCache) GetAPIKeyConcurrencyBatch(ctx context.Context, ids []int64) (map[int64]int, error) {
 	out, err := c.counts(ctx, "api_key", ids)
@@ -215,14 +210,34 @@ func (c *regionalConcurrencyCache) ReleaseOpenAIWSIngressLease(ctx context.Conte
 }
 func (c *regionalConcurrencyCache) GetAccountsLoadBatch(ctx context.Context, accounts []service.AccountWithConcurrency) (map[int64]*service.AccountLoadInfo, error) {
 	out := make(map[int64]*service.AccountLoadInfo, len(accounts))
-	for _, a := range accounts {
-		n, err := c.GetAccountConcurrency(ctx, a.ID)
+	if len(accounts) == 0 {
+		return out, nil
+	}
+	ids := make([]int64, len(accounts))
+	for i, a := range accounts {
+		ids[i] = a.ID
+	}
+	counts, err := c.GetAccountConcurrencyBatch(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	var waits map[int64]int
+	if reader, ok := c.ConcurrencyCache.(interface {
+		accountWaitCounts(context.Context, []int64) (map[int64]int, error)
+	}); ok {
+		waits, err = reader.accountWaitCounts(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
-		waiting, err := c.GetAccountWaitingCount(ctx, a.ID)
-		if err != nil {
-			return nil, err
+	}
+	for _, a := range accounts {
+		n := counts[a.ID]
+		waiting, ok := waits[a.ID]
+		if !ok {
+			waiting, err = c.GetAccountWaitingCount(ctx, a.ID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		rate := 0
 		if a.MaxConcurrency > 0 {
@@ -236,7 +251,11 @@ func (c *regionalConcurrencyCache) GetUsersLoadBatch(ctx context.Context, users 
 	if len(users) == 0 {
 		return map[int64]*service.UserLoadInfo{}, nil
 	}
-	before, err := c.userLiveLoadSnapshot(ctx, users)
+	ids := make([]int64, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	before, err := c.userLiveLoadSnapshot(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -270,11 +289,19 @@ func (c *regionalConcurrencyCache) GetUsersLoadBatch(ctx context.Context, users 
 	if err != nil {
 		return nil, err
 	}
-	for _, u := range users {
-		n, err := c.count(ctx, "user", u.ID)
-		if err != nil {
-			return nil, err
+	counts, err := c.counts(ctx, "user", ids)
+	if err != nil {
+		return nil, err
+	}
+	// The Redis result is keyed by user; add SQL/Live occupancy just once,
+	// using the last limit for repeated IDs, as the Redis reader does.
+	for i := len(users) - 1; i >= 0; i-- {
+		u := users[i]
+		n, pending := counts[u.ID]
+		if !pending {
+			continue
 		}
+		delete(counts, u.ID)
 		if out[u.ID] == nil {
 			return nil, errors.New("regional user statistics incomplete")
 		}
@@ -286,7 +313,7 @@ func (c *regionalConcurrencyCache) GetUsersLoadBatch(ctx context.Context, users 
 	}
 	// Detect inserts, migration, refresh, close and abort across Redis sampling.
 	// A changed/expired proof is unknown, never an authoritative zero/double count.
-	after, err := c.userLiveLoadSnapshot(ctx, users)
+	after, err := c.userLiveLoadSnapshot(ctx, ids)
 	if err != nil {
 		return nil, err
 	}

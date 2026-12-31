@@ -62,7 +62,7 @@ jobs:
             backend/internal/handler/openai_admission_retry_test.go \
             backend/internal/repository/{http_upstream,http_upstream_pre_request_retry,upstream_key_concurrency}_test.go \
             backend/internal/service/scheduler_snapshot_retired_group_batch_test.go \
-            backend/internal/repository/{integration_harness,regional_admission*,regional_cutover*,regional_slot_lease*,migrations_check_integration,user_live_load*,upstream_pools_http_integration}_test.go > evidence/tests.sha256
+            backend/internal/repository/{integration_harness,regional_control,regional_admission*,regional_cutover*,regional_slot_lease*,migrations_check_integration,user_live_load*,upstream_pools_http_integration}_test.go > evidence/tests.sha256
           go version | tee evidence/toolchain.txt
       - name: Restore exact defective production blob in isolated RED job
         if: matrix.mode != 'green'
@@ -124,12 +124,13 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -tags=unit ./internal/service ./internal/repository ./internal/handler ./internal/server/routes \
-            -run '^(TestUpstreamPoolListRegisteredRoute$|TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestProcurementPolicyHTTPWaitAndRetry|TestProcurementAdapterFinalAdmission|TestExcelBPSForwardRechecksAfterAttachmentOrRejection|TestOpenAIInitialAdmissionStopsRedirectReplay|TestHTTPUpstreamDoCanDisableRedirectsPerRequest|TestIsGrokCLIAccessDeniedFallbackCandidate|TestOpenAIHTTPBillingTargetCompatibility|TestOpenAIPreRequestRetry|TestUpstreamKeyFinalHTTPAdmissionGuard|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
+            -run '^(TestUpstreamPoolListRegisteredRoute$|TestRegionalSlotLeaseBatchSingleQuery$|TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestProcurementPolicyHTTPWaitAndRetry|TestProcurementAdapterFinalAdmission|TestExcelBPSForwardRechecksAfterAttachmentOrRejection|TestOpenAIInitialAdmissionStopsRedirectReplay|TestHTTPUpstreamDoCanDisableRedirectsPerRequest|TestIsGrokCLIAccessDeniedFallbackCandidate|TestOpenAIHTTPBillingTargetCompatibility|TestOpenAIPreRequestRetry|TestUpstreamKeyFinalHTTPAdmissionGuard|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/unit-green.log
           if grep -Eq 'no tests to run|--- SKIP:' ../evidence/unit-green.log; then
             echo 'Skipped or missing unit tests are not evidence'
             exit 1
           fi
+          grep -F -- '--- PASS: TestRegionalSlotLeaseBatchSingleQuery (' ../evidence/unit-green.log
           grep -F -- '--- PASS: TestUpstreamPoolListRegisteredRoute/100_pools_sharing_accounts (' ../evidence/unit-green.log
           for name in revoked unavailable cancelled after_send proxy_retry transport_wait meter_started changed_model approved_model one_shot; do
             grep -F -- "--- PASS: TestProcurementPolicyHTTPWaitAndRetry/$name (" ../evidence/unit-green.log
@@ -237,6 +238,7 @@ jobs:
             exit 1
           fi
           test "$(grep -Ec '^--- PASS: Test(RegionalAdmission|RegionalSlotLease|UserLiveLoadRegional)' ../evidence/regional-live.log)" -ge 28
+          grep -F -- '--- PASS: TestRegionalSlotLeaseBatchUsage (' ../evidence/regional-live.log
           grep -F -- '--- PASS: TestRegionalSlotLeaseRejectsFutureGrant (' ../evidence/regional-live.log
           grep -F -- '--- PASS: TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait' ../evidence/regional-live.log
           grep -F -- '--- PASS: TestUpstreamPoolListCurrentBindingHTTP' ../evidence/regional-live.log

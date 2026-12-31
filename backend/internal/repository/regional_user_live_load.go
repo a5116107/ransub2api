@@ -48,11 +48,7 @@ type userLiveLoadSnapshotRow struct {
 	Fresh    bool
 }
 
-func (c *regionalConcurrencyCache) userLiveLoadSnapshot(ctx context.Context, users []service.UserWithConcurrency) ([]userLiveLoadSnapshotRow, error) {
-	ids := make([]int64, len(users))
-	for i, user := range users {
-		ids[i] = user.ID
-	}
+func (c *regionalConcurrencyCache) userLiveLoadSnapshot(ctx context.Context, ids []int64) ([]userLiveLoadSnapshotRow, error) {
 	rows, err := c.database().QueryContext(ctx, `SELECT lease_id,xmin::text,identity::text,state,
 (identity->>'UserID')::bigint,identity->>'UserRequestID',
 COALESCE((identity->>'_user_stats_expires_at')::numeric>extract(epoch FROM clock_timestamp()),false)

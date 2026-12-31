@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"github.com/lib/pq"
 )
 
 type Local struct {
@@ -349,18 +351,54 @@ func (l *Local) ReleaseResourceTx(ctx context.Context, tx *sql.Tx, r Resource, r
 	return l.ReleaseTx(ctx, tx, id, request)
 }
 
-func (l *Local) Count(ctx context.Context, r Resource) (int, error) {
-	var n int
-	err := l.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(used),0) FROM regional_local_slot_grants WHERE kind=$1 AND resource_id=$2 AND region_id=$3`, r.Kind, r.ID, l.Region).Scan(&n)
-	return n, err
-}
-func (p *Primary) Count(ctx context.Context, r Resource) (int, error) {
-	var n int
-	err := p.DB.QueryRowContext(ctx, `SELECT primary_used+granted FROM regional_slot_budgets WHERE kind=$1 AND resource_id=$2`, r.Kind, r.ID).Scan(&n)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+// A resource without a budget or grant has no occupied seats. Query failures,
+// including a partial result, must never turn into a zero on the dashboard.
+func countBatch(ctx context.Context, db *sql.DB, ids []int64, query string, args ...any) (map[int64]int, error) {
+	counts := make(map[int64]int, len(ids))
+	if len(ids) == 0 {
+		return counts, nil
 	}
-	return n, err
+	rows, err := db.QueryContext(ctx, query, append([]any{pq.Array(ids)}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for _, id := range ids {
+		counts[id] = 0
+	}
+	for rows.Next() {
+		var id int64
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		counts[id] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return counts, nil
+}
+
+func (l *Local) CountBatch(ctx context.Context, kind string, ids []int64) (map[int64]int, error) {
+	// Draining grants retain their in-flight requests until explicitly released.
+	return countBatch(ctx, l.DB, ids, `SELECT resource_id,SUM(used) FROM regional_local_slot_grants
+ WHERE resource_id=ANY($1::bigint[]) AND kind=$2 AND region_id=$3 GROUP BY resource_id`, kind, l.Region)
+}
+
+func (p *Primary) CountBatch(ctx context.Context, kind string, ids []int64) (map[int64]int, error) {
+	return countBatch(ctx, p.DB, ids, `SELECT resource_id,primary_used+granted FROM regional_slot_budgets
+ WHERE resource_id=ANY($1::bigint[]) AND kind=$2`, kind)
+}
+
+func (l *Local) Count(ctx context.Context, r Resource) (int, error) {
+	counts, err := l.CountBatch(ctx, r.Kind, []int64{r.ID})
+	return counts[r.ID], err
+}
+
+func (p *Primary) Count(ctx context.Context, r Resource) (int, error) {
+	counts, err := p.CountBatch(ctx, r.Kind, []int64{r.ID})
+	return counts[r.ID], err
 }
 
 // Held verifies an existing ownership record without creating or moving it.
