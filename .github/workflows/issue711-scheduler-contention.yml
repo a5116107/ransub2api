@@ -200,6 +200,7 @@ jobs:
             for name in BatchedPublicationContention StaleRebuildCannotRestoreAccount PublicationFailureKeepsActiveAndFencesOldWriter TwoWritersDrainAccountChanges RegionalPoolAdmission RegionalSharedPoolCapacity RegionalAccountAdmissionRespectsRequestedCeiling RedisLiveBindingLock LiveRejectsStaleUnlimitedAccount WarmTurnAdmission PausedAccountAdmission AccountPauseAfterAdmissionLockWait RedisRegularPoolAdmission RedisPoolDrainAfterUnbind RedisRegularPoolLostReply RedisCanceledAccountGrant PoolFieldOwnership RedisCanceledKeyGrant; do
               grep -F -- "--- PASS: TestIssue711$name" ../evidence/integration.log
             done
+            grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/ambiguous_pool_membership \(' ../evidence/integration.log
             grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/pause_while_waiting_for_pool_budget \(' ../evidence/integration.log
             grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/commit_rejected_after_both_reservations \(' ../evidence/integration.log
             grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/commit_acknowledgment_lost_after_both_reservations \(' ../evidence/integration.log

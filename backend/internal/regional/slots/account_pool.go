@@ -75,12 +75,21 @@ func (p *Primary) reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID 
 	// document after locking its budget, without locking the document row:
 	// upstream config writes take the document before child accounts. Future
 	// management writes must coordinate with this budget before being enabled.
+	// A containment check alone accepts duplicate lines and decimal IDs that
+	// the pool reader cannot decode as int64. Only expand bounded arrays;
+	// malformed documents are unavailable, not a SQL failure or a new seat.
 	var currentMember bool
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(
- config->'concurrency' = to_jsonb($2::integer)
- AND jsonb_typeof(config->'lines') = 'array'
- AND config->'lines' @> jsonb_build_array(jsonb_build_object('account_id',$3::bigint)), false)
- FROM upstream_pools WHERE id=$1`, admission.PoolID, admission.PoolLimit, accountID).Scan(&currentMember)
+	err = tx.QueryRowContext(ctx, `SELECT CASE
+ WHEN jsonb_typeof(config->'lines') IS DISTINCT FROM 'array' THEN false
+ WHEN jsonb_array_length(config->'lines') NOT BETWEEN 1 AND 100 THEN false
+ ELSE (SELECT count(*) = count(DISTINCT line->'account_id') FILTER (
+          WHERE jsonb_typeof(line->'account_id') = 'number'
+          AND line->>'account_id' ~ '^[1-9][0-9]{0,18}$'
+          AND line->'account_id' <= '9223372036854775807'::jsonb)
+       AND bool_or(line->'account_id' = to_jsonb($3::bigint))
+       FROM jsonb_array_elements(config->'lines') AS line)
+ END FROM upstream_pools WHERE id=$1 AND config->'concurrency'=to_jsonb($2::integer)
+ AND config->>'concurrency'=$2::integer::text`, admission.PoolID, admission.PoolLimit, accountID).Scan(&currentMember)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

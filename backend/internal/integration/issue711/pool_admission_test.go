@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -201,6 +202,60 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 		require.Zero(t, records)
 	}
 	setLines(pool, bothLines)
+	t.Run("ambiguous pool membership", func(t *testing.T) {
+		const request = "s32-ambiguous-member"
+		lines := make([]map[string]int64, 101)
+		for i := range lines {
+			lines[i] = map[string]int64{"account_id": a + int64(i)}
+		}
+		encode := func(n int) string {
+			t.Helper()
+			data, err := json.Marshal(lines[:n])
+			require.NoError(t, err)
+			return string(data)
+		}
+		setLimit := func(value string) {
+			t.Helper()
+			_, err := f.db.ExecContext(ctx, `UPDATE upstream_pools SET config=jsonb_set(config,'{concurrency}',$2::jsonb) WHERE id=$1`, pool, value)
+			require.NoError(t, err)
+		}
+		t.Cleanup(func() {
+			require.NoError(t, east.Release(ctx, slots.Resource{Kind: "account", ID: a}, request))
+			setLimit("1")
+			setLines(pool, bothLines)
+		})
+		for _, limit := range []string{`1.0`, `"1"`, `null`} {
+			setLimit(limit)
+			held, err := west.AcquirePooledAccount(ctx, a, pool, request, 2)
+			require.NoError(t, err)
+			require.False(t, held, "invalid persisted limit: %s", limit)
+		}
+		setLimit("1")
+		for _, invalid := range []string{
+			fmt.Sprintf(`[{"account_id":%d},{"account_id":%d}]`, a, a),
+			fmt.Sprintf(`[{"account_id":%d},{"account_id":%d},{"account_id":%d}]`, a, b, b),
+			fmt.Sprintf(`[{"account_id":%d.0}]`, a), encode(101),
+			fmt.Sprintf(`[{"account_id":%d},{}]`, a),
+			fmt.Sprintf(`[{"account_id":%d},{"account_id":"%d"}]`, a, b),
+			fmt.Sprintf(`[{"account_id":%d},{"account_id":0}]`, a),
+			fmt.Sprintf(`[{"account_id":%d},{"account_id":9223372036854775808}]`, a),
+		} {
+			setLines(pool, invalid)
+			held, err := west.AcquirePooledAccount(ctx, a, pool, request, 2)
+			require.NoError(t, err)
+			require.False(t, held, "invalid persisted lines authorized a seat: %s", invalid)
+		}
+		load, err := east.Count(ctx, slots.Resource{Kind: "account", ID: a})
+		require.NoError(t, err)
+		require.Zero(t, load)
+		loads, err := east.CountUpstreamPools(ctx, []int64{pool})
+		require.NoError(t, err)
+		require.Zero(t, loads[pool])
+		setLines(pool, encode(100))
+		held, err := east.AcquirePooledAccount(ctx, a, pool, request, 2)
+		require.NoError(t, err)
+		require.True(t, held, "a repaired pool must accept the same request at the official limit")
+	})
 	t.Run("pause while waiting for pool budget", func(t *testing.T) {
 		const request = "s32-pause-at-pool"
 		// Both clients have one connection. Observe the actual pool lock wait,
