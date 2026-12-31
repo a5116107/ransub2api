@@ -57,6 +57,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           sha256sum backend/internal/integration/issue711/{snapshot_contention,pool_admission}_test.go \
             backend/internal/service/{api_key_queue_live,account_performance_release_regression}_test.go \
+            backend/internal/service/{procurement_policy,priority_observation_regression,openai_excel_bps_admission,openai_turn_admission}_test.go \
+            backend/internal/handler/openai_admission_retry_test.go \
+            backend/internal/repository/{http_upstream,http_upstream_pre_request_retry,upstream_key_concurrency}_test.go \
             backend/internal/service/scheduler_snapshot_retired_group_batch_test.go \
             backend/internal/repository/{integration_harness,regional_admission*,regional_cutover*,regional_slot_lease*,user_live_load*,upstream_pools_http_integration}_test.go > evidence/tests.sha256
           go version | tee evidence/toolchain.txt
@@ -120,12 +123,24 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -tags=unit ./internal/service ./internal/repository ./internal/handler \
-            -run '^(TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
+            -run '^(TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestProcurementPolicyHTTPWaitAndRetry|TestProcurementAdapterFinalAdmission|TestExcelBPSForwardRechecksAfterAttachmentOrRejection|TestOpenAIInitialAdmissionStopsRedirectReplay|TestHTTPUpstreamDoCanDisableRedirectsPerRequest|TestIsGrokCLIAccessDeniedFallbackCandidate|TestOpenAIHTTPBillingTargetCompatibility|TestOpenAIPreRequestRetry|TestUpstreamKeyFinalHTTPAdmissionGuard|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/unit-green.log
           if grep -Eq 'no tests to run|--- SKIP:' ../evidence/unit-green.log; then
             echo 'Skipped or missing unit tests are not evidence'
             exit 1
           fi
+          for name in revoked unavailable cancelled after_send proxy_retry transport_wait meter_started changed_model approved_model one_shot; do
+            grep -F -- "--- PASS: TestProcurementPolicyHTTPWaitAndRetry/$name (" ../evidence/unit-green.log
+          done
+          for name in siwc bps plugin; do
+            grep -F -- "--- PASS: TestProcurementAdapterFinalAdmission/$name (" ../evidence/unit-green.log
+          done
+          for code in 307 308; do
+            grep -F -- "--- PASS: TestOpenAIInitialAdmissionStopsRedirectReplay/$code (" ../evidence/unit-green.log
+            grep -F -- "--- PASS: TestHTTPUpstreamDoCanDisableRedirectsPerRequest/$code (" ../evidence/unit-green.log
+          done
+          grep -F -- '--- PASS: TestExcelBPSForwardRechecksAfterAttachmentOrRejection/attachment_wait (' ../evidence/unit-green.log
+          grep -F -- '--- PASS: TestOpenAIPreRequestRetrySafety/revoked_during_backoff (' ../evidence/unit-green.log
           for name in ReconcilesOnce RechecksNextCall DoesNotCacheFailure CapturesConcurrentReopen; do
             grep -F -- "--- PASS: TestSchedulerRetiredGroupBatch$name" ../evidence/unit-green.log
           done

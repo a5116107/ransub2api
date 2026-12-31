@@ -12,9 +12,11 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1174,6 +1176,182 @@ func TestProcurementPolicyPhysicalWSTurnRevisionAndRecovery(t *testing.T) {
 				require.False(t, strings.Contains(group.Name, "reprice"))
 			})
 		}
+	}
+}
+
+func TestProcurementPolicyHTTPWaitAndRetry(t *testing.T) {
+	const payload = `{"model":"gpt-fixture","input":"fixture"}`
+	for _, tc := range []struct {
+		name, reason string
+		reselect     bool
+	}{
+		{"revoked", "procurement_source", true},
+		{"unavailable", "procurement_policy_unavailable", false},
+		{"cancelled", "context canceled", false},
+		{"after_send", "procurement_source", false},
+		{"proxy_retry", "procurement_source", false},
+		{"transport_wait", "procurement_source", false},
+		{"meter_started", "procurement_source", false},
+		{"changed_model", "procurement_quality_failed", false},
+		{"approved_model", "", false},
+		{"one_shot", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var received atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				received.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != payload || r.URL.Path != "/v1/responses" {
+					t.Errorf("unexpected request: %s %q %v", r.URL.Path, body, err)
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+			group := gatewayProfitTestGroup(9, PlatformOpenAI)
+			account := gatewayProfitTestAccount(901, PlatformOpenAI, .025, group.ID)
+			var readErr error
+			gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, threshold: .5,
+				procurementGroup: func(context.Context) (*Group, error) { return group, readErr }}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx, scope := withPriorityAttemptScope(context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate), "gpt-fixture", "/v1/responses")
+			defer scope.finish(nil)
+			revoke := func() {
+				group.ProcurementPolicy = &ProcurementPolicy{Version: 2, Revision: 1, Sources: &domain.ProcurementSources{AccountIDs: []int64{}}}
+			}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: &turnAdmissionRepo{account: &account}}
+			proxy := ""
+			meter := &meterTestLedger{}
+			var finish func(*OpenAIForwardResult, error) error
+			body := payload
+			switch tc.name {
+			case "meter_started":
+				svc.regionalMetering = testRegionalMeter(meter)
+				body = `{"model":"mock-text","input":"hello","max_output_tokens":10}`
+				c := newOpenAIRejectedFieldTestContext([]byte(body))
+				c.Set("api_key", &APIKey{ID: 4, UserID: 5})
+				var err error
+				ctx, finish, err = svc.beginRegionalMeter(ctx, c, &account, []byte(body))
+				require.NoError(t, err)
+				gate.procurementGroup = func(context.Context) (*Group, error) {
+					if meter.starts > 0 {
+						revoke()
+					}
+					return group, nil
+				}
+			case "changed_model", "approved_model":
+				account.Credentials = map[string]any{"api_key": "fixture", "base_url": server.URL}
+				gate.qualityReader = procurementQualityTestReader(func(_ context.Context, _ *Account, scope AvailabilityRequestScope) (*QualityScopeEvidence, error) {
+					now := time.Now()
+					until := now.Add(time.Minute)
+					status := "pass"
+					if scope.Model != "gpt-fixture" {
+						status = "fail"
+					}
+					return &QualityScopeEvidence{Version: 1, Status: status, Reason: "all_rules_passed", EvaluatedAt: now, ValidUntil: &until, RuleCount: 1, ConfirmedRules: 1, Samples: 1, ValidSamples: 1}, nil
+				})
+			case "proxy_retry":
+				account.Proxy = proxyForTest(1, "primary.invalid", 8080)
+				account.Proxy.FallbackMode = FallbackModeDirect
+				proxy = account.Proxy.URL()
+			case "revoked", "unavailable", "cancelled", "after_send", "one_shot":
+				account.Type, account.Extra = AccountTypeOAuth, map[string]any{"base_rpm": 10}
+				svc.rpmCache = &availabilityAdmissionRPMCache{openAIRPMTestCache: &openAIRPMTestCache{counts: map[int64]int{}}, onAcquire: func() {
+					switch tc.name {
+					case "unavailable":
+						readErr = errors.New("policy read failed")
+					case "cancelled":
+						cancel()
+					case "revoked":
+						revoke()
+					case "after_send":
+						if received.Load() > 0 {
+							revoke()
+						}
+					}
+				}}
+			}
+			svc.httpUpstream = &runtimeFallbackUpstream{do: func(r *http.Request, egress string, _ int64, _ int) (*http.Response, error) {
+				if egress != "" {
+					require.NoError(t, r.Body.Close())
+					httptrace.ContextClientTrace(r.Context()).GetConn("primary.invalid")
+					revoke()
+					return nil, syscall.ECONNREFUSED
+				}
+				switch tc.name {
+				case "transport_wait":
+					revoke()
+				case "changed_model", "approved_model":
+					group.ProcurementPolicy = procurementAnswerPolicy()
+					if tc.name == "changed_model" {
+						require.NoError(t, r.Body.Close())
+						var err error
+						r, err = http.NewRequestWithContext(r.Context(), r.Method, r.URL.String(), strings.NewReader(strings.Replace(payload, "gpt-fixture", "gpt-other", 1)))
+						require.NoError(t, err)
+						r.Header.Set("Authorization", "Bearer fixture")
+					}
+				}
+				r, err := GuardHTTPUpstreamSend(r)
+				if err != nil {
+					return nil, err
+				}
+				return server.Client().Do(r)
+			}}
+			send := func() error {
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses", strings.NewReader(body))
+				require.NoError(t, err)
+				if account.Type == AccountTypeAPIKey {
+					req.Header.Set("Authorization", "Bearer fixture")
+				}
+				if tc.name == "one_shot" {
+					req.GetBody = nil
+				}
+				var tracked []*codexTicketHeaderOnlyBody
+				if tc.name == "revoked" || tc.name == "proxy_retry" {
+					req.GetBody = func() (io.ReadCloser, error) {
+						b := &codexTicketHeaderOnlyBody{}
+						tracked = append(tracked, b)
+						return b, nil
+					}
+					require.NoError(t, req.Body.Close())
+					req.Body, err = req.GetBody()
+					require.NoError(t, err)
+				}
+				resp, err := svc.doOpenAIUpstream(req, proxy, &account)
+				for _, b := range tracked {
+					require.Equal(t, 1, b.closes, "each unsent or failed body must close once")
+				}
+				if tc.name == "proxy_retry" {
+					require.Len(t, tracked, 2)
+				}
+				if resp != nil {
+					require.NoError(t, resp.Body.Close())
+				}
+				return err
+			}
+			if tc.name == "after_send" {
+				require.NoError(t, send())
+				require.EqualValues(t, 1, received.Load())
+			}
+			before := received.Load()
+			err := send()
+			if tc.reason == "" {
+				require.NoError(t, err)
+				require.EqualValues(t, 1, received.Load())
+			} else {
+				require.Equal(t, before, received.Load(), "no additional upstream request after the wait")
+				require.ErrorContains(t, err, tc.reason)
+				require.Equal(t, tc.reselect, IsOpenAIInitialAdmissionRejection(err))
+			}
+			if tc.name == "meter_started" {
+				require.ErrorContains(t, regionalMeterFinishForward(ctx, nil, err, finish), "automatic retry refused")
+				require.Equal(t, 1, meter.reservations)
+				require.Equal(t, 1, meter.starts)
+				require.Zero(t, meter.canceled)
+				require.Zero(t, meter.completed)
+			}
+			require.Equal(t, .5, gate.threshold)
+		})
 	}
 }
 

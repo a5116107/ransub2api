@@ -259,6 +259,49 @@ func TestOpenAIInitialAdmissionReselectsBeforeSending(t *testing.T) {
 	}
 }
 
+func TestOpenAIInitialAdmissionStopsRedirectReplay(t *testing.T) {
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			var first, replay atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/replay" {
+					replay.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				first.Add(1)
+				http.Redirect(w, r, "/replay", code)
+			}))
+			defer server.Close()
+			cfg := &config.Config{}
+			cfg.Security.URLAllowlist.AllowPrivateHosts = true
+			cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+			repo := &initialAdmissionRepo{}
+			h := newInitialAdmissionHandler(t, repo, testutil.NewRealHTTPUpstream(cfg))
+			h.cfg.Security = cfg.Security
+			for i := range repo.accounts {
+				a := &repo.accounts[i]
+				rate := .1
+				a.RateMultiplier, a.Type = &rate, service.AccountTypeAPIKey
+				a.Credentials = map[string]any{"api_key": "fixture", "base_url": server.URL}
+				a.Extra = map[string]any{"openai_responses_supported": true}
+			}
+			group := &service.Group{ID: 3131, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+				Hydrated: true, RateMultiplier: .5, ProfitControlEnabled: true, ProfitMinMargin: .1, ProfitSafetyBuffer: .1}
+			ctx := context.WithValue(t.Context(), ctxkey.Group, group)
+			c, _ := newExcelBPSFailoverTestContext(context.WithValue(ctx, ctxkey.UserID, int64(100)), false)
+			key, ok := c.Get(string(middleware.ContextKeyAPIKey))
+			require.True(t, ok)
+			assertions.Type[*service.APIKey](t, key).Group = group
+			const body = `{"model":"gpt-6-astra","stream":false,"input":"fixture"}`
+			c.Request.Body, c.Request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+			h.Responses(c)
+			require.EqualValues(t, 1, first.Load())
+			require.Zero(t, replay.Load(), "a gated POST cannot follow a redirect inside Client.Do")
+		})
+	}
+}
+
 func TestOpenAIInitialAdmissionReselectsChangedProfitBeforeSending(t *testing.T) {
 	for _, chat := range []bool{false, true} {
 		for _, stream := range []bool{false, true} {

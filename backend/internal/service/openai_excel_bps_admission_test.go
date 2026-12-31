@@ -186,7 +186,7 @@ func TestExcelBPSAvailabilityDoesNotReuseHTTPProbeScope(t *testing.T) {
 
 func TestExcelBPSForwardRechecksAfterAttachmentOrRejection(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
-	for _, path := range []string{"attachment", "encrypted_retry"} {
+	for _, path := range []string{"attachment", "attachment_wait", "encrypted_retry"} {
 		t.Run(path, func(t *testing.T) {
 			selected := excelAccount()
 			selected.GroupIDs = []int64{9}
@@ -200,7 +200,7 @@ func TestExcelBPSForwardRechecksAfterAttachmentOrRejection(t *testing.T) {
 			svc.accountRepo = repo
 			svc.requireLatestTurnAdmission = true
 			var body []byte
-			if path == "attachment" {
+			if path != "encrypted_retry" {
 				enableNativeAttachments(svc)
 				body, _ = nativeGatewayBody(t)
 			} else {
@@ -212,6 +212,12 @@ func TestExcelBPSForwardRechecksAfterAttachmentOrRejection(t *testing.T) {
 				calls++
 				if calls == 1 {
 					repo.account = &latest
+					if path == "attachment_wait" {
+						require.Equal(t, basispoints.AttachmentsURL, req.URL.String())
+						_, err := GuardHTTPUpstreamSend(req)
+						require.True(t, IsOpenAITurnAdmissionError(err), "%v", err)
+						return nil, err
+					}
 					content := excelBPSInvalidCiphertext
 					status := http.StatusBadRequest
 					if path == "attachment" {
@@ -221,7 +227,7 @@ func TestExcelBPSForwardRechecksAfterAttachmentOrRejection(t *testing.T) {
 					firstBody = &excelBPSRepairBody{Reader: strings.NewReader(content)}
 					return &http.Response{StatusCode: status, Header: make(http.Header), Body: firstBody}, nil
 				}
-				if path == "attachment" && req.URL.String() == basispoints.AttachmentsURL {
+				if req.URL.String() == basispoints.AttachmentsURL {
 					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"openai_file_id":"file-fixture"}`))}, nil
 				}
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\",\"output\":[]}}\n\n"))}, nil
@@ -234,7 +240,12 @@ func TestExcelBPSForwardRechecksAfterAttachmentOrRejection(t *testing.T) {
 			require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 			require.Contains(t, rec.Body.String(), "admission_unavailable")
 			require.Equal(t, 1, calls, "no second physical send after the rate changes")
-			require.True(t, firstBody.closed.Load())
+			if path == "attachment_wait" {
+				_, recorded := c.Get(OpsUpstreamErrorsKey)
+				require.False(t, recorded, "local admission is not a supplier failure")
+			} else {
+				require.True(t, firstBody.closed.Load())
+			}
 			require.True(t, selected.Schedulable)
 			repo.account = selected
 			rec = httptest.NewRecorder()
@@ -244,7 +255,7 @@ func TestExcelBPSForwardRechecksAfterAttachmentOrRejection(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, http.StatusOK, rec.Code)
 			want := 2
-			if path == "attachment" {
+			if path != "encrypted_retry" {
 				want = 3
 			}
 			require.Equal(t, want, calls, "the original route resumes after admission recovers")

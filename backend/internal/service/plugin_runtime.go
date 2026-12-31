@@ -283,11 +283,9 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 	}
 	// Opening the RPC stream may wait locally. Recheck the same logical turn
 	// after that preparation and before sending any request metadata or body.
-	if err := CheckHTTPUpstreamSendGuard(ctx); err != nil {
+	request, err = GuardHTTPUpstreamSend(request.WithContext(ctx))
+	if err != nil {
 		cancel()
-		if request.Body != nil {
-			_ = request.Body.Close()
-		}
 		return nil, err
 	}
 	requestID := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.FormatInt(account.ID, 36)

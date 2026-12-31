@@ -401,11 +401,48 @@ func CheckHTTPUpstreamSendGuard(ctx context.Context) error {
 	return guard(ctx)
 }
 
+type httpProfitSendGuardKey struct{}
+
+// HTTPUpstreamRequiresSingleHop combines explicit redirect restrictions with
+// per-send profit admission. Client.Do must not replay a guarded POST internally.
+func HTTPUpstreamRequiresSingleHop(ctx context.Context) bool {
+	return HTTPUpstreamRedirectsDisabled(ctx) || ctx.Value(httpProfitSendGuardKey{}) != nil
+}
+
+// GuardHTTPUpstreamSend checks the actual request after shared capacity, client
+// preparation and any egress rewrites. Send the returned request: checking scope
+// may have restored its body. A refusal owns and closes the unsent body.
+func GuardHTTPUpstreamSend(req *http.Request) (*http.Request, error) {
+	if req == nil {
+		return nil, nil
+	}
+	ctx := req.Context()
+	guarded := req
+	var err error
+	if check, _ := ctx.Value(httpProfitSendGuardKey{}).(func(*http.Request) (*http.Request, error)); check != nil {
+		guarded, err = check(req)
+		if err == nil {
+			err = ctx.Err()
+		}
+	}
+	if err == nil {
+		// Freeze the priority turn only after procurement admission succeeds.
+		err = CheckHTTPUpstreamSendGuard(ctx)
+	}
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	return guarded, nil
+}
+
 // HTTPUpstream 上游 HTTP 请求接口
 // 用于向上游 API（Claude、OpenAI、Gemini 等）发送请求
 type HTTPUpstream interface {
 	// Do 执行 HTTP 请求（不启用 TLS 指纹）。实现必须在共享额度及客户端准备后、
-	// 物理发送前调用 CheckHTTPUpstreamSendGuard，拒绝仍归还本次持有的额度。
+	// 物理发送前调用 GuardHTTPUpstreamSend 并使用返回的请求，拒绝仍归还本次持有的额度。
 	Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error)
 
 	// DoWithTLS 执行带 TLS 指纹伪装的 HTTP 请求

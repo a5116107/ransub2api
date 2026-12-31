@@ -163,6 +163,27 @@ func guardOpenAIWSBillingHandshake(ctx context.Context, account *Account, target
 // guardOpenAIProfitRequest shares the authoritative final account and billing
 // checks with adapters that send outside the ordinary OpenAI transport.
 func (s *OpenAIGatewayService) guardOpenAIProfitRequest(request *http.Request, account *Account) (*http.Request, error) {
+	if !gatewayProfitControlGateActive(request.Context()) {
+		return request, nil
+	}
+	checked, err := s.checkOpenAIProfitRequest(request, account)
+	if err != nil {
+		if request.Body != nil {
+			_ = request.Body.Close()
+		}
+		return nil, err
+	}
+	// Install once at entry, including SIWC, BPS and attachment uploads. A
+	// proxy recheck inherits the guard; never capture a prior request body.
+	if checked.Context().Value(httpProfitSendGuardKey{}) == nil {
+		checked = checked.WithContext(context.WithValue(checked.Context(), httpProfitSendGuardKey{}, func(actual *http.Request) (*http.Request, error) {
+			return s.checkOpenAIProfitRequest(actual, account)
+		}))
+	}
+	return checked, nil
+}
+
+func (s *OpenAIGatewayService) checkOpenAIProfitRequest(request *http.Request, account *Account) (*http.Request, error) {
 	request = withProcurementHTTPRequest(request, account)
 	if gate, _ := request.Context().Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); gate != nil {
 		if gate.configUnavailable {

@@ -167,13 +167,20 @@ func (s *OpenAIGatewayService) doOpenAIProxyAttempt(req *http.Request, account *
 			return nil, err
 		}
 	}
-	if gatewayProfitControlGateActive(req.Context()) && account != nil && account.Type == AccountTypeAPIKey && upstreamBillingEvidenceRequired(account) {
-		// RPM/metering waits and proxy retries are physical send boundaries.
-		// Re-read the authority, including newly added or expired applicability,
-		// instead of reusing entry admission across those waits.
-		req, err = s.guardOpenAIProfitRequest(req, account)
-		if err != nil {
-			return nil, err
+	// RPM, availability, auth and metering can all wait after entry admission.
+	// Check the prepared request on each attempt, including proxy fallback.
+	if account != nil && gatewayProfitControlGateActive(req.Context()) {
+		ctx := req.Context()
+		metered := regionalMeterAttemptFrom(ctx) != nil
+		if recheck || metered || account.AuthConnectionID != "" || (account.Type == AccountTypeAPIKey && upstreamBillingEvidenceRequired(account)) {
+			req, err = s.guardOpenAIProfitRequest(req, account)
+			if err != nil {
+				// A started regional reservation must never authorize another route.
+				if !metered {
+					err = markOpenAIInitialAdmissionError(ctx, err)
+				}
+				return nil, err
+			}
 		}
 	}
 	if err := controlledSubmission(req.Context(), "native_http"); err != nil {
