@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"cmp"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -308,6 +309,64 @@ func TestNormalizeOrigins(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			result := normalizeOrigins(tt.input)
 			assert.Equal(t, tt.expect, result)
+		})
+	}
+}
+
+func TestCanvasBrowserModelRoutes(t *testing.T) {
+	const task = "/v1/videos/video_proxy_40c2e3ad-221b-403d-a201-9ad631466efd"
+	t.Setenv("SUB2API_BROWSER_ORIGIN", "https://canvas.example")
+	t.Setenv("SUB2API_BROWSER_CLIENT_ID", "first")
+	router := gin.New()
+	router.Use(CORS(config.CORSConfig{}))
+	for path, method := range map[string]string{"/v1/videos": "POST", task: "GET", task + "/content": "GET", "/v1/images/edits": "POST", "/v1/images/generations": "POST", "/v1/chat/completions": "POST", "/v1/videos/panel": "", task + "/other": ""} {
+		r := httptest.NewRequest("OPTIONS", path, nil)
+		r.Header.Set("Origin", "https://canvas.example")
+		r.Header.Set("Access-Control-Request-Method", cmp.Or(method, "GET"))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		assert.Equal(t, method != "", w.Code == 204, path)
+		assert.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"))
+	}
+}
+
+func TestCanvasBrowserOriginPolicy(t *testing.T) {
+	const origin = "https://canvas.example"
+	for _, tc := range []struct {
+		name, client, source, from, path string
+		listed, allowed                  bool
+	}{
+		{"explicit allowlist", "first", origin, origin, "/v1/messages", true, true},
+		{"browser exception", "first", origin, origin, "/v1/messages", false, true},
+		{"missing client", "", origin, origin, "/v1/messages", false, false},
+		{"missing origin", "first", "", origin, "/v1/messages", false, false},
+		{"wrong origin", "first", origin, "https://other.example", "/v1/messages", false, false},
+		{"admin", "first", origin, origin, "/api/v1/admin/oauth-apps", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SUB2API_BROWSER_CLIENT_ID", tc.client)
+			t.Setenv("SUB2API_BROWSER_ORIGIN", tc.source)
+			cfg := config.CORSConfig{}
+			if tc.listed {
+				cfg.AllowedOrigins = []string{origin}
+			}
+			router := gin.New()
+			router.Use(CORS(cfg))
+			req := httptest.NewRequest(http.MethodOptions, tc.path, nil)
+			req.Header.Set("Origin", tc.from)
+			req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+			req.Header.Set("Access-Control-Request-Headers", "authorization,anthropic-beta")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			assert.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"))
+			if tc.allowed {
+				assert.Equal(t, http.StatusNoContent, w.Code)
+				assert.Equal(t, origin, w.Header().Get("Access-Control-Allow-Origin"))
+				assert.Contains(t, w.Header().Get("Access-Control-Allow-Headers"), "Anthropic-Beta")
+			} else {
+				assert.Equal(t, http.StatusForbidden, w.Code)
+				assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
+			}
 		})
 	}
 }
