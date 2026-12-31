@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -499,7 +500,10 @@ func TestUsageBillingDirectDoesNotDebitRefilledBalance(t *testing.T) {
 			}}
 			billing := service.NewBillingService(cfg, nil)
 			channels := service.NewChannelService(NewChannelRepository(db), groups, nil, nil, nil)
-			svc := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), repo, users, nil, nil, nil, cfg, nil, nil, billing, nil, settling, nil, &service.DeferredService{}, nil, nil, service.NewModelPricingResolver(channels, billing), channels, nil, nil, nil)
+			lanes := service.NewUsageBillingLaneCombiner(repo)
+			t.Cleanup(lanes.Stop)
+			billingRepo := service.ProvideUsageBillingRepository(lanes)
+			svc := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), billingRepo, users, nil, nil, nil, cfg, nil, nil, billing, nil, settling, nil, &service.DeferredService{}, nil, nil, service.NewModelPricingResolver(channels, billing), channels, nil, nil, nil)
 			t.Cleanup(svc.StopOpenAICodexTicketHarvester)
 			input := &service.OpenAIRecordUsageInput{Result: &service.OpenAIForwardResult{RequestID: uuid.NewString(), Model: "gpt-5.1", Usage: service.OpenAIUsage{InputTokens: 1}}, User: user, APIKey: key, Account: account}
 			if tc.enabled {
@@ -526,6 +530,11 @@ func TestUsageBillingDirectDoesNotDebitRefilledBalance(t *testing.T) {
 				require.Zero(t, del.calls)
 			} else {
 				require.NoError(t, svc.RecordUsage(ctx, input), "confirmed SQL charge is not a failed bill")
+			}
+			if !tc.failDEL && !tc.lostCommit {
+				var receipts int
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM billing_direct_balance_cache WHERE user_id=$1`, user.ID).Scan(&receipts))
+				require.Zero(t, receipts, "successful synchronous DEL must acknowledge the direct cache receipt without worker help")
 			}
 			if (tc.failDEL && !tc.executeDEL) || tc.lostCommit {
 				stale, err := cache.GetUserBalance(ctx, user.ID)
@@ -570,4 +579,131 @@ func TestUsageBillingDirectDoesNotDebitRefilledBalance(t *testing.T) {
 			require.Equal(t, .75, balance, "already-refilled committed balance must not be debited again")
 		})
 	}
+}
+
+func TestUsageBillingDirectRecoversWithoutReplay(t *testing.T) {
+	db, client := newBillingAuditDatabase(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@test.invalid", PasswordHash: "fixture", Balance: 1})
+	const price = .25
+	inputPrice := price
+	group := &service.Group{Name: "direct-recovery", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1,
+		ModelPricing: []service.ChannelModelPricing{{Platform: service.PlatformOpenAI, Models: []string{"gpt-5.1"}, BillingMode: service.BillingModeToken, InputPrice: &inputPrice}}}
+	groups := NewGroupRepository(client, db)
+	require.NoError(t, groups.Create(ctx, group))
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, GroupID: &group.ID, Key: uuid.NewString(), Name: "direct-recovery", Quota: 1})
+	key.Group = group
+	account := mustCreateAccount(t, client, &service.Account{Name: "direct-recovery", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey})
+	requestID := uuid.NewString()
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Default.RateMultiplier, cfg.Runtime.Role = 1, config.RuntimeRoleGateway
+	users := NewUserRepository(client, db)
+	keyRepo := NewAPIKeyRepository(client, db)
+	keys := service.NewAPIKeyService(keyRepo, users, groups, nil, nil, nil, cfg)
+	clients, prefix := SharedConcurrencyRedisClients(t, 2)
+	originalRedis, recoveryRedis := clients[0], clients[1]
+	originalCache, recoveryCache := &billingCache{rdb: originalRedis}, &billingCache{rdb: recoveryRedis}
+	balanceKey, refillKey := billingBalanceKey(user.ID), balanceRefillKey(user.ID)
+	walletBalance := func() (balance float64) {
+		t.Helper()
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, user.ID).Scan(&balance))
+		return balance
+	}
+	require.Equal(t, 1.0, walletBalance())
+	require.NoError(t, originalCache.SetUserBalance(ctx, user.ID, 1))
+	permit, err := originalCache.StartBalanceRefill(ctx, user.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, permit)
+	// Neither key may disappear by expiry while the worker is being tested.
+	// PERSIST is not namespaced by prefixHook, so use the physical keys here.
+	for _, k := range []string{balanceKey, refillKey} {
+		persisted, err := originalRedis.Persist(ctx, prefix+k).Result()
+		require.NoError(t, err)
+		require.True(t, persisted)
+	}
+
+	func() {
+		original := service.NewBillingCacheService(originalCache, users, nil, keyRepo, nil, nil, cfg, nil)
+		defer original.Stop()
+		billing := service.NewBillingService(cfg, nil)
+		channels := service.NewChannelService(NewChannelRepository(db), groups, nil, nil, nil)
+		lanes := service.NewUsageBillingLaneCombiner(NewUsageBillingRepository(client, db))
+		defer lanes.Stop()
+		gateway := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), service.ProvideUsageBillingRepository(lanes), users, nil, nil, nil, cfg, nil, nil, billing, nil, original, nil, &service.DeferredService{}, nil, nil, service.NewModelPricingResolver(channels, billing), channels, nil, nil, nil)
+		defer gateway.CloseOpenAIWSPool()
+		defer gateway.StopOpenAICodexTicketHarvester()
+		del := &directBalanceDELHook{userID: user.ID, failFirst: errors.New("balance DEL blocked before Redis"), beforeDEL: func() {
+			require.Equal(t, .75, walletBalance(), "SQL debit must already be visible at the first DEL")
+		}}
+		originalRedis.AddHook(del) // executeFirst is false: do not forward the first DEL.
+		require.NoError(t, gateway.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
+			Result: &service.OpenAIForwardResult{RequestID: requestID, Model: "gpt-5.1", Usage: service.OpenAIUsage{InputTokens: 1}},
+			User:   user, APIKey: key, Account: account, APIKeyService: keys,
+		}), "a committed debit must not be reported as failed")
+		require.Equal(t, 1, del.calls)
+	}() // Stop the original gateway and drain its cache writers before starting recovery.
+
+	// Inspect the same Redis keys from the other connection without a cache-aside
+	// read (which could obtain a new permit or overwrite the evidence).
+	stale, err := recoveryCache.GetUserBalance(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1.0, stale)
+	storedPermit, err := recoveryRedis.Get(ctx, refillKey).Result()
+	require.NoError(t, err)
+	require.Equal(t, permit, storedPermit)
+
+	reader := service.NewBillingCacheService(recoveryCache, users, nil, keyRepo, nil, nil, cfg, nil)
+	t.Cleanup(reader.Stop)
+	lanes := service.NewUsageBillingLaneCombiner(NewUsageBillingRepository(client, db))
+	t.Cleanup(lanes.Stop)
+	worker := service.ProvideUsageRecordWorkerPool(cfg, service.ProvideUsageBillingRepository(lanes), reader, nil, nil)
+	t.Cleanup(worker.Stop)
+	// Neither RecordUsage nor a recovery helper is called again. Only this
+	// worker can remove the two non-expiring keys in the private namespace.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		remaining, err := recoveryRedis.Exists(ctx, balanceKey, refillKey).Result()
+		require.NoError(c, err)
+		require.Zero(c, remaining, "worker must clear both the stale balance and its refill permit")
+	}, 12*time.Second, 50*time.Millisecond)
+	// Check the durable cache-only receipt only after proving recovery in Redis.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var receipts int
+		err := db.QueryRowContext(ctx, `SELECT count(*) FROM billing_direct_balance_cache WHERE user_id=$1`, user.ID).Scan(&receipts)
+		require.NoError(c, err)
+		require.Zero(c, receipts, "worker must acknowledge the cache-only receipt")
+	}, 5*time.Second, 50*time.Millisecond)
+	// A reader holding the old permit cannot put the stale balance back.
+	require.NoError(t, recoveryCache.RefillUserBalance(ctx, user.ID, permit, 1))
+	_, err = recoveryCache.GetUserBalance(ctx, user.ID)
+	require.ErrorIs(t, err, redis.Nil)
+	balance, err := reader.GetUserBalance(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, .75, balance, "after the Redis miss, read the committed SQL balance")
+	worker.Stop()
+	reader.Stop()
+	cached, err := recoveryCache.GetUserBalance(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, .75, cached)
+
+	var usageID int64
+	var actualCost, quotaUsed float64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT id,actual_cost FROM usage_logs WHERE request_id=$1 AND api_key_id=$2 AND user_id=$3`, requestID, key.ID, user.ID).Scan(&usageID, &actualCost))
+	require.Equal(t, price, actualCost)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_used FROM api_keys WHERE id=$1`, key.ID).Scan(&quotaUsed))
+	require.Equal(t, price, quotaUsed, "API key quota was charged once")
+	require.Equal(t, .75, walletBalance(), "recovery must not settle a second debit")
+	var usages, claims, quotes, staged, queued, pending int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM usage_logs WHERE user_id=$1),
+		(SELECT count(*) FROM usage_billing_dedup WHERE api_key_id=$2),
+		(SELECT count(*) FROM usage_billing_quotes WHERE api_key_id=$2),
+		(SELECT count(*) FROM usage_billing_events WHERE api_key_id=$2),
+		(SELECT count(*) FROM billing_balance_settlements WHERE user_id=$1),
+		(SELECT count(*) FROM billing_balance_pending WHERE user_id=$1)`, user.ID, key.ID).Scan(&usages, &claims, &quotes, &staged, &queued, &pending))
+	require.Equal(t, []int{1, 1, 1, 0, 0, 0}, []int{usages, claims, quotes, staged, queued, pending}, "usage, dedup, quotes, staged, queued, pending")
+	ledger := &usageLogRepository{sql: db}
+	debits, err := ledger.ReadUsageSettledDebits(ctx, user.ID, []int64{usageID})
+	require.NoError(t, err)
+	require.Equal(t, []service.UsageSettledDebit{{UsageID: usageID, UserID: user.ID, APIKeyID: key.ID, RequestID: requestID, Amount: "0.25000000", Currency: "USD"}}, debits)
 }

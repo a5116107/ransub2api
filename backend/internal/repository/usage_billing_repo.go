@@ -123,6 +123,11 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 			return nil, nil, service.ErrUsageBillingRequestConflict
 		}
 		usage = &canonical
+		if cmd.TeamID == nil && result.NewBalance != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO billing_direct_balance_cache(usage_log_id,user_id) VALUES ($1,$2)`, canonical.ID, cmd.UserID); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	if result.BalanceQueued {
 		// Last write: never hold a pending stripe across the canonical usage insert.

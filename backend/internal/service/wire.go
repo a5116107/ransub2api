@@ -1296,6 +1296,21 @@ func (r *durableUsageBillingLanes) DeferUsageBillingCache(ctx context.Context, k
 	return nil
 }
 
+// Direct cache receipts belong to the physical repository, not the billing lanes.
+func (r *durableUsageBillingLanes) ClaimDirectBalanceCache(ctx context.Context, limit int) ([]DirectBalanceCacheReceipt, error) {
+	if receipts, ok := r.DurableUsageBillingRepository.(directBalanceCacheRepository); ok {
+		return receipts.ClaimDirectBalanceCache(ctx, limit)
+	}
+	return nil, nil
+}
+
+func (r *durableUsageBillingLanes) AcknowledgeDirectBalanceCache(ctx context.Context, usageLogIDs ...int64) error {
+	if receipts, ok := r.DurableUsageBillingRepository.(directBalanceCacheRepository); ok {
+		return receipts.AcknowledgeDirectBalanceCache(ctx, usageLogIDs...)
+	}
+	return nil
+}
+
 // ProvideUserPlatformQuotaUsageFlusher 创建并启动 UserPlatformQuotaUsageFlusher。
 func ProvideUserPlatformQuotaUsageFlusher(cfg *config.Config, cache BillingCache, quotaRepo UserPlatformQuotaRepository, tw *TimingWheelService) *UserPlatformQuotaUsageFlusher {
 	svc := NewUserPlatformQuotaUsageFlusher(cfg, cache, quotaRepo, tw)

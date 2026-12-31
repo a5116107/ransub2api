@@ -483,9 +483,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	return true, nil
 }
 
-func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
+func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) bool {
 	if p == nil || p.Cost == nil || deps == nil {
-		return
+		return false
 	}
 
 	if p.SimpleModeKeyRateLimitOnly {
@@ -499,15 +499,16 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 			}
 		}
 		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
-		return
+		return false
 	}
 
+	balanceInvalidated := false
 	if p.IsSubscriptionBill {
 		if p.Cost.ActualCost > 0 && p.User != nil && p.APIKey != nil && p.APIKey.GroupID != nil {
 			deps.billingCacheService.QueueUpdateSubscriptionUsage(p.User.ID, *p.APIKey.GroupID, p.Cost.ActualCost)
 		}
 	} else if p.Cost.ActualCost > 0 && p.User != nil && (p.APIKey == nil || p.APIKey.TeamID == nil) {
-		invalidateBalanceAfterUsage(ctx, deps.billingCacheService, p.User.ID)
+		balanceInvalidated = invalidateBalanceAfterUsage(ctx, deps.billingCacheService, p.User.ID)
 	}
 
 	if p.Cost.ActualCost > 0 && p.APIKey != nil && p.APIKey.HasRateLimits() && deps.billingCacheService != nil {
@@ -517,7 +518,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
 	go notifyAccountQuota(p, deps, result) // Account quota is independent of the payer.
 	if p.APIKey != nil && p.APIKey.TeamID != nil {
-		return
+		return balanceInvalidated
 	}
 
 	// Platform quota 累加：仅在 standard（余额）模式生效；订阅模式豁免；仅对有 limit 的用户写
@@ -563,18 +564,19 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	if result == nil || !result.BalanceQueued {
 		go notifyBalanceLow(p, deps, result)
 	}
+	return balanceInvalidated
 }
 
 // Only invalidate after the SQL write: another gateway may already have
 // refilled the committed balance. A Redis delta would debit it a second time.
 // Do this before the billing task returns and releases its reservation reference.
-func invalidateBalanceAfterUsage(ctx context.Context, cache *BillingCacheService, userID int64) {
-	if cache == nil {
-		return
+func invalidateBalanceAfterUsage(ctx context.Context, cache *BillingCacheService, userID int64) bool {
+	if cache == nil || cache.cache == nil {
+		return false
 	}
 	// BillingCacheService logs the failure. A cache error cannot undo SQL or
 	// justify returning a failed debit to the caller after a confirmed commit.
-	_ = cache.InvalidateUserBalance(ctx, userID)
+	return cache.InvalidateUserBalance(ctx, userID) == nil
 }
 
 // notifyBalanceLow sends balance low notification after deduction.
