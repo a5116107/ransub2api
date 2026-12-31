@@ -1,7 +1,12 @@
 package admin
 
 import (
+	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -22,6 +27,30 @@ func (h *AccountHandler) poolAdmin(c *gin.Context) bool {
 	}
 	return true
 }
+
+func (h *AccountHandler) UpdateUpstreamPoolSettings(c *gin.Context) {
+	if !h.poolAdmin(c) {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	var in service.PoolSettings
+	if err != nil || id <= 0 || decoder.Decode(&in) != nil || decoder.Decode(new(any)) != io.EOF {
+		response.BadRequest(c, "Invalid pool settings")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+	defer cancel()
+	out, err := h.upstreamBillingProbe.UpdatePoolSettings(ctx, h.concurrencyService, id, in)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, out)
+}
+
 func (h *AccountHandler) ListUpstreamPools(c *gin.Context) {
 	if !h.poolAdmin(c) {
 		return

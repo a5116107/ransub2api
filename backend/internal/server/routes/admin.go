@@ -463,6 +463,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/concurrency-summary", h.Admin.Account.GetConcurrencySummary)
 		accounts.GET("/management-capabilities", h.Admin.Setting.GetAccountManagementCapabilities)
 		accounts.GET(upstreamPoolsPath, h.Admin.Account.ListUpstreamPools)
+		accounts.PUT(upstreamPoolsPath+"/:id", h.Admin.Account.UpdateUpstreamPoolSettings)
 		accounts.GET("/upstream-billing-rates", h.Admin.Account.GetUpstreamBillingRates)
 		accounts.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
 		accounts.GET("/upstream-billing-probe/budget", h.Admin.Account.GetMonitoringProbeBudget)

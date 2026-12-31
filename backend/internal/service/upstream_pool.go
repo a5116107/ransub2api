@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -119,6 +121,51 @@ type PoolModelRoute struct {
 	PerRequest       *float64 `json:"per_request,omitempty"`
 	InputPerMillion  *float64 `json:"input_per_million,omitempty"`
 	OutputPerMillion *float64 `json:"output_per_million,omitempty"`
+}
+
+// UpstreamPoolManagedKeys lists the fields owned by the pool transaction.
+// Ordinary account edits and cache feedback must preserve the committed values.
+func UpstreamPoolManagedKeys() []string {
+	return []string{
+		"upstream_pool_id", "upstream_pool_concurrency", "upstream_cost_first", "upstream_model_costs",
+		"upstream_capability_hold", "upstream_pool_quote", "upstream_model_routes", "upstream_pool_scheduling",
+	}
+}
+
+// PoolSettings carries only the operator-editable settings of an existing pool.
+type PoolSettings struct {
+	Name        string `json:"name"`
+	Concurrency int    `json:"concurrency"`
+	Revision    int64  `json:"revision"`
+}
+
+var (
+	ErrUpstreamPoolUnavailable = infraerrors.ServiceUnavailable("UPSTREAM_POOL_UNAVAILABLE", "Upstream pool storage or capacity authority unavailable")
+	ErrUpstreamPoolNotFound    = infraerrors.NotFound("UPSTREAM_POOL_NOT_FOUND", "Upstream pool not found")
+	ErrUpstreamPoolConflict    = infraerrors.Conflict("UPSTREAM_POOL_CONFLICT", "Pool settings or account bindings changed; reload the pool")
+	ErrUpstreamPoolNameExists  = infraerrors.Conflict("UPSTREAM_POOL_NAME_EXISTS", "Another pool already uses this name")
+	ErrUpstreamPoolBusy        = infraerrors.Conflict("UPSTREAM_POOL_BUSY", "Wait until the current requests finish before lowering the limit")
+)
+
+func (s *UpstreamBillingProbeService) UpdatePoolSettings(ctx context.Context, slots *ConcurrencyService, id int64, in PoolSettings) (PoolSettings, error) {
+	in.Name = strings.TrimSpace(in.Name)
+	if id <= 0 || in.Revision <= 0 || in.Name == "" || len(in.Name) > 200 || strings.ContainsRune(in.Name, 0) || in.Concurrency < 1 || in.Concurrency > 1_000_000 {
+		return PoolSettings{}, infraerrors.BadRequest("UPSTREAM_POOL_INVALID", "Check the pool name, concurrency limit and revision")
+	}
+	if s == nil || s.db == nil || slots == nil {
+		return PoolSettings{}, ErrUpstreamPoolUnavailable
+	}
+	authority, ok := slots.cache.(interface{ OwnsUpstreamPoolCapacity(*sql.DB) bool })
+	if !ok || !authority.OwnsUpstreamPoolCapacity(s.db) {
+		return PoolSettings{}, ErrUpstreamPoolUnavailable
+	}
+	repo, ok := s.accountRepo.(interface {
+		UpdateUpstreamPoolSettings(context.Context, *sql.DB, int64, PoolSettings) (PoolSettings, error)
+	})
+	if !ok {
+		return PoolSettings{}, ErrUpstreamPoolUnavailable
+	}
+	return repo.UpdateUpstreamPoolSettings(ctx, s.db, id, in)
 }
 
 func (s *UpstreamBillingProbeService) Pools(ctx context.Context, id int64) ([]UpstreamPool, error) {

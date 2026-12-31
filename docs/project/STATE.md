@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-40项26完。池绑定与报价精度已验；续池写入、独立登录。
+40项26完。池保存已验；续Live交接验租、改绑及资格。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务（65%）
@@ -84,12 +84,12 @@
 |S32-01/02|done|固定基线、510冲突；398保留|
 |S32-03|in_progress|付费退款/初始域名过；独立登录/包/副本待验|
 |441 账号仅流式|done|重选/会话/退避、HTTP、PG、Redis、UI过|
-|S32-04|in_progress|排空/提交/唯一席/Live/重选/时钟过；待资格/独占/失租/池写/结算|
-|S32-04 池护栏|done|清单/池锁/普通归还；检测及恢复保留池绑定、报价和快照|
-|S32-05|in_progress|双减/释放/重放及共享Redis无人重放恢复子项关闭；待实支/正式包|
+|S32-04|in_progress|排空/唯一席/Live/重选过；待交接验租/改绑/资格/独占/失租/结算|
+|S32-04 池护栏|done|清单/归还/精度、池设置、两组快照乱序与迟写通过|
+|S32-05|in_progress|双减/释放/重放、共享Redis无人重放恢复过；待实支/正式包|
 |S32-05 千问报价|done|状态/内容复用原价、重放单扣、分站拒绝零账；PG37过|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
-|S32-07|in_progress|自有PR22草稿；候选专项/独立审批/上线待验|
+|S32-07|in_progress|PR22草稿，暂停CI；待独立审批/发行/上线|
 ## 外部等待
 - S32-03：启用前运维验跨副本附件回收，管理员确认预审模型及外发（§13.5）。
 - PR19：直更/跨主机/431/432/434、跨区和其他协议待核。

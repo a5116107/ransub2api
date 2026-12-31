@@ -160,12 +160,13 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 			}
 			r := gin.New()
 			RegisterAdminRoutes(r.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: account, Channel: adminhandler.NewChannelHandler(directory, nil, nil)}}, middleware.NewAdminAuthMiddleware(auth, userService, settings, nil), middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), nil, nil, nil)
+			poolRoutes := map[string]string{}
 			for _, registered := range r.Routes() {
 				if registered.Path == poolListTestPath || strings.HasPrefix(registered.Path, poolListTestPath+"/") {
-					require.Equal(t, poolListTestPath, registered.Path)
-					require.Equal(t, "GET", registered.Method)
+					poolRoutes[registered.Method] = registered.Path
 				}
 			}
+			require.Equal(t, map[string]string{"GET": poolListTestPath, "PUT": poolListTestPath + "/:id"}, poolRoutes)
 			if tc.status != 401 && tc.status != 403 {
 				query := mock.ExpectQuery("SELECT id,revision,config FROM upstream_pools WHERE ($1::bigint=0 OR id=$1) ORDER BY id").WithArgs(0)
 				rows := sqlmock.NewRows([]string{"id", "revision", "config"})
@@ -216,6 +217,18 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 			require.Equal(t, tc.status, w.Code, w.Body.String())
 			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 			require.NoError(t, mock.ExpectationsWereMet())
+			if tc.who != "admin" || tc.name == "administrator JWT" {
+				write := httptest.NewRequest("PUT", poolListTestPath+"/3", strings.NewReader(`{"revision":1,"name":"new pool","concurrency":2}`))
+				write.Header = req.Header.Clone()
+				out := httptest.NewRecorder()
+				r.ServeHTTP(out, write)
+				want := 503 // An unrestricted admin still needs authoritative capacity.
+				if tc.status == 401 || tc.status == 403 {
+					want = tc.status
+				}
+				require.Equal(t, want, out.Code, out.Body.String())
+				require.NoError(t, mock.ExpectationsWereMet())
+			}
 			for _, absent := range []string{"synthetic-import-key", "synthetic-live-credential", "synthetic-import-model", "synthetic-provenance", "api_key", "initial_models", "provenance", "upstream_channel_id"} {
 				require.NotContains(t, w.Body.String(), absent)
 			}

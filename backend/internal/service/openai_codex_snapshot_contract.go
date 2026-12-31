@@ -70,61 +70,48 @@ func (c *codexOrderedSchedulerCache) GetAccounts(ctx context.Context, ids []int6
 	return accounts, nil
 }
 
-func (c *codexOrderedSchedulerCache) withFreshUsage(ctx context.Context, accounts []Account, publish func([]Account) error) error {
-	ids := make([]int64, 0, len(accounts))
-	for _, a := range accounts {
-		ids = append(ids, a.ID)
-	}
-	return c.source.WithLatestSchedulerAccounts(ctx, ids, func(fresh []Account) error {
-		byID := make(map[int64]Account, len(fresh))
-		for _, a := range fresh {
-			byID[a.ID] = a
-		}
-		out := make([]Account, 0, len(accounts))
-		for _, a := range accounts {
-			current, exists := byID[a.ID]
-			if !exists {
-				continue
-			}
-			if isOutboxRetryPublication(ctx) {
-				// A delayed retry may publish after a newer main-stream event. Use
-				// every field read under the shared publication lock, including hard
-				// eligibility and credentials, instead of restoring the old object.
-				// Ordinary request feedback retains its existing merge semantics.
-				out = append(out, current)
-				continue
-			}
-			// Preserve other request-triggered runtime feedback; replace only usage
-			// fields with committed values read inside the publication lock.
-			extra := make(map[string]any, len(a.Extra)+len(current.Extra))
-			for k, v := range a.Extra {
-				if !IsCodexUsageExtraKey(k) {
-					extra[k] = v
-				}
-			}
-			for k, v := range current.Extra {
-				if IsCodexUsageExtraKey(k) {
-					extra[k] = v
-				}
-			}
-			a.Extra = extra
-			out = append(out, a)
-		}
-		return publish(out)
-	})
-}
-
 func (c *codexOrderedSchedulerCache) SetAccount(ctx context.Context, a *Account) error {
 	if a == nil {
 		return nil
 	}
-	return c.withFreshUsage(ctx, []Account{*a}, func(fresh []Account) error {
-		if len(fresh) == 0 {
-			return c.DeleteAccount(ctx, a.ID)
+	return c.source.WithLatestSchedulerAccounts(ctx, []int64{a.ID}, func(fresh []Account) error {
+		for i := range fresh {
+			current := &fresh[i]
+			if current.ID != a.ID {
+				continue
+			}
+			if isOutboxRetryPublication(ctx) {
+				// A delayed retry publishes the entire locked row, including hard
+				// eligibility and credentials, not the object it read before waiting.
+				return c.SchedulerCache.SetAccount(ctx, current)
+			}
+			// An ordinary event or request can finish after the pool refresh was
+			// acknowledged. Merge runtime feedback, never the caller's pool state.
+			merged := *a
+			merged.Extra = make(map[string]any, len(a.Extra)+len(current.Extra))
+			for k, v := range a.Extra {
+				if !IsCodexUsageExtraKey(k) {
+					merged.Extra[k] = v
+				}
+			}
+			for k, v := range current.Extra {
+				if IsCodexUsageExtraKey(k) {
+					merged.Extra[k] = v
+				}
+			}
+			for _, key := range UpstreamPoolManagedKeys() {
+				if value, ok := current.Extra[key]; ok {
+					merged.Extra[key] = value
+				} else {
+					delete(merged.Extra, key)
+				}
+			}
+			return c.SchedulerCache.SetAccount(ctx, &merged)
 		}
-		return c.SchedulerCache.SetAccount(ctx, &fresh[0])
+		return c.DeleteAccount(ctx, a.ID)
 	})
 }
+
 func (c *codexOrderedSchedulerCache) SetSnapshot(ctx context.Context, b SchedulerBucket, t SchedulerBucketWriteToken, accounts []Account) error {
 	return c.withLatestSnapshotAccounts(ctx, b, accounts, func(fresh []Account) error {
 		return c.SchedulerCache.SetSnapshot(ctx, b, t, fresh)

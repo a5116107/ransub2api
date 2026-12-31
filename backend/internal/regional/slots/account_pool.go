@@ -27,6 +27,24 @@ func AccountPoolDraining(ctx context.Context, tx *sql.Tx, accountID, poolID int6
 
 const upstreamPoolBudget = "upstream_pool"
 
+// LockAccountCapacity serializes a settings edit with account/Live admission
+// and release. Call before locking the account row and any pool capacity.
+func LockAccountCapacity(ctx context.Context, tx *sql.Tx, id int64) error {
+	return lockBudget(ctx, tx, Resource{Kind: "account", ID: id})
+}
+
+// LockPoolCapacity serializes a settings edit with shared seat accounting.
+func LockPoolCapacity(ctx context.Context, tx *sql.Tx, id int64) error {
+	return lockBudgetRow(ctx, tx, upstreamPoolBudget, id)
+}
+
+// LockPoolCapacity must already be held for a write decision based on this count.
+func PoolCapacityUsed(ctx context.Context, tx *sql.Tx, id int64) (int, error) {
+	var used int
+	err := tx.QueryRowContext(ctx, `SELECT primary_used FROM regional_slot_budgets WHERE kind=$1 AND resource_id=$2`, upstreamPoolBudget, id).Scan(&used)
+	return used, err
+}
+
 // A pool request can cross accounts or pools in competing schedulers. Serialize
 // its exact identity before taking either budget; hash collisions only wait.
 // Released rows still own the identity. The budget lock below this check
@@ -61,7 +79,7 @@ func (p *Primary) reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID 
 	if err := tx.QueryRowContext(ctx, `SELECT granted FROM regional_slot_budgets WHERE kind='account' AND resource_id=$1`, accountID).Scan(&grants); err != nil || grants != 0 {
 		return false, err
 	}
-	if err := lockBudgetRow(ctx, tx, upstreamPoolBudget, admission.PoolID); err != nil {
+	if err := LockPoolCapacity(ctx, tx, admission.PoolID); err != nil {
 		return false, err
 	}
 	// The pool lock can wait while the performance monitor pauses this
@@ -73,8 +91,8 @@ func (p *Primary) reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID 
 	}
 	// The account mirror is not membership authority. Read the committed pool
 	// document after locking its budget, without locking the document row:
-	// upstream config writes take the document before child accounts. Future
-	// management writes must coordinate with this budget before being enabled.
+	// management writes serialize on the document before locking accounts and
+	// this budget. Locking the document here would reverse that order.
 	// A containment check alone accepts duplicate lines and decimal IDs that
 	// the pool reader cannot decode as int64. Only expand bounded arrays;
 	// malformed documents are unavailable, not a SQL failure or a new seat.
@@ -106,7 +124,7 @@ func (p *Primary) reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID 
 }
 
 func releaseAccountPool(ctx context.Context, tx *sql.Tx, poolID int64) error {
-	if err := lockBudgetRow(ctx, tx, upstreamPoolBudget, poolID); err != nil {
+	if err := LockPoolCapacity(ctx, tx, poolID); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE regional_slot_budgets SET primary_used=primary_used-1

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net"
 	"net/http"
@@ -140,6 +141,12 @@ func (c *regionalConcurrencyCache) ReleaseTrackedUserSlot(ctx context.Context, i
 func (c *regionalConcurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, ids []int64) (map[int64]int, error) {
 	return c.counts(ctx, "account", ids)
 }
+
+// OwnsUpstreamPoolCapacity pins settings writes to the admission database.
+func (c *regionalConcurrencyCache) OwnsUpstreamPoolCapacity(db *sql.DB) bool {
+	return !c.runtimeFailed.Load() && c.primary != nil && c.primary.DB == db && c.primary.AccountAdmission != nil
+}
+
 func (c *regionalConcurrencyCache) CountUpstreamPools(ctx context.Context, ids []int64) (map[int64]int, error) {
 	if c.runtimeFailed.Load() || c.primary == nil {
 		return nil, slots.ErrUnavailable

@@ -251,7 +251,7 @@ jobs:
           # The Issue711 fixture resets its own database and default Redis DB.
           docker exec -u postgres "$POSTGRES_CONTAINER" createdb -U postgres regional_live
           go test -race -tags=integration ./internal/repository \
-            -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional|TestSessionLimitCacheSuite$|TestStreamOnlyAccountStorage$|TestWanVideoSettlementReplay$|TestAppOAuth(Postgres|SiteIsolation)$|TestUpstreamPoolListCurrentBindingHTTP$|TestQuality(5xxImmediateDuringRunningProbe|ModelOutcome(PreservesExactPoolBinding|RestoresExactNativeSnapshot)|IsolationPreservesExactPoolBinding)$|TestSubsite(OpeningFee|PaidOpening)|TestMySite(Initial(Custom|Platform)Domain(Concurrent|WaitsForPolicyChange)?|DomainsHTTP)$|TestAdminCollaborationPlatformDomainsHTTP$|TestUsageBillingDirect(DoesNotDebitRefilledBalance|RecoversWithoutReplay)$|TestBillingCacheSuite$|TestMigration(AdminExtensionDrift|Ransub18ReupgradePreservesLateWrites|UpstreamPoolLeavesExistingAccountsUnassigned)$)' \
+            -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional|TestSessionLimitCacheSuite$|TestStreamOnlyAccountStorage$|TestWanVideoSettlementReplay$|TestAppOAuth(Postgres|SiteIsolation)$|TestUpstreamPool(ListCurrentBinding|Settings)HTTP$|TestQuality(5xxImmediateDuringRunningProbe|ModelOutcome(PreservesExactPoolBinding|RestoresExactNativeSnapshot)|IsolationPreservesExactPoolBinding)$|TestSubsite(OpeningFee|PaidOpening)|TestMySite(Initial(Custom|Platform)Domain(Concurrent|WaitsForPolicyChange)?|DomainsHTTP)$|TestAdminCollaborationPlatformDomainsHTTP$|TestUsageBillingDirect(DoesNotDebitRefilledBalance|RecoversWithoutReplay)$|TestBillingCacheSuite$|TestMigration(AdminExtensionDrift|Ransub18ReupgradePreservesLateWrites|UpstreamPoolLeavesExistingAccountsUnassigned)$)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/regional-live.log
           if grep -Eq -- '--- SKIP:|no tests to run' ../evidence/regional-live.log; then
             echo 'A skipped regional test is not evidence'
@@ -270,6 +270,7 @@ jobs:
           grep -F -- '--- PASS: TestRegionalSlotLeaseRejectsFutureGrant (' ../evidence/regional-live.log
           grep -F -- '--- PASS: TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait' ../evidence/regional-live.log
           grep -F -- '--- PASS: TestUpstreamPoolListCurrentBindingHTTP' ../evidence/regional-live.log
+          grep -F -- '--- PASS: TestUpstreamPoolSettingsHTTP' ../evidence/regional-live.log
           for test in 5xxImmediateDuringRunningProbe ModelOutcomePreservesExactPoolBinding ModelOutcomeRestoresExactNativeSnapshot IsolationPreservesExactPoolBinding; do
             grep -F -- "--- PASS: TestQuality${test} (" ../evidence/regional-live.log
           done

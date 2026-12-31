@@ -102,15 +102,8 @@ func ensureCodexFingerprintSeedSQL(extraExpr string) string {
 		"ELSE " + extraExpr + " END"
 }
 
-// The pool transaction owns these fields. Ordinary imports, account edits and
-// runtime patches must not bind, unbind or replace pool decisions.
-var upstreamPoolManagedKeys = [...]string{
-	"upstream_pool_id", "upstream_pool_concurrency", "upstream_cost_first", "upstream_model_costs",
-	"upstream_capability_hold", "upstream_pool_quote", "upstream_model_routes", "upstream_pool_scheduling",
-}
-
 func stripPoolFields(extra map[string]any) {
-	for _, key := range upstreamPoolManagedKeys {
+	for _, key := range service.UpstreamPoolManagedKeys() {
 		delete(extra, key)
 	}
 }
@@ -134,7 +127,7 @@ func stripCodexFingerprintSeedFromExtraUpdate(extra map[string]any) map[string]a
 }
 
 func hasPoolFields(extra map[string]any) bool {
-	for _, key := range upstreamPoolManagedKeys {
+	for _, key := range service.UpstreamPoolManagedKeys() {
 		if _, exists := extra[key]; exists {
 			return true
 		}
@@ -1215,7 +1208,7 @@ func lockAndMergeAccountProbeExtra(
 		if extra == nil {
 			extra = make(map[string]any)
 		}
-		for _, key := range upstreamPoolManagedKeys {
+		for _, key := range service.UpstreamPoolManagedKeys() {
 			if value, exists := exact[key]; exists {
 				extra[key] = value
 			}
