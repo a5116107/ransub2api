@@ -41,7 +41,7 @@ func TestUpstreamPoolListCurrentBindingHTTP(t *testing.T) {
 	var uid, aid, pid, emptyPID int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role) VALUES ('pool-admin@test.invalid','fixture','admin') RETURNING id`).Scan(&uid))
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials,concurrency) VALUES ('live line','openai','apikey','{"api_key":"not-for-pool-read"}',3) RETURNING id`).Scan(&aid))
-	doc := fmt.Sprintf(`{"name":"parent","base_url":"https://user:fixture-url-credential@supplier.test.invalid/?key=fixture-url-query#fixture-url-fragment","concurrency":5,"in_use":99,"lines":[{"account_id":%d,"name":"obsolete","in_use":99,"initial_models":["import-only"],"provenance":{"key":"import-only"}}]}`, aid)
+	doc := fmt.Sprintf(`{"name":"parent","base_url":"https://user:fixture-url-credential@supplier.test.invalid/?key=fixture-url-query#fixture-url-fragment","concurrency":5,"in_use":99,"lines":[{"account_id":%d,"name":"obsolete","platform":"obsolete","group_ids":[997],"concurrency":98,"can_probe":true,"can_trace":true,"in_use":99,"initial_models":["import-only"],"provenance":{"key":"import-only"}}]}`, aid)
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('parent',$1::jsonb) RETURNING id`, doc).Scan(&pid))
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('empty','{"in_use":88,"lines":[]}') RETURNING id`).Scan(&emptyPID))
 	userRepo := repository.NewUserRepository(client, db)
@@ -71,7 +71,7 @@ func TestUpstreamPoolListCurrentBindingHTTP(t *testing.T) {
 		return router
 	}
 	router := newRouter(base)
-	read := func(wantLoad int, wantPool *int, noLines bool) service.UpstreamChannelBinding {
+	get := func() *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequestWithContext(ctx, "GET", "/api/v1/admin/accounts/upstream-pools", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -82,6 +82,11 @@ func TestUpstreamPoolListCurrentBindingHTTP(t *testing.T) {
 		for _, value := range []string{"not-for-pool-read", "import-only", "obsolete", "fixture-url-"} {
 			require.NotContains(t, w.Body.String(), value)
 		}
+		return w
+	}
+	read := func(wantLoad int, wantPool *int, noLines bool) service.UpstreamChannelBinding {
+		t.Helper()
+		w := get()
 		if wantPool == nil {
 			var raw struct {
 				Data struct {
@@ -199,4 +204,35 @@ func TestUpstreamPoolListCurrentBindingHTTP(t *testing.T) {
 	read(0, &one, true)
 	require.NoError(t, primary.Release(ctx, accountResource, "list-pooled"))
 	read(0, &zero, true)
+
+	// The saved pool is not a fallback account directory. A deleted account
+	// keeps its line and channel history, but has no current capacity or tools.
+	_, err = db.ExecContext(ctx, `UPDATE upstream_pools SET config=$1::jsonb, revision=revision+1 WHERE id=$2`, doc, pid)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET deleted_at=clock_timestamp() WHERE id=$1`, aid)
+	require.NoError(t, err)
+	w := get()
+	var deleted struct {
+		Data struct {
+			Items    []service.UpstreamPool
+			Bindings map[int64]service.UpstreamChannelBinding
+		}
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &deleted))
+	require.Len(t, deleted.Data.Items, 2)
+	require.True(t, deleted.Data.Bindings[aid].Deleted)
+	require.Equal(t, binding.ChannelID, deleted.Data.Bindings[aid].ChannelID)
+	require.Equal(t, binding.Revision, deleted.Data.Bindings[aid].Revision)
+	require.Len(t, deleted.Data.Items[0].Lines, 1)
+	line := deleted.Data.Items[0].Lines[0]
+	require.Equal(t, aid, line.AccountID)
+	require.Empty(t, line.Name)
+	require.Empty(t, line.Platform)
+	require.Empty(t, line.GroupIDs)
+	require.Zero(t, line.Concurrency)
+	require.Nil(t, line.InUse)
+	require.False(t, line.CanProbe || line.CanTrace)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET deleted_at=NULL WHERE id=$1`, aid)
+	require.NoError(t, err)
+	require.Equal(t, binding, read(0, &zero, false))
 }

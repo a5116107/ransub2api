@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"slices"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -153,9 +154,10 @@ func (s *UpstreamBillingProbeService) Pools(ctx context.Context, id int64) ([]Up
 	return result, rows.Err()
 }
 
-// PopulatePools replaces saved usage with live observations. A pool can still
-// hold draining seats after its last line is removed.
-func (s *UpstreamBillingProbeService) PopulatePools(ctx context.Context, pools []UpstreamPool, slots *ConcurrencyService) error {
+// PopulatePools replaces saved display fields with live observations and
+// returns the same distinct account IDs for the channel directory. Empty
+// pools may still have draining seats; deleted accounts retain their IDs.
+func (s *UpstreamBillingProbeService) PopulatePools(ctx context.Context, pools []UpstreamPool, slots *ConcurrencyService) ([]int64, error) {
 	ids := make([]int64, 0, len(pools))
 	for i := range pools {
 		pools[i].InUse = nil
@@ -178,56 +180,52 @@ func (s *UpstreamBillingProbeService) PopulatePools(ctx context.Context, pools [
 			}
 		}
 	}
-	for i := range pools {
-		if err := s.populatePoolLines(ctx, &pools[i], slots); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
-// populatePoolLines replaces saved account labels and load with current local data.
-func (s *UpstreamBillingProbeService) populatePoolLines(ctx context.Context, p *UpstreamPool, slots *ConcurrencyService) error {
-	ids := make([]int64, 0, len(p.Lines))
-	for i := range p.Lines {
-		p.Lines[i].InUse = nil
-		p.Lines[i].CanProbe = false
-		p.Lines[i].CanTrace = false
-		ids = append(ids, p.Lines[i].AccountID)
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	if s.accountRepo == nil {
-		return infraerrors.ServiceUnavailable("UPSTREAM_POOL_UNAVAILABLE", "Upstream pool accounts unavailable")
-	}
-	accounts, err := s.accountRepo.GetByIDs(ctx, ids)
-	if err != nil {
-		return err
-	}
-	current := make(map[int64]*Account, len(accounts))
-	for _, a := range accounts {
-		if a != nil {
-			current[a.ID] = a
+	ids = ids[:0]
+	lines := make(map[int64][]*UpstreamLine)
+	for i := range pools {
+		for j := range pools[i].Lines {
+			l := &pools[i].Lines[j]
+			l.Name, l.Platform, l.GroupIDs, l.Concurrency = "", "", nil, 0
+			l.InUse, l.CanProbe, l.CanTrace = nil, false, false
+			if l.AccountID <= 0 {
+				continue
+			}
+			if len(lines[l.AccountID]) == 0 {
+				ids = append(ids, l.AccountID)
+			}
+			lines[l.AccountID] = append(lines[l.AccountID], l)
 		}
 	}
-	ids = ids[:0]
-	for id := range current {
-		ids = append(ids, id)
+	if len(ids) > 0 && s.accountRepo == nil {
+		return nil, infraerrors.ServiceUnavailable("UPSTREAM_POOL_UNAVAILABLE", "Upstream pool accounts unavailable")
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	loads, _ := slots.GetAccountConcurrencySnapshot(readCtx, ids)
-	for i := range p.Lines {
-		l := &p.Lines[i]
-		if a := current[l.AccountID]; a != nil {
-			l.describe(a)
-			if used, ok := loads[l.AccountID]; ok {
+	// Bound the number of credential-bearing accounts retained at once.
+	// Per-line rules can differ even when the underlying account is shared.
+	for batch := range slices.Chunk(ids, 100) {
+		accounts, err := s.accountRepo.GetByIDs(ctx, batch)
+		if err != nil {
+			return nil, err
+		}
+		current := make([]int64, 0, len(accounts))
+		for _, a := range accounts {
+			if a != nil {
+				current = append(current, a.ID)
+				for _, l := range lines[a.ID] {
+					l.describe(a)
+				}
+			}
+		}
+		readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		loads, _ := slots.GetAccountConcurrencySnapshot(readCtx, current)
+		cancel()
+		for id, used := range loads {
+			for _, l := range lines[id] {
 				l.InUse = &used
 			}
 		}
 	}
-	return nil
+	return ids, nil
 }
 
 func (l *UpstreamLine) describe(a *Account) {

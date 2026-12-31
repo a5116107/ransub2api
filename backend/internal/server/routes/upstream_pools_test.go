@@ -44,10 +44,12 @@ func (*poolListUsers) GetByID(_ context.Context, id int64) (*service.User, error
 
 type poolListAccounts struct {
 	service.AccountRepository
-	err error
+	calls [][]int64
+	err   error
 }
 
 func (a *poolListAccounts) GetByIDs(_ context.Context, ids []int64) ([]*service.Account, error) {
+	a.calls = append(a.calls, append([]int64(nil), ids...))
 	if a.err != nil {
 		return nil, a.err
 	}
@@ -78,11 +80,13 @@ func (r *poolListChannels) ReadUpstreamChannelBindings(_ context.Context, ids []
 
 type poolListLoad struct {
 	service.ConcurrencyCache
+	calls   [][]int64
 	err     error
 	missing bool
 }
 
-func (l poolListLoad) GetAccountConcurrencyBatch(_ context.Context, ids []int64) (map[int64]int, error) {
+func (l *poolListLoad) GetAccountConcurrencyBatch(_ context.Context, ids []int64) (map[int64]int, error) {
+	l.calls = append(l.calls, append([]int64(nil), ids...))
 	counts := make(map[int64]int, len(ids))
 	for _, id := range ids {
 		if id == 12 && l.missing {
@@ -105,7 +109,7 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 	}{
 		{"administrator JWT", "admin", 200}, {"unrestricted key", "key", 200},
 		{"observer", "observer", 403}, {"restricted key", "restricted", 403}, {"no credentials", "", 401},
-		{"empty", "admin", 200}, {"pool query fails", "admin", 500}, {"bad document", "admin", 500},
+		{"100 pools sharing accounts", "admin", 200}, {"empty", "admin", 200}, {"pool query fails", "admin", 500}, {"bad document", "admin", 500},
 		{"account lookup fails", "admin", 500}, {"directory not wired", "admin", 503},
 		{"directory repository unavailable", "admin", 503}, {"binding query fails atomically", "admin", 500},
 		{"concurrency unknown", "admin", 200}, {"concurrency count missing", "admin", 200},
@@ -138,7 +142,7 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 			if tc.name == "concurrency unknown" {
 				loads.err = poolListReadError
 			}
-			slots := service.NewConcurrencyService(loads)
+			slots := service.NewConcurrencyService(&loads)
 			t.Cleanup(slots.StopAPIKeyQueue)
 			account := adminhandler.NewAccountHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, slots, nil, nil, nil, nil)
 			account.SetUpstreamBillingProbeService(probe)
@@ -169,6 +173,11 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 				case "pool query fails":
 					query.WillReturnError(poolListReadError)
 				case "empty":
+					query.WillReturnRows(rows)
+				case "100 pools sharing accounts":
+					for id := int64(1); id <= 100; id++ {
+						rows.AddRow(id, 1, fmt.Sprintf(`{"lines":[{"account_id":12},{"account_id":%d},{"account_id":12}]}`, 100+id))
+					}
 					query.WillReturnRows(rows)
 				case "bad document":
 					query.WillReturnRows(rows.AddRow(3, 7, `{"lines":[null],"name":true}`))
@@ -214,6 +223,7 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 				require.Len(t, channels.calls, 2)
 				require.Len(t, channels.calls[0], 100)
 				require.Len(t, channels.calls[1], 12)
+				require.Equal(t, channels.calls, accounts.calls, "account reads must reuse the same unique bounded batches across pools")
 			}
 			if tc.status != 200 {
 				require.NotContains(t, w.Body.String(), "saved pool")
@@ -234,6 +244,24 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 				}
 			}
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+			if tc.name == "100 pools sharing accounts" {
+				require.Len(t, out.Data.Items, 100)
+				require.Len(t, accounts.calls, 2)
+				require.Len(t, accounts.calls[0], 100)
+				require.Equal(t, []int64{200}, accounts.calls[1])
+				require.Equal(t, accounts.calls, loads.calls)
+				require.Equal(t, accounts.calls, channels.calls)
+				for i, pool := range out.Data.Items {
+					require.EqualValues(t, i+1, pool.ID)
+					require.Len(t, pool.Lines, 3)
+					for j, line := range pool.Lines {
+						require.Equal(t, []int64{12, int64(101 + i), 12}[j], line.AccountID)
+						require.NotNil(t, line.InUse)
+						require.Equal(t, []int{2, 0, 2}[j], *line.InUse)
+					}
+				}
+				return
+			}
 			require.Len(t, out.Data.Items, 1)
 			p := out.Data.Items[0]
 			require.EqualValues(t, 3, p.ID)
@@ -252,6 +280,7 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 				}
 			}
 			require.Equal(t, [][]int64{{11, 12}}, channels.calls)
+			require.Equal(t, channels.calls, accounts.calls)
 			require.EqualValues(t, 77, out.Data.Bindings[11].ChannelID)
 			require.EqualValues(t, 3, out.Data.Bindings[11].Revision)
 		})

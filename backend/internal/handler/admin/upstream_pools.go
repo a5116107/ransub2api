@@ -32,23 +32,14 @@ func (h *AccountHandler) ListUpstreamPools(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if err = h.upstreamBillingProbe.PopulatePools(ctx, ps, h.concurrencyService); err != nil {
+	ids, err := h.upstreamBillingProbe.PopulatePools(ctx, ps, h.concurrencyService)
+	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	// Channel ownership comes from the existing operations directory. Never
 	// store a second, potentially stale channel assignment in a pool document.
 	bindings := map[int64]service.UpstreamChannelBinding{}
-	ids := []int64{}
-	seen := map[int64]struct{}{}
-	for _, p := range ps {
-		for _, l := range p.Lines {
-			if _, duplicate := seen[l.AccountID]; l.AccountID > 0 && !duplicate {
-				seen[l.AccountID] = struct{}{}
-				ids = append(ids, l.AccountID)
-			}
-		}
-	}
 	if len(ids) > 0 {
 		if h.upstreamChannels == nil {
 			response.Error(c, http.StatusServiceUnavailable, "Upstream channel bindings unavailable")
