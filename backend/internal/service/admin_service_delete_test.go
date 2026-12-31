@@ -516,6 +516,14 @@ func (s *billingCacheStub) SetUserBalance(ctx context.Context, userID int64, bal
 	panic("unexpected SetUserBalance call")
 }
 
+func (s *billingCacheStub) StartBalanceRefill(context.Context, int64) (string, error) {
+	panic("unexpected StartBalanceRefill call")
+}
+
+func (s *billingCacheStub) RefillUserBalance(context.Context, int64, string, float64) error {
+	panic("unexpected RefillUserBalance call")
+}
+
 func (s *billingCacheStub) DeductUserBalance(ctx context.Context, userID int64, amount float64) error {
 	panic("unexpected DeductUserBalance call")
 }

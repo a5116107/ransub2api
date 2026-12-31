@@ -25,6 +25,14 @@ func (b *billingCacheWorkerStub) SetUserBalance(ctx context.Context, userID int6
 	return nil
 }
 
+func (b *billingCacheWorkerStub) StartBalanceRefill(context.Context, int64) (string, error) {
+	return "", nil
+}
+
+func (b *billingCacheWorkerStub) RefillUserBalance(context.Context, int64, string, float64) error {
+	panic("unexpected RefillUserBalance call")
+}
+
 func (b *billingCacheWorkerStub) DeductUserBalance(ctx context.Context, userID int64, amount float64) error {
 	atomic.AddInt64(&b.balanceUpdates, 1)
 	return nil

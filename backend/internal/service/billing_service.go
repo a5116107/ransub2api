@@ -65,6 +65,10 @@ type BillingCache interface {
 	// Balance operations
 	GetUserBalance(ctx context.Context, userID int64) (float64, error)
 	SetUserBalance(ctx context.Context, userID int64, balance float64) error
+	// StartBalanceRefill returns a short-lived permit, or an empty string if another reader owns it.
+	// A balance mutation invalidates the permit; the refill must not fall back to SetUserBalance.
+	StartBalanceRefill(ctx context.Context, userID int64) (string, error)
+	RefillUserBalance(ctx context.Context, userID int64, permit string, balance float64) error
 	DeductUserBalance(ctx context.Context, userID int64, amount float64) error
 	InvalidateUserBalance(ctx context.Context, userID int64) error
 

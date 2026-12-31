@@ -61,7 +61,7 @@ jobs:
             backend/internal/server/routes/upstream_pools_test.go \
             backend/internal/service/{regional_availability,request_stream_mode,session_limit_release,api_key_simple_mode_siblings,gateway_channel_restriction_load_aware,openai_gateway_service,ai_ops_service,gateway_anthropic_apikey_passthrough}_test.go \
             backend/internal/handler/admin/account_handler_mixed_channel_test.go backend/internal/server/middleware/{cors,group_stream_only}_test.go \
-            backend/internal/repository/{account_repo,session_limit_cache,app_oauth,usage_billing_repo}_integration_test.go \
+            backend/internal/repository/{account_repo,session_limit_cache,app_oauth,usage_billing_repo,subsite_owner}_integration_test.go backend/internal/repository/billing_inflight_cache_test.go \
             backend/internal/handler/{gateway_handler_cancellation,openai_admission_retry,openai_profit_slot_recheck}_test.go \
             backend/internal/handler/grok_media_slots_test.go backend/internal/service/qwen_video_test.go \
             backend/internal/repository/{http_upstream,http_upstream_pre_request_retry,upstream_key_concurrency}_test.go \
@@ -128,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -tags=unit ./internal/service ./internal/repository ./internal/handler ./internal/handler/admin ./internal/server/routes ./internal/server/middleware \
-            -run '^(TestStreamOnly|TestFinishSession|TestAccountPerformanceRegionalSlotUsesLocalAuthority$|TestAccountEligibleForRequestStreamMode$|TestGroupStreamOnly|TestGatewayRoutesGroupStreamOnly|TestGatewayFinalAdmissionBeforeNetwork$|TestAccountTimerRepository|TestUpdateWithAccountBillingSettingsRollsBackWhenOutboxFails$|TestWan|TestGrokMediaVideoCompletionStillClaimsBillingOnce$|TestRegionalVideoCompletionSkipsLegacyBillingClaims$|TestCanvasBrowser(ModelRoutes|OriginPolicy)$|TestUpstreamPoolListRegisteredRoute$|TestRegionalSlotLeaseBatchSingleQuery$|TestAcquireSlotLostReplyReclaimsExactMember$|TestAcquireSlotConfirmedReplyOwnership$|TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestProcurementPolicyHTTPWaitAndRetry|TestProcurementAdapterFinalAdmission|TestExcelBPSForwardRechecksAfterAttachmentOrRejection|TestOpenAIInitialAdmissionStopsRedirectReplay|TestHTTPUpstreamDoCanDisableRedirectsPerRequest|TestIsGrokCLIAccessDeniedFallbackCandidate|TestOpenAIHTTPBillingTargetCompatibility|TestOpenAIPreRequestRetry|TestUpstreamKeyFinalHTTPAdmissionGuard|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
+            -run '^(TestBalanceRefillPermitExpiryAndInvalidation$|TestStreamOnly|TestFinishSession|TestAccountPerformanceRegionalSlotUsesLocalAuthority$|TestAccountEligibleForRequestStreamMode$|TestGroupStreamOnly|TestGatewayRoutesGroupStreamOnly|TestGatewayFinalAdmissionBeforeNetwork$|TestAccountTimerRepository|TestUpdateWithAccountBillingSettingsRollsBackWhenOutboxFails$|TestWan|TestGrokMediaVideoCompletionStillClaimsBillingOnce$|TestRegionalVideoCompletionSkipsLegacyBillingClaims$|TestCanvasBrowser(ModelRoutes|OriginPolicy)$|TestUpstreamPoolListRegisteredRoute$|TestRegionalSlotLeaseBatchSingleQuery$|TestAcquireSlotLostReplyReclaimsExactMember$|TestAcquireSlotConfirmedReplyOwnership$|TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestProcurementPolicyHTTPWaitAndRetry|TestProcurementAdapterFinalAdmission|TestExcelBPSForwardRechecksAfterAttachmentOrRejection|TestOpenAIInitialAdmissionStopsRedirectReplay|TestHTTPUpstreamDoCanDisableRedirectsPerRequest|TestIsGrokCLIAccessDeniedFallbackCandidate|TestOpenAIHTTPBillingTargetCompatibility|TestOpenAIPreRequestRetry|TestUpstreamKeyFinalHTTPAdmissionGuard|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/unit-green.log
           if grep -Eq 'no tests to run|--- SKIP:' ../evidence/unit-green.log; then
             echo 'Skipped or missing unit tests are not evidence'
@@ -140,6 +140,7 @@ jobs:
           for test in WanLookupKeepsAcceptedQuote/openai_video_status WanLookupKeepsAcceptedQuote/openai_video_content WanCompletionClaimsOnlyQuotedUsage WanVideoQuoteUsesOnlyVideoMultiplier GrokMediaVideoCompletionStillClaimsBillingOnce RegionalVideoCompletionSkipsLegacyBillingClaims; do
             grep -F -- "--- PASS: Test${test} (" ../evidence/unit-green.log
           done
+          grep -F -- '--- PASS: TestBalanceRefillPermitExpiryAndInvalidation (' ../evidence/unit-green.log
           grep -F -- '--- PASS: TestCanvasBrowserModelRoutes (' ../evidence/unit-green.log
           grep -F -- '--- PASS: TestCanvasBrowserOriginPolicy (' ../evidence/unit-green.log
           grep -F -- '--- PASS: TestRegionalSlotLeaseBatchSingleQuery (' ../evidence/unit-green.log
@@ -247,7 +248,7 @@ jobs:
           # The Issue711 fixture resets its own database and default Redis DB.
           docker exec -u postgres "$POSTGRES_CONTAINER" createdb -U postgres regional_live
           go test -race -tags=integration ./internal/repository \
-            -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional|TestSessionLimitCacheSuite$|TestStreamOnlyAccountStorage$|TestWanVideoSettlementReplay$|TestAppOAuth(Postgres|SiteIsolation)$|TestUpstreamPoolListCurrentBindingHTTP$|TestMigration(AdminExtensionDrift|Ransub18ReupgradePreservesLateWrites|UpstreamPoolLeavesExistingAccountsUnassigned)$)' \
+            -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional|TestSessionLimitCacheSuite$|TestStreamOnlyAccountStorage$|TestWanVideoSettlementReplay$|TestAppOAuth(Postgres|SiteIsolation)$|TestUpstreamPoolListCurrentBindingHTTP$|TestSubsiteOpeningFee|TestMigration(AdminExtensionDrift|Ransub18ReupgradePreservesLateWrites|UpstreamPoolLeavesExistingAccountsUnassigned)$)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/regional-live.log
           if grep -Eq -- '--- SKIP:|no tests to run' ../evidence/regional-live.log; then
             echo 'A skipped regional test is not evidence'
@@ -266,6 +267,9 @@ jobs:
           grep -F -- '--- PASS: TestRegionalSlotLeaseRejectsFutureGrant (' ../evidence/regional-live.log
           grep -F -- '--- PASS: TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait' ../evidence/regional-live.log
           grep -F -- '--- PASS: TestUpstreamPoolListCurrentBindingHTTP' ../evidence/regional-live.log
+          for test in Guard Refund RefundRejectsStaleBalanceRefill OwnerDeletionHTTP; do
+            grep -F -- "--- PASS: TestSubsiteOpeningFee${test} (" ../evidence/regional-live.log
+          done
           for test in AdminExtensionDrift Ransub18ReupgradePreservesLateWrites/{standard,mixed} UpstreamPoolLeavesExistingAccountsUnassigned; do
             grep -F -- "--- PASS: TestMigration${test} (" ../evidence/regional-live.log
           done

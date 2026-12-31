@@ -11,11 +11,14 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
 const (
 	billingBalanceKeyPrefix   = "billing:balance:"
+	balanceRefillKeyPrefix    = "billing:balance-refill:"
+	balanceRefillTTL          = 10 * time.Second
 	billingSubKeyPrefix       = "billing:sub:"
 	billingRateLimitKeyPrefix = "apikey:rate:"
 	subCacheInvalidateChannel = "subscription:cache:invalidate"
@@ -42,6 +45,10 @@ func jitteredTTL() time.Duration {
 // billingBalanceKey generates the Redis key for user balance cache.
 func billingBalanceKey(userID int64) string {
 	return fmt.Sprintf("%s%d", billingBalanceKeyPrefix, userID)
+}
+
+func balanceRefillKey(userID int64) string {
+	return balanceRefillKeyPrefix + strconv.FormatInt(userID, 10)
 }
 
 // billingSubKey generates the Redis key for subscription cache.
@@ -73,7 +80,17 @@ const (
 )
 
 var (
+	refillBalanceScript = redis.NewScript(`
+		if redis.call('GET', KEYS[2]) ~= ARGV[1] then
+			return 0
+		end
+		redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3], 'NX')
+		redis.call('DEL', KEYS[2])
+		return 1
+	`)
+
 	deductBalanceScript = redis.NewScript(`
+		redis.call('DEL', KEYS[2])
 		local current = redis.call('GET', KEYS[1])
 		if current == false then
 			return 0
@@ -158,9 +175,22 @@ func (c *billingCache) SetUserBalance(ctx context.Context, userID int64, balance
 	return c.rdb.Set(ctx, key, balance, jitteredTTL()).Err()
 }
 
+func (c *billingCache) StartBalanceRefill(ctx context.Context, userID int64) (string, error) {
+	permit := uuid.NewString()
+	claimed, err := c.rdb.SetNX(ctx, balanceRefillKey(userID), permit, balanceRefillTTL).Result()
+	if err != nil || !claimed {
+		return "", err
+	}
+	return permit, nil
+}
+
+func (c *billingCache) RefillUserBalance(ctx context.Context, userID int64, permit string, balance float64) error {
+	return refillBalanceScript.Run(ctx, c.rdb, []string{billingBalanceKey(userID), balanceRefillKey(userID)}, permit, balance, jitteredTTL().Milliseconds()).Err()
+}
+
 func (c *billingCache) DeductUserBalance(ctx context.Context, userID int64, amount float64) error {
 	key := billingBalanceKey(userID)
-	_, err := deductBalanceScript.Run(ctx, c.rdb, []string{key}, amount, int(jitteredTTL().Seconds())).Result()
+	_, err := deductBalanceScript.Run(ctx, c.rdb, []string{key, balanceRefillKey(userID)}, amount, int(jitteredTTL().Seconds())).Result()
 	if err != nil && !errors.Is(err, redis.Nil) {
 		log.Printf("Warning: deduct balance cache failed for user %d: %v", userID, err)
 		return err
@@ -170,7 +200,7 @@ func (c *billingCache) DeductUserBalance(ctx context.Context, userID int64, amou
 
 func (c *billingCache) InvalidateUserBalance(ctx context.Context, userID int64) error {
 	key := billingBalanceKey(userID)
-	return c.rdb.Del(ctx, key).Err()
+	return c.rdb.Del(ctx, key, balanceRefillKey(userID)).Err()
 }
 
 func (c *billingCache) GetSubscriptionCache(ctx context.Context, userID, groupID int64) (*service.SubscriptionCacheData, error) {

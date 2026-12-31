@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
@@ -97,6 +98,79 @@ func TestSubsiteOpeningFeeRefund(t *testing.T) {
 		require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance=11.23 AND (s.opening_fee_status='refunded')=$2 FROM subsites s JOIN users u ON u.id=s.owner_user_id WHERE s.id=$1`, id, status == "pending").Scan(&ok))
 		require.True(t, ok, status)
 	}
+}
+
+type pausedBalanceRead struct {
+	service.UserRepository
+	read   chan float64
+	resume chan struct{}
+}
+
+func (r *pausedBalanceRead) GetByID(ctx context.Context, id int64) (*service.User, error) {
+	user, err := r.UserRepository.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	r.read <- user.Balance
+	select {
+	case <-r.resume:
+		return user, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestSubsiteOpeningFeeRefundRejectsStaleBalanceRefill(t *testing.T) {
+	ctx := t.Context()
+	base := repository.NewTeamFundingHTTPFixture(t)
+	clients, _ := repository.SharedConcurrencyRedisClients(t, 2)
+	base.Redis = clients[0]
+	f := teamHTTPFixtureFor(t, base)
+	api := newCollaborationHTTP(t, f)
+	admin := f.newUser("refund-balance-admin@sites.test.invalid")
+	f.exec(`UPDATE users SET role='admin' WHERE id=$1`, admin)
+	_, err := api.settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{AdminUserID: admin, Language: "en", Phrase: service.AdminComplianceAckPhraseEN})
+	require.NoError(t, err)
+	operator := f.token(admin)
+	owner := f.newUser("refund-balance-owner@sites.test.invalid")
+	f.exec(`UPDATE users SET balance=5.44 WHERE id=$1`, owner)
+	var id int64
+	require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name,opening_fee_amount,opening_fee_status,opening_fee_charged_at) VALUES($1,'Shop',4.56,'charged',now()) RETURNING id`, owner).Scan(&id))
+
+	users := repository.NewUserRepository(f.Client, f.DB)
+	paused := &pausedBalanceRead{UserRepository: users, read: make(chan float64, 1), resume: make(chan struct{})}
+	cache := repository.NewBillingCache(clients[1])
+	nodeA := service.NewBillingCacheService(cache, paused, nil, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(nodeA.Stop)
+	resume := sync.OnceFunc(func() { close(paused.resume) })
+	defer resume()
+	done := make(chan error, 1)
+	go func() {
+		_, err := nodeA.GetUserBalance(ctx, owner)
+		done <- err
+	}()
+	select {
+	case balance := <-paused.read:
+		require.Equal(t, 5.44, balance)
+	case <-time.After(5 * time.Second):
+		t.Fatal("gateway did not read pre-refund balance")
+	}
+	api.request(operator, "PUT", fmt.Sprintf("/api/v1/admin/subsites/%d/status", id), `{"status":"closed"}`, 200)
+	resume()
+	require.NoError(t, <-done)
+	nodeA.Stop() // drain the write queue; the old refill must already have been rejected
+	_, err = cache.GetUserBalance(ctx, owner)
+	require.ErrorIs(t, err, redis.Nil, "a read from before the refund must not repopulate the balance cache")
+
+	nodeB := service.NewBillingCacheService(repository.NewBillingCache(f.Redis), users, nil, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(nodeB.Stop)
+	balance, err := nodeB.GetUserBalance(ctx, owner)
+	require.NoError(t, err)
+	require.Equal(t, 10.0, balance)
+	nodeB.Stop()
+	balance, err = cache.GetUserBalance(ctx, owner)
+	require.NoError(t, err)
+	require.Equal(t, 10.0, balance)
 }
 
 func TestSubsiteOpeningFeeOwnerDeletionHTTP(t *testing.T) {

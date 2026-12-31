@@ -32,6 +32,39 @@ func newInflightTestEnv(t *testing.T, enabled bool, ttlSeconds int) (*miniredis.
 	return mr, cache, svc
 }
 
+func TestBalanceRefillPermitExpiryAndInvalidation(t *testing.T) {
+	ctx := t.Context()
+	mr, cache, _ := newInflightTestEnv(t, false, 30)
+	const userID = 5
+	old, err := cache.StartBalanceRefill(ctx, userID)
+	require.NoError(t, err)
+	require.NotEmpty(t, old)
+	contender, err := cache.StartBalanceRefill(ctx, userID)
+	require.NoError(t, err)
+	require.Empty(t, contender, "only one refill can hold the permit")
+	mr.FastForward(balanceRefillTTL)
+	fresh, err := cache.StartBalanceRefill(ctx, userID)
+	require.NoError(t, err)
+	require.NotEmpty(t, fresh)
+	require.NotEqual(t, old, fresh)
+	require.NoError(t, cache.RefillUserBalance(ctx, userID, old, 2))
+	_, err = cache.GetUserBalance(ctx, userID)
+	require.ErrorIs(t, err, redis.Nil)
+	require.NoError(t, cache.RefillUserBalance(ctx, userID, fresh, 10))
+	balance, err := cache.GetUserBalance(ctx, userID)
+	require.NoError(t, err)
+	require.Equal(t, 10.0, balance)
+
+	require.NoError(t, cache.InvalidateUserBalance(ctx, userID))
+	permit, err := cache.StartBalanceRefill(ctx, userID)
+	require.NoError(t, err)
+	require.NotEmpty(t, permit)
+	require.NoError(t, cache.DeductUserBalance(ctx, userID, 1)) // no cache key to deduct from
+	require.NoError(t, cache.RefillUserBalance(ctx, userID, permit, 10))
+	_, err = cache.GetUserBalance(ctx, userID)
+	require.ErrorIs(t, err, redis.Nil, "a debit on a cache miss still revokes the pending refill")
+}
+
 func inflightCount(t *testing.T, cache *billingCache, userID int64) int64 {
 	t.Helper()
 	zkey, _ := billingInflightKeys(userID)

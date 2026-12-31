@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"math"
 	"strconv"
 	"sync"
@@ -13,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"golang.org/x/sync/singleflight"
 )
@@ -54,7 +54,7 @@ type subscriptionCacheData struct {
 type cacheWriteKind int
 
 const (
-	cacheWriteSetBalance cacheWriteKind = iota
+	cacheWriteRefillBalance cacheWriteKind = iota
 	cacheWriteSetSubscription
 	cacheWriteUpdateSubscriptionUsage
 	cacheWriteDeductBalance
@@ -75,11 +75,12 @@ const (
 // 3. 非阻塞写入，队列满时关键任务同步回退，非关键任务丢弃并告警
 // 4. 统一超时控制，避免慢操作阻塞工作池
 const (
-	cacheWriteWorkerCount     = 10              // 工作协程数量
-	cacheWriteBufferSize      = 1000            // 任务队列缓冲大小
-	cacheWriteTimeout         = 2 * time.Second // 单个写入操作超时
-	cacheWriteDropLogInterval = 5 * time.Second // 丢弃日志节流间隔
-	balanceLoadTimeout        = 3 * time.Second
+	cacheWriteWorkerCount      = 10              // 工作协程数量
+	cacheWriteBufferSize       = 1000            // 任务队列缓冲大小
+	cacheWriteTimeout          = 2 * time.Second // 单个写入操作超时
+	cacheWriteDropLogInterval  = 5 * time.Second // 丢弃日志节流间隔
+	balanceLoadTimeout         = 3 * time.Second
+	balanceRefillPermitTimeout = 250 * time.Millisecond
 )
 
 // cacheWriteTask 缓存写入任务
@@ -89,6 +90,7 @@ type cacheWriteTask struct {
 	groupID          int64
 	apiKeyID         int64
 	balance          float64
+	balancePermit    string
 	amount           float64
 	subscriptionData *subscriptionCacheData
 }
@@ -227,8 +229,10 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 	for task := range ch {
 		ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
 		switch task.kind {
-		case cacheWriteSetBalance:
-			s.setBalanceCache(ctx, task.userID, task.balance)
+		case cacheWriteRefillBalance:
+			if err := s.cache.RefillUserBalance(ctx, task.userID, task.balancePermit, task.balance); err != nil {
+				logger.LegacyPrintf("service.billing_cache", "Warning: refill balance cache failed for user %d: %v", task.userID, err)
+			}
 		case cacheWriteSetSubscription:
 			s.setSubscriptionCache(ctx, task.userID, task.groupID, task.subscriptionData)
 		case cacheWriteUpdateSubscriptionUsage:
@@ -257,8 +261,8 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 // cacheWriteKindName 用于日志中的任务类型标识，便于排查丢弃原因。
 func cacheWriteKindName(kind cacheWriteKind) string {
 	switch kind {
-	case cacheWriteSetBalance:
-		return "set_balance"
+	case cacheWriteRefillBalance:
+		return "refill_balance"
 	case cacheWriteSetSubscription:
 		return "set_subscription"
 	case cacheWriteUpdateSubscriptionUsage:
@@ -343,20 +347,28 @@ func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) 
 
 	// 缓存未命中：singleflight 合并同一 userID 的并发回源请求。
 	value, err, _ := s.balanceLoadSF.Do(strconv.FormatInt(userID, 10), func() (any, error) {
+		// Acquire the permit before reading SQL, without spending the SQL
+		// fallback budget on an unavailable Redis. An invalidation revokes the
+		// permit even if the cached balance did not exist at the time.
+		permitCtx, stopPermit := context.WithTimeout(context.Background(), balanceRefillPermitTimeout)
+		permit, permitErr := s.cache.StartBalanceRefill(permitCtx, userID)
+		stopPermit()
+
 		loadCtx, cancel := context.WithTimeout(context.Background(), balanceLoadTimeout)
 		defer cancel()
-
 		balance, err := s.getUserBalanceFromDB(loadCtx, userID)
 		if err != nil {
 			return nil, err
 		}
 
-		// 异步建立缓存
-		_ = s.enqueueCacheWrite(cacheWriteTask{
-			kind:    cacheWriteSetBalance,
-			userID:  userID,
-			balance: balance,
-		})
+		if permitErr == nil && permit != "" {
+			_ = s.enqueueCacheWrite(cacheWriteTask{
+				kind:          cacheWriteRefillBalance,
+				userID:        userID,
+				balance:       balance,
+				balancePermit: permit,
+			})
+		}
 		return balance, nil
 	})
 	if err != nil {
@@ -376,16 +388,6 @@ func (s *BillingCacheService) getUserBalanceFromDB(ctx context.Context, userID i
 		return 0, fmt.Errorf("get user balance: %w", err)
 	}
 	return user.Balance, nil
-}
-
-// setBalanceCache 设置余额缓存
-func (s *BillingCacheService) setBalanceCache(ctx context.Context, userID int64, balance float64) {
-	if s.cache == nil {
-		return
-	}
-	if err := s.cache.SetUserBalance(ctx, userID, balance); err != nil {
-		logger.LegacyPrintf("service.billing_cache", "Warning: set balance cache failed for user %d: %v", userID, err)
-	}
 }
 
 // DeductBalanceCache 扣减余额缓存（同步调用）
