@@ -85,6 +85,13 @@
         ></textarea>
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <label class="input-label">{{ t('admin.accounts.streamOnly') }}</label>
+          <p class="input-hint">{{ t('admin.accounts.streamOnlyHint') }}</p>
+        </div>
+        <Toggle data-testid="create-stream-only" :aria-label="t('admin.accounts.streamOnly')" v-model="form.stream_only" />
+      </div>
 
       <!-- Platform Selection - Segmented Control Style -->
       <div>
@@ -5506,6 +5513,7 @@ const form = reactive({
   load_factor: null as number | null,
   priority: 1,
   rate_multiplier: 1,
+  stream_only: false,
   group_ids: [] as number[],
   expires_at: null as number | null
 })
@@ -6076,6 +6084,7 @@ const initialChannelId = ref(0), initialChannelConfirmed = ref(false)
 const pendingChannelCreations = new Map<string, unknown>()
 async function runChannelCreation<T>(kind: string, payload: unknown, operation: () => Promise<T>, ids: (value: T) => number[], atomic = false, signal?: AbortSignal): Promise<T> {
  signal?.throwIfAborted()
+ if (kind !== 'account' && form.stream_only) throw new Error(t('admin.accounts.streamOnlyImport'))
  if (!initialChannelId.value) return operation()
  if (!initialChannelConfirmed.value) throw new Error(t('upstreamEntities.confirmCreate'))
  const target = initialChannelId.value, key = JSON.stringify([kind, target, payload])
@@ -6103,6 +6112,7 @@ async function runChannelCreation<T>(kind: string, payload: unknown, operation: 
  return result
 }
 function createAccountWithUpstream(payload: CreateAccountRequest) {
+ if (form.stream_only) payload = { ...payload, stream_only: true }
  if (providerImportMode.value && payload.type === 'apikey' && providerSelection.value) {
    const credentials = { ...payload.credentials }
    delete credentials.api_key
@@ -6203,6 +6213,7 @@ const resetForm = () => {
   autoBPS.reset()
   twoFABusy.value = false
   form.name = ''
+  form.stream_only = false
   openAIRequestTimezone.value = 'Asia/Singapore'
   extraImageModels.value = ''
   extraImageModelPrefixes.value = ''

@@ -1,5 +1,8 @@
 export default {
     accounts: {
+      streamOnly: '仅承接流式请求',
+      streamOnlyImport: '此导入方式不支持预设仅流式。请先关闭开关，导入后在账号编辑中设置。',
+      streamOnlyHint: '非流式对话将使用其他可用账号。',
       domesticRouteAutoSchedule: '国模线路测试自动调度',
       domesticRouteAutoScheduleHint: '每小时沿此账号的出口发送一次短流式请求，可能消耗上游额度。首字低于 3 秒开启调度，达到 3 秒、超时或上游失败时关闭。暂停调度期间继续复测。',
       platformSwitch: {

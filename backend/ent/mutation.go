@@ -2850,6 +2850,7 @@ type AccountMutation struct {
 	session_window_end          *time.Time
 	session_window_status       *string
 	quota_dimension             *account.QuotaDimension
+	stream_only                 *bool
 	clearedFields               map[string]struct{}
 	groups                      map[int64]struct{}
 	removedgroups               map[int64]struct{}
@@ -4462,6 +4463,42 @@ func (m *AccountMutation) ResetQuotaDimension() {
 	m.quota_dimension = nil
 }
 
+// SetStreamOnly sets the "stream_only" field.
+func (m *AccountMutation) SetStreamOnly(b bool) {
+	m.stream_only = &b
+}
+
+// StreamOnly returns the value of the "stream_only" field in the mutation.
+func (m *AccountMutation) StreamOnly() (r bool, exists bool) {
+	v := m.stream_only
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStreamOnly returns the old "stream_only" field's value of the Account entity.
+// If the Account object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AccountMutation) OldStreamOnly(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStreamOnly is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStreamOnly requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStreamOnly: %w", err)
+	}
+	return oldValue.StreamOnly, nil
+}
+
+// ResetStreamOnly resets all changes to the "stream_only" field.
+func (m *AccountMutation) ResetStreamOnly() {
+	m.stream_only = nil
+}
+
 // AddGroupIDs adds the "groups" edge to the Group entity by ids.
 func (m *AccountMutation) AddGroupIDs(ids ...int64) {
 	if m.groups == nil {
@@ -4725,7 +4762,7 @@ func (m *AccountMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AccountMutation) Fields() []string {
-	fields := make([]string, 0, 32)
+	fields := make([]string, 0, 33)
 	if m.created_at != nil {
 		fields = append(fields, account.FieldCreatedAt)
 	}
@@ -4822,6 +4859,9 @@ func (m *AccountMutation) Fields() []string {
 	if m.quota_dimension != nil {
 		fields = append(fields, account.FieldQuotaDimension)
 	}
+	if m.stream_only != nil {
+		fields = append(fields, account.FieldStreamOnly)
+	}
 	return fields
 }
 
@@ -4894,6 +4934,8 @@ func (m *AccountMutation) Field(name string) (ent.Value, bool) {
 		return m.ParentAccountID()
 	case account.FieldQuotaDimension:
 		return m.QuotaDimension()
+	case account.FieldStreamOnly:
+		return m.StreamOnly()
 	}
 	return nil, false
 }
@@ -4967,6 +5009,8 @@ func (m *AccountMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldParentAccountID(ctx)
 	case account.FieldQuotaDimension:
 		return m.OldQuotaDimension(ctx)
+	case account.FieldStreamOnly:
+		return m.OldStreamOnly(ctx)
 	}
 	return nil, fmt.Errorf("unknown Account field %s", name)
 }
@@ -5199,6 +5243,13 @@ func (m *AccountMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetQuotaDimension(v)
+		return nil
+	case account.FieldStreamOnly:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStreamOnly(v)
 		return nil
 	}
 	return fmt.Errorf("unknown Account field %s", name)
@@ -5524,6 +5575,9 @@ func (m *AccountMutation) ResetField(name string) error {
 		return nil
 	case account.FieldQuotaDimension:
 		m.ResetQuotaDimension()
+		return nil
+	case account.FieldStreamOnly:
+		m.ResetStreamOnly()
 		return nil
 	}
 	return fmt.Errorf("unknown Account field %s", name)

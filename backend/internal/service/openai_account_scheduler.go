@@ -2425,6 +2425,9 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if account == nil {
 		return false, "account_nil"
 	}
+	if !AccountEligibleForRequestStreamMode(account, RequestStreamModeFromContext(ctx)) {
+		return false, "stream_only"
+	}
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return false, "group_membership_changed"
 	}

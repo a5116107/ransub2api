@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -99,6 +100,68 @@ func profitBillingScopeTestAccount(t *testing.T, id int64, model, protocol strin
 		"entries": []map[string]any{{"model": model, "protocol": protocol, "service_tier": "priority", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": covered}},
 	}
 	return account
+}
+
+type streamWaitAuthority struct {
+	service.AccountRepository
+	reads      int
+	restrictAt int
+}
+
+func (r *streamWaitAuthority) PerformancePaused(context.Context, []int64) (map[int64]bool, error) {
+	return nil, nil
+}
+func (r *streamWaitAuthority) AIOpsRuntime(_ context.Context, ids []int64) (map[int64]service.AIOpsRuntime, error) {
+	r.reads++
+	return map[int64]service.AIOpsRuntime{ids[0]: {StreamOnly: ids[0] == 1 && r.reads >= r.restrictAt}}, nil
+}
+
+type streamWaitSlots struct {
+	profitCountingConcurrencyCache
+	waits int
+}
+
+func (c *streamWaitSlots) AcquireAccountSlot(_ context.Context, id int64, _ int, _ string) (bool, error) {
+	return id == 2, nil
+}
+func (c *streamWaitSlots) IncrementAccountWaitCount(context.Context, int64, int) (bool, error) {
+	c.waits++
+	return true, nil
+}
+func (c *streamWaitSlots) DecrementAccountWaitCount(context.Context, int64) error {
+	c.waits--
+	return nil
+}
+
+func TestStreamOnlyQueueReselect(t *testing.T) {
+	for _, restrictAt := range []int{1, 3} {
+		t.Run(fmt.Sprint(restrictAt), func(t *testing.T) {
+			repo := &streamWaitAuthority{restrictAt: restrictAt}
+			slots := &streamWaitSlots{}
+			concurrency := service.ProvideConcurrencyService(slots, repo, &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}, nil)
+			defer concurrency.StopAPIKeyQueue()
+			h := &OpenAIGatewayHandler{gatewayService: &service.OpenAIGatewayService{}, concurrencyHelper: NewConcurrencyHelper(concurrency, SSEPingFormatClaude, 0)}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequestWithContext(service.WithRequestStreamMode(t.Context(), service.RequestStreamModeNonStream), http.MethodPost, "/v1/responses", nil)
+			started := false
+			selectSlot := func(id int64) (func(), openAISlotAcquireResult) {
+				selection := &service.AccountSelectionResult{Account: profitSlotTestAccount(id, 0.2), WaitPlan: &service.AccountWaitPlan{AccountID: id, MaxConcurrency: 1, MaxWaiting: 4, Timeout: time.Second}}
+				return h.acquireResponsesAccountSlot(c, nil, "", selection, false, &started, zap.NewNop())
+			}
+			release, result := selectSlot(1)
+			require.Nil(t, release)
+			require.Equal(t, openAISlotAcquireProfitVetoed, result)
+			require.False(t, c.Writer.Written())
+			require.Zero(t, slots.waits)
+			require.Equal(t, restrictAt, repo.reads)
+			release, result = selectSlot(2)
+			require.Equal(t, openAISlotAcquireOK, result)
+			require.NotNil(t, release)
+			release()
+			require.Equal(t, int64(1), slots.accountReleases.Load())
+		})
+	}
 }
 
 func TestAcquireResponsesAccountSlotBillingScope(t *testing.T) {

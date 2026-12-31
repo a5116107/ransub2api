@@ -321,6 +321,7 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 		Notes:                 cloneAccountValuePointer(source.Notes),
 		Platform:              source.Platform,
 		Type:                  source.Type,
+		StreamOnly:            &source.StreamOnly,
 		Credentials:           credentials,
 		Extra:                 extra,
 		ProxyID:               cloneAccountValuePointer(proxyID),
@@ -475,6 +476,7 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		Notes:                    normalizeAccountNotes(input.Notes),
 		Platform:                 input.Platform,
 		Type:                     input.Type,
+		StreamOnly:               input.StreamOnly != nil && *input.StreamOnly,
 		Credentials:              input.Credentials,
 		Extra:                    accountExtra,
 		ProxyID:                  input.ProxyID,
@@ -1100,6 +1102,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	if input.AutoPauseOnExpired != nil {
 		account.AutoPauseOnExpired = *input.AutoPauseOnExpired
+	}
+	if input.StreamOnly != nil {
+		account.StreamOnly = *input.StreamOnly
 	}
 
 	ctx, err = prepareUpstreamBillingManualApplicability(ctx, account, input.ManualRateApplicability, time.Now())

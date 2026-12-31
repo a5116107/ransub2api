@@ -31,6 +31,32 @@ func regionalAvailabilityDoc(t *testing.T, account *Account, reports []*Availabi
 	return raw
 }
 
+func TestStreamOnlyRegionalPreSend(t *testing.T) {
+	selected := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Credentials: map[string]any{"api_key": "fixture"}}
+	current := *selected
+	replica := regionalTestReplica(t, filepath.Join(t.TempDir(), "state"), true)
+	reader, err := NewRegionalSchedulerReader(replica)
+	require.NoError(t, err)
+	snapshot := NewSchedulerSnapshotService(nil, nil, nil, nil, nil)
+	snapshot.SetLocalSnapshotReader(reader)
+	primary := &availabilityAdmissionRepo{readErr: errors.New("regional requests must not read primary")}
+	limiter := &RateLimitService{availabilityReader: primary}
+	for _, restricted := range []bool{false, true, false} {
+		current.StreamOnly = restricted
+		require.NoError(t, replica.PublishNext(t.Context(), "test", time.Minute, regionalAvailabilityDoc(t, &current, nil)))
+		for _, mode := range []RequestStreamMode{RequestStreamModeNonStream, RequestStreamModeStream} {
+			req := httptest.NewRequestWithContext(WithRequestStreamMode(t.Context(), mode), http.MethodPost, "/v1/messages", nil)
+			err := limiter.admitAvailabilityRequest(req, selected, snapshot)
+			if restricted && mode == RequestStreamModeNonStream {
+				require.True(t, IsOpenAITurnAdmissionError(err), "late stream-only restriction must stop a prepared send")
+			} else {
+				require.NoError(t, err)
+			}
+		}
+	}
+	require.Zero(t, primary.reads)
+}
+
 func TestRegionalAvailabilityAdmissionNeverReadsPrimary(t *testing.T) {
 	for _, candidateOnly := range []bool{false, true} {
 		t.Run(map[bool]string{false: "legacy_packet", true: "candidate_only"}[candidateOnly], func(t *testing.T) {

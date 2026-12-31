@@ -2008,7 +2008,7 @@ func (r *gatewayFinalAdmissionRepo) GetByID(context.Context, int64) (*Account, e
 }
 
 func TestGatewayFinalAdmissionBeforeNetwork(t *testing.T) {
-	for _, change := range []string{"missing repository", "read failure", "removed", "key", "membership", "rate", "target", "wrong row", "paused", "base", "sale"} {
+	for _, change := range []string{"missing repository", "read failure", "removed", "key", "membership", "rate", "target", "wrong row", "paused", "stream only", "base", "sale"} {
 		t.Run(change, func(t *testing.T) {
 			account := profitControlSyncedTestAccount(time.Now().UTC())
 			account.Platform = PlatformAnthropic
@@ -2037,6 +2037,9 @@ func TestGatewayFinalAdmissionBeforeNetwork(t *testing.T) {
 			case "wrong row":
 				latest.ID++
 				reason = "latest_state_unavailable"
+			case "stream only":
+				latest.StreamOnly = true
+				reason = "account_ineligible"
 			case "paused":
 				latest.Schedulable = false
 				reason = "account_ineligible"
@@ -2057,6 +2060,7 @@ func TestGatewayFinalAdmissionBeforeNetwork(t *testing.T) {
 				svc.accountRepo = nil
 			}
 			ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{groupID: 9, threshold: 0.5})
+			ctx = WithRequestStreamMode(ctx, RequestStreamModeNonStream)
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
 			_, err := svc.forwardAnthropicAPIKeyPassthrough(ctx, c, account, []byte(`{"model":"claude-fixture","messages":[{"role":"user","content":"hello"}]}`), "claude-fixture", "claude-fixture", false, time.Now())

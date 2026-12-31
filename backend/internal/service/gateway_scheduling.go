@@ -75,29 +75,30 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
 	}
 
-	// anthropic/gemini 分组支持混合调度（包含启用了 mixed_scheduling 的 antigravity 账户）
-	// 注意：强制平台模式不走混合调度
+	// Only native groups allow mixing; forced platforms retain their scope.
+	pick := s.selectAccountForModelWithPlatform
 	if (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform {
-		account, err := s.selectAccountWithMixedScheduling(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform)
+		pick = s.selectAccountWithMixedScheduling
+	}
+	return selectWithStreamFallback(ctx, excludedIDs, func(skip map[int64]struct{}) (*Account, error) {
+		account, err := pick(ctx, groupID, sessionHash, requestedModel, skip, platform)
 		if err != nil {
 			return nil, err
 		}
 		return s.hydrateSelectedAccount(ctx, account, groupID)
-	}
-
-	// antigravity 分组、强制平台模式或无分组使用单平台选择
-	// 注意：强制平台模式也必须遵守分组限制，不再回退到全平台查询
-	account, err := s.selectAccountForModelWithPlatform(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform)
-	if err != nil {
-		return nil, err
-	}
-	return s.hydrateSelectedAccount(ctx, account, groupID)
+	})
 }
 
 // SelectAccountWithLoadAwareness selects account with load-awareness and wait plan.
 // metadataUserID: 用于客户端亲和调度，从中提取客户端 ID
 // sub2apiUserID: 系统用户 ID，用于二维亲和调度
 func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, metadataUserID string, sub2apiUserID int64) (*AccountSelectionResult, error) {
+	return selectWithStreamFallback(ctx, excludedIDs, func(skip map[int64]struct{}) (*AccountSelectionResult, error) {
+		return s.selectWithLoadAwarenessOnce(ctx, groupID, sessionHash, requestedModel, skip, metadataUserID, sub2apiUserID)
+	})
+}
+
+func (s *GatewayService) selectWithLoadAwarenessOnce(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, metadataUserID string, sub2apiUserID int64) (*AccountSelectionResult, error) {
 	// 调试日志：记录调度入口参数
 	excludedIDsList := make([]int64, 0, len(excludedIDs))
 	for id := range excludedIDs {
@@ -175,39 +176,27 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 			}
 
 			result, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
+			if IsStreamOnlyChange(err) {
+				return nil, err
+			}
+			var plan *AccountWaitPlan
+			var release func()
 			if err == nil && result.Acquired {
-				// 获取槽位后检查会话限制（使用 sessionHash 作为会话标识符）
-				if !s.checkAndRegisterSession(ctx, account, sessionHash) {
-					result.ReleaseFunc()                   // 释放槽位
-					localExcluded[account.ID] = struct{}{} // 排除此账号
-					continue                               // 重新选择
-				}
-				return s.newSelectionResult(ctx, groupID, account, true, result.ReleaseFunc, nil)
-			}
-
-			// 对于等待计划的情况，也需要先检查会话限制
-			if !s.checkAndRegisterSession(ctx, account, sessionHash) {
-				localExcluded[account.ID] = struct{}{}
-				continue
-			}
-
-			if stickyAccountID > 0 && stickyAccountID == account.ID && s.concurrencyService != nil {
-				waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, account.ID)
-				if waitingCount < cfg.StickySessionMaxWaiting {
-					return s.newSelectionResult(ctx, groupID, account, false, nil, &AccountWaitPlan{
-						AccountID:      account.ID,
-						MaxConcurrency: account.Concurrency,
-						Timeout:        cfg.StickySessionWaitTimeout,
-						MaxWaiting:     cfg.StickySessionMaxWaiting,
-					})
+				release = result.ReleaseFunc
+			} else {
+				plan = &AccountWaitPlan{AccountID: account.ID, MaxConcurrency: account.Concurrency, Timeout: cfg.FallbackWaitTimeout, MaxWaiting: cfg.FallbackMaxWaiting}
+				if stickyAccountID > 0 && stickyAccountID == account.ID && s.concurrencyService != nil {
+					waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, account.ID)
+					if waitingCount < cfg.StickySessionMaxWaiting {
+						plan.Timeout, plan.MaxWaiting = cfg.StickySessionWaitTimeout, cfg.StickySessionMaxWaiting
+					}
 				}
 			}
-			return s.newSelectionResult(ctx, groupID, account, false, nil, &AccountWaitPlan{
-				AccountID:      account.ID,
-				MaxConcurrency: account.Concurrency,
-				Timeout:        cfg.FallbackWaitTimeout,
-				MaxWaiting:     cfg.FallbackMaxWaiting,
-			})
+			selection, err := s.admitGatewaySelection(ctx, groupID, account, sessionHash, release, plan)
+			if err != nil || selection != nil {
+				return selection, err
+			}
+			localExcluded[account.ID] = struct{}{}
 		}
 	}
 
@@ -367,12 +356,16 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 
 						if rpmPass { // 粘性会话窗口费用+RPM 检查
 							result, err := s.tryAcquireAccountSlot(ctx, stickyAccountID, stickyAccount.Concurrency)
+							if IsStreamOnlyChange(err) {
+								return nil, err
+							}
 							if err == nil && result.Acquired {
-								// 会话数量限制检查
-								if !s.checkAndRegisterSession(ctx, stickyAccount, sessionHash) {
-									result.ReleaseFunc() // 释放槽位
+								selection, err := s.admitGatewaySelection(ctx, groupID, stickyAccount, sessionHash, result.ReleaseFunc, nil)
+								if err != nil {
+									return nil, err
+								}
+								if selection == nil {
 									stickyCacheMissReason = "session_limit"
-									// 继续到负载感知选择
 								} else {
 									slog.Debug("sticky.layer1_5_hit",
 										"account_id", stickyAccountID,
@@ -382,28 +375,23 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 									if s.debugModelRoutingEnabled() {
 										logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), stickyAccountID)
 									}
-									return s.newSelectionResult(ctx, groupID, stickyAccount, true, result.ReleaseFunc, nil)
+									return selection, nil
 								}
 							}
 
 							if stickyCacheMissReason == "" {
 								waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, stickyAccountID)
 								if waitingCount < cfg.StickySessionMaxWaiting {
-									// 会话数量限制检查（等待计划也需要占用会话配额）
-									if !s.checkAndRegisterSession(ctx, stickyAccount, sessionHash) {
-										stickyCacheMissReason = "session_limit"
-										// 会话限制已满，继续到负载感知选择
-									} else {
-										// 必须走 newSelectionResult 以 hydrate 账号凭证：
-										// 调度快照中的账号是精简版（OAuth token 等被剥离），
-										// 直接返回会导致后续转发缺少凭证而鉴权失败。
-										return s.newSelectionResult(ctx, groupID, stickyAccount, false, nil, &AccountWaitPlan{
-											AccountID:      stickyAccountID,
-											MaxConcurrency: stickyAccount.Concurrency,
-											Timeout:        cfg.StickySessionWaitTimeout,
-											MaxWaiting:     cfg.StickySessionMaxWaiting,
-										})
+									selection, err := s.admitGatewaySelection(ctx, groupID, stickyAccount, sessionHash, nil, &AccountWaitPlan{
+										AccountID:      stickyAccountID,
+										MaxConcurrency: stickyAccount.Concurrency,
+										Timeout:        cfg.StickySessionWaitTimeout,
+										MaxWaiting:     cfg.StickySessionMaxWaiting,
+									})
+									if err != nil || selection != nil {
+										return selection, err
 									}
+									stickyCacheMissReason = "session_limit"
 								} else {
 									stickyCacheMissReason = "wait_queue_full"
 								}
@@ -483,37 +471,48 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 				// 4. 尝试获取槽位
 				for _, item := range routingAvailable {
 					result, err := s.tryAcquireAccountSlot(ctx, item.account.ID, item.account.Concurrency)
+					if IsStreamOnlyChange(err) {
+						return nil, err
+					}
 					if err == nil && result.Acquired {
-						// 会话数量限制检查
-						if !s.checkAndRegisterSession(ctx, item.account, sessionHash) {
-							result.ReleaseFunc() // 释放槽位，继续尝试下一个账号
+						selection, err := s.admitGatewaySelection(ctx, groupID, item.account, sessionHash, result.ReleaseFunc, nil)
+
+						if err != nil {
+							return nil, err
+						}
+						if selection == nil {
 							continue
 						}
+
 						if sessionHash != "" && s.cache != nil {
 							_ = s.bindGatewayStickySessionDuringSelection(ctx, groupID, sessionHash, item.account.ID)
 						}
 						if s.debugModelRoutingEnabled() {
 							logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] routed select: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), item.account.ID)
 						}
-						return s.newSelectionResult(ctx, groupID, item.account, true, result.ReleaseFunc, nil)
+						return selection, nil
 					}
 				}
 
 				// 5. 所有路由账号槽位满，尝试返回等待计划（选择负载最低的）
 				// 遍历找到第一个满足会话限制的账号
 				for _, item := range routingAvailable {
-					if !s.checkAndRegisterSession(ctx, item.account, sessionHash) {
-						continue // 会话限制已满，尝试下一个
-					}
-					if s.debugModelRoutingEnabled() {
-						logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] routed wait: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), item.account.ID)
-					}
-					return s.newSelectionResult(ctx, groupID, item.account, false, nil, &AccountWaitPlan{
+					selection, err := s.admitGatewaySelection(ctx, groupID, item.account, sessionHash, nil, &AccountWaitPlan{
 						AccountID:      item.account.ID,
 						MaxConcurrency: item.account.Concurrency,
 						Timeout:        cfg.StickySessionWaitTimeout,
 						MaxWaiting:     cfg.StickySessionMaxWaiting,
 					})
+					if err != nil {
+						return nil, err
+					}
+					if selection == nil {
+						continue
+					}
+					if s.debugModelRoutingEnabled() {
+						logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] routed wait: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), item.account.ID)
+					}
+					return selection, nil
 				}
 				// 所有路由账号会话限制都已满，继续到 Layer 2 回退
 			}
@@ -569,10 +568,15 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 
 				if !clearSticky && platformOK && profitOK && modelSupported && channelOK && modelSchedulable && quotaOK && windowCostOK && rpmOK && schedulable {
 					result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
+					if IsStreamOnlyChange(err) {
+						return nil, err
+					}
 					if err == nil && result.Acquired {
-						// 会话数量限制检查
-						if !s.checkAndRegisterSession(ctx, account, sessionHash) {
-							result.ReleaseFunc() // 释放槽位，继续到 Layer 2
+						selection, err := s.admitGatewaySelection(ctx, groupID, account, sessionHash, result.ReleaseFunc, nil)
+						if err != nil {
+							return nil, err
+						}
+						if selection == nil {
 							slog.Debug("sticky.layer1_5_no_routing_miss",
 								"account_id", accountID,
 								"reason", "session_limit",
@@ -587,7 +591,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 							if s.cache != nil {
 								_ = s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), sessionHash, stickySessionTTL)
 							}
-							return s.newSelectionResult(ctx, groupID, account, true, result.ReleaseFunc, nil)
+							return selection, nil
 						}
 					} else {
 						slog.Debug("sticky.layer1_5_no_routing_slot_busy",
@@ -598,21 +602,22 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 
 					waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, accountID)
 					if waitingCount < cfg.StickySessionMaxWaiting {
-						// 会话数量限制检查（等待计划也需要占用会话配额）
-						if !s.checkAndRegisterSession(ctx, account, sessionHash) {
-							// 会话限制已满，继续到 Layer 2
-						} else {
+						selection, err := s.admitGatewaySelection(ctx, groupID, account, sessionHash, nil, &AccountWaitPlan{
+							AccountID:      accountID,
+							MaxConcurrency: account.Concurrency,
+							Timeout:        cfg.StickySessionWaitTimeout,
+							MaxWaiting:     cfg.StickySessionMaxWaiting,
+						})
+						if err != nil {
+							return nil, err
+						}
+						if selection != nil {
 							slog.Debug("sticky.layer1_5_no_routing_hit",
 								"account_id", accountID,
 								"session", shortSessionHash(sessionHash),
 								"result", "wait_plan",
 							)
-							return s.newSelectionResult(ctx, groupID, account, false, nil, &AccountWaitPlan{
-								AccountID:      accountID,
-								MaxConcurrency: account.Concurrency,
-								Timeout:        cfg.StickySessionWaitTimeout,
-								MaxWaiting:     cfg.StickySessionMaxWaiting,
-							})
+							return selection, nil
 						}
 					}
 				} else if !clearSticky {
@@ -758,15 +763,19 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 				}
 
 				result, err := s.tryAcquireAccountSlot(ctx, selected.account.ID, selected.account.Concurrency)
+				if IsStreamOnlyChange(err) {
+					return nil, err
+				}
 				if err == nil && result.Acquired {
-					// 会话数量限制检查
-					if !s.checkAndRegisterSession(ctx, selected.account, sessionHash) {
-						result.ReleaseFunc() // 释放槽位，继续尝试下一个账号
-					} else {
+					selection, err := s.admitGatewaySelection(ctx, groupID, selected.account, sessionHash, result.ReleaseFunc, nil)
+					if err != nil {
+						return nil, err
+					}
+					if selection != nil {
 						if sessionHash != "" && s.cache != nil {
 							_ = s.bindGatewayStickySessionDuringSelection(ctx, groupID, sessionHash, selected.account.ID)
 						}
-						return s.newSelectionResult(ctx, groupID, selected.account, true, result.ReleaseFunc, nil)
+						return selection, nil
 					}
 				}
 
@@ -787,16 +796,15 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	s.sortCandidatesForFallback(candidates, preferOAuth, cfg.FallbackSelectionMode)
 	candidates = lineOrder.partitionAccounts(candidates)
 	for _, acc := range candidates {
-		// 会话数量限制检查（等待计划也需要占用会话配额）
-		if !s.checkAndRegisterSession(ctx, acc, sessionHash) {
-			continue // 会话限制已满，尝试下一个账号
-		}
-		return s.newSelectionResult(ctx, groupID, acc, false, nil, &AccountWaitPlan{
+		selection, err := s.admitGatewaySelection(ctx, groupID, acc, sessionHash, nil, &AccountWaitPlan{
 			AccountID:      acc.ID,
 			MaxConcurrency: acc.Concurrency,
 			Timeout:        cfg.FallbackWaitTimeout,
 			MaxWaiting:     cfg.FallbackMaxWaiting,
 		})
+		if err != nil || selection != nil {
+			return selection, err
+		}
 	}
 	return nil, ErrNoAvailableAccounts
 }
@@ -807,18 +815,19 @@ func (s *GatewayService) tryAcquireByLegacyOrder(ctx context.Context, candidates
 
 	for _, acc := range ordered {
 		result, err := s.tryAcquireAccountSlot(ctx, acc.ID, acc.Concurrency)
+		if IsStreamOnlyChange(err) {
+			return nil, false, err
+		}
 		if err == nil && result.Acquired {
-			// 会话数量限制检查
-			if !s.checkAndRegisterSession(ctx, acc, sessionHash) {
-				result.ReleaseFunc() // 释放槽位，继续尝试下一个账号
+			selection, err := s.admitGatewaySelection(ctx, groupID, acc, sessionHash, result.ReleaseFunc, nil)
+			if err != nil {
+				return nil, false, err
+			}
+			if selection == nil {
 				continue
 			}
 			if sessionHash != "" && s.cache != nil {
 				_ = s.bindGatewayStickySessionDuringSelection(ctx, groupID, sessionHash, acc.ID)
-			}
-			selection, err := s.newSelectionResult(ctx, groupID, acc, true, result.ReleaseFunc, nil)
-			if err != nil {
-				return nil, false, err
 			}
 			return selection, true, nil
 		}
@@ -1208,7 +1217,7 @@ func (s *GatewayService) isAccountSchedulableForSelection(account *Account) bool
 }
 
 func (s *GatewayService) isAccountSchedulableForModelSelection(ctx context.Context, account *Account, requestedModel string) bool {
-	if account == nil {
+	if !AccountEligibleForRequestStreamMode(account, RequestStreamModeFromContext(ctx)) {
 		return false
 	}
 	if account.IsGateway() {
@@ -1367,7 +1376,7 @@ func (s *GatewayService) isAccountSchedulableForQuota(account *Account) bool {
 // 返回 true 表示可调度，false 表示不可调度
 func (s *GatewayService) isAccountSchedulableForWindowCost(ctx context.Context, account *Account, isSticky bool) bool {
 	// 只检查 Anthropic OAuth/SetupToken 账号
-	if !account.IsAnthropicOAuthOrSetupToken() {
+	if account == nil || !account.IsAnthropicOAuthOrSetupToken() {
 		return true
 	}
 
@@ -1467,9 +1476,10 @@ func (s *GatewayService) IncrementAccountRPM(ctx context.Context, accountID int6
 // 仅适用于 Anthropic OAuth/SetupToken 账号
 // sessionID: 会话标识符（使用粘性会话的 hash）
 // 返回 true 表示允许（在限制内或会话已存在），false 表示拒绝（超出限制且是新会话）
-func (s *GatewayService) checkAndRegisterSession(ctx context.Context, account *Account, sessionID string) bool {
+func (s *GatewayService) checkAndRegisterSession(ctx context.Context, selection *AccountSelectionResult, sessionID string) bool {
+	account := selection.Account
 	// 只检查 Anthropic OAuth/SetupToken 账号
-	if !account.IsAnthropicOAuthOrSetupToken() {
+	if account == nil || !account.IsAnthropicOAuthOrSetupToken() {
 		return true
 	}
 
@@ -1484,33 +1494,27 @@ func (s *GatewayService) checkAndRegisterSession(ctx context.Context, account *A
 
 	idleTimeout := time.Duration(account.GetSessionIdleTimeoutMinutes()) * time.Minute
 
-	allowed, err := s.sessionLimitCache.RegisterSession(ctx, account.ID, sessionID, maxSessions, idleTimeout)
+	allowed, finish, err := s.sessionLimitCache.RegisterSession(ctx, account.ID, sessionID, maxSessions, idleTimeout)
 	if err != nil {
 		// 失败开放：缓存错误时允许通过
 		return true
 	}
+	selection.finishSession = finish
 	return allowed
 }
 
-// ReleaseAccountSession 立即释放会话槽（不等待空闲超时）
-// 供 handler 在请求最终失败（选号成功但转发失败/客户端中断）时调用：
-// 上游从未真正服务该会话，若继续占槽，max_sessions 受限的账号会被失败请求的
-// session hash 卡满整个空闲窗口，后续新会话全部被拒。
-// 适用条件与 checkAndRegisterSession 对齐；不适用账号为 no-op，幂等可安全重复调用。
-func (s *GatewayService) ReleaseAccountSession(ctx context.Context, account *Account, sessionID string) {
-	if s == nil || s.sessionLimitCache == nil || account == nil || sessionID == "" {
+// FinishSession resolves this attempt once, even if its client disconnected.
+// Called by the request goroutine only, before retry or on exit.
+func (r *AccountSelectionResult) FinishSession(ctx context.Context, served bool) {
+	if r == nil || r.finishSession == nil {
 		return
 	}
-	if !account.IsAnthropicOAuthOrSetupToken() {
-		return
-	}
-	if account.GetMaxSessions() <= 0 {
-		return
-	}
-	if err := s.sessionLimitCache.UnregisterSession(ctx, account.ID, sessionID); err != nil {
-		slog.Debug("session_limit.release_failed",
-			"account_id", account.ID,
-			"error", err)
+	finish := r.finishSession
+	r.finishSession = nil
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := finish(cleanup, served); err != nil {
+		slog.Warn("session_limit.finish_failed", "account_id", r.Account.ID, "error", err)
 	}
 }
 
@@ -1591,10 +1595,30 @@ func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, account *Ac
 	if err != nil {
 		return nil, err
 	}
+	if hydrated != nil && !AccountEligibleForRequestStreamMode(hydrated, RequestStreamModeFromContext(ctx)) {
+		return nil, streamOnlyChanged(account.ID)
+	}
 	if !accountAllowedForSelection(ctx, s.cfg, groupID, hydrated) {
 		return nil, ErrNoAvailableAccounts
 	}
 	return hydrated, nil
+}
+
+// Validate the full account before registering a session: a stale candidate
+// must neither take a new session nor unregister an already active one.
+// A full session quota is a local miss (nil, nil); keep scanning this tier.
+func (s *GatewayService) admitGatewaySelection(ctx context.Context, groupID *int64, account *Account, sessionHash string, release func(), plan *AccountWaitPlan) (*AccountSelectionResult, error) {
+	selection, err := s.newSelectionResult(ctx, groupID, account, plan == nil, release, plan)
+	if err != nil {
+		return nil, err
+	}
+	if !s.checkAndRegisterSession(ctx, selection, sessionHash) {
+		if release != nil {
+			release()
+		}
+		return nil, nil
+	}
+	return selection, nil
 }
 
 func (s *GatewayService) newSelectionResult(ctx context.Context, groupID *int64, account *Account, acquired bool, release func(), waitPlan *AccountWaitPlan) (*AccountSelectionResult, error) {

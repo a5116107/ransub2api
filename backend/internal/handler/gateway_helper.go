@@ -325,6 +325,15 @@ func (h *ConcurrencyHelper) AcquireOpenAIWSIngressLease(ctx context.Context, api
 	return h.concurrencyService.AcquireOpenAIWSIngressLease(ctx, apiKeyID, maxConnections)
 }
 
+// A revoked queue entry follows the same bounded pre-send re-selection as a
+// price veto. Keep protocol-specific handling for pinned content and exhaustion.
+func (h *GatewayHandler) gatewaySlotVetoLatest(ctx context.Context, account *service.Account, slotErr error) (*service.Account, bool, string) {
+	if service.IsStreamOnlyChange(slotErr) {
+		return account, true, "stream_only"
+	}
+	return h.gatewayService.GatewayProfitControlVetoLatest(ctx, account)
+}
+
 // TryAcquireAccountSlot 尝试立即获取账号并发槽位。
 // 返回值: (releaseFunc, acquired, error)
 func (h *ConcurrencyHelper) TryAcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int) (func(), bool, error) {

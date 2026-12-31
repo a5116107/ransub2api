@@ -370,14 +370,15 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 	// A stale scheduler snapshot may still carry the concurrency from before an
 	// AI action. Recheck the shared authority before admitting a new slot; never
 	// enlarge a caller's stricter bound or interrupt an already-held request.
-	if reader, ok := s.performancePauses.(interface {
-		AIOpsRuntime(context.Context, []int64) (map[int64]AIOpsRuntime, error)
-	}); ok {
+	if reader, ok := s.performancePauses.(accountRuntimeReader); ok {
 		runtime, err := reader.AIOpsRuntime(ctx, []int64{accountID})
 		if err != nil {
 			return nil, err
 		}
 		if current, exists := runtime[accountID]; exists {
+			if current.StreamOnly && RequestStreamModeFromContext(ctx) == RequestStreamModeNonStream {
+				return nil, streamOnlyChanged(accountID)
+			}
 			if current.Paused {
 				return &AcquireResult{Acquired: false}, nil
 			}

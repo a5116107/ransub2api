@@ -545,7 +545,8 @@ func (r *RegionalSchedulerReader) ReadAccountAvailability(ctx context.Context, a
 		}
 	}
 	prepared, valid := AvailabilityPreparedRouteFingerprint(account)
-	if current == nil || !current.IsSchedulable() || !valid || prepared != AccountRouteFingerprint(current) ||
+	if !AccountEligibleForRequestStreamMode(current, RequestStreamModeFromContext(ctx)) ||
+		!current.IsSchedulable() || !valid || prepared != AccountRouteFingerprint(current) ||
 		current.HasManagedOpenAIConnections() != (account.AuthConnectionID != "") {
 		return nil, ErrAvailabilityRouteChanged
 	}

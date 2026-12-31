@@ -4,30 +4,38 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-// sessionLimitReleaseCacheStub 记录 UnregisterSession 调用，用于验证释放逻辑
 type sessionLimitReleaseCacheStub struct {
 	SessionLimitCache
-
 	unregistered map[int64][]string
 	err          error
 }
 
 func newSessionLimitReleaseCacheStub() *sessionLimitReleaseCacheStub {
-	return &sessionLimitReleaseCacheStub{
-		unregistered: make(map[int64][]string),
-	}
+	return &sessionLimitReleaseCacheStub{unregistered: make(map[int64][]string)}
 }
 
-func (s *sessionLimitReleaseCacheStub) UnregisterSession(_ context.Context, accountID int64, sessionUUID string) error {
-	if s.err != nil {
+func (s *sessionLimitReleaseCacheStub) RegisterSession(_ context.Context, accountID int64, sessionUUID string, _ int, _ time.Duration) (bool, SessionFinalizer, error) {
+	return true, func(ctx context.Context, served bool) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !served && s.err == nil {
+			s.unregistered[accountID] = append(s.unregistered[accountID], sessionUUID)
+		}
 		return s.err
-	}
-	s.unregistered[accountID] = append(s.unregistered[accountID], sessionUUID)
-	return nil
+	}, nil
+}
+
+func registerTestAttempt(t *testing.T, svc *GatewayService, acc *Account, session string) *AccountSelectionResult {
+	t.Helper()
+	r := &AccountSelectionResult{Account: acc}
+	require.True(t, svc.checkAndRegisterSession(t.Context(), r, session))
+	return r
 }
 
 func newSessionLimitTestAccount() *Account {
@@ -39,26 +47,29 @@ func newSessionLimitTestAccount() *Account {
 	}
 }
 
-// TestReleaseAccountSession_ReleasesRegisteredSlot 验证：
-// 对启用会话限制的 Anthropic OAuth 账号，ReleaseAccountSession 必须立即移除
+// TestFinishSession_ReleasesRegisteredSlot 验证：
+// 对启用会话限制的 Anthropic OAuth 账号，FinishSession 必须立即移除
 // 该账号上注册的会话（不等待空闲超时）。
-func TestReleaseAccountSession_ReleasesRegisteredSlot(t *testing.T) {
+func TestFinishSession_ReleasesRegisteredSlot(t *testing.T) {
 	cache := newSessionLimitReleaseCacheStub()
 	svc := &GatewayService{sessionLimitCache: cache}
 	acc := newSessionLimitTestAccount()
 
-	svc.ReleaseAccountSession(context.Background(), acc, "session-hash-1")
+	attempt := registerTestAttempt(t, svc, acc, "session-hash-1")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	attempt.FinishSession(ctx, false)
 
 	require.Equal(t, []string{"session-hash-1"}, cache.unregistered[42],
 		"应立即移除注册的会话槽")
 }
 
-// TestReleaseAccountSession_NoOpForInapplicableAccounts 验证：
+// TestFinishSession_NoOpForInapplicableAccounts 验证：
 // - 非 Anthropic OAuth/SetupToken 账号
 // - 未启用 max_sessions 的账号
 // - 空 sessionID
-// 以上场景均为 no-op，不得触发 UnregisterSession。
-func TestReleaseAccountSession_NoOpForInapplicableAccounts(t *testing.T) {
+// 以上场景均为 no-op，不得触发清理。
+func TestFinishSession_NoOpForInapplicableAccounts(t *testing.T) {
 	apiKeyAcc := &Account{
 		ID:       43,
 		Platform: PlatformAnthropic,
@@ -87,35 +98,39 @@ func TestReleaseAccountSession_NoOpForInapplicableAccounts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cache := newSessionLimitReleaseCacheStub()
 			svc := &GatewayService{sessionLimitCache: cache}
-			svc.ReleaseAccountSession(context.Background(), tc.account, tc.sessionID)
+			registerTestAttempt(t, svc, tc.account, tc.sessionID).FinishSession(t.Context(), false)
 			require.Empty(t, cache.unregistered, "不适用账号不应触发释放")
 		})
 	}
 }
 
-// TestReleaseAccountSession_NilCacheAndErrorTolerance 验证：
-// sessionLimitCache 不可用时 no-op；UnregisterSession 返回错误时不 panic（仅记录日志）。
-func TestReleaseAccountSession_NilCacheAndErrorTolerance(t *testing.T) {
+// TestFinishSession_NilCacheAndErrorTolerance 验证：
+// sessionLimitCache 不可用时 no-op；清理返回错误时不 panic（仅记录日志）。
+func TestFinishSession_NilCacheAndErrorTolerance(t *testing.T) {
 	// nil cache：no-op
 	svc := &GatewayService{}
-	svc.ReleaseAccountSession(context.Background(), newSessionLimitTestAccount(), "session-hash")
+	registerTestAttempt(t, svc, newSessionLimitTestAccount(), "session-hash").FinishSession(t.Context(), false)
 
 	// 底层错误：不 panic
 	cache := &sessionLimitReleaseCacheStub{err: errors.New("redis down")}
 	svc = &GatewayService{sessionLimitCache: cache}
-	svc.ReleaseAccountSession(context.Background(), newSessionLimitTestAccount(), "session-hash")
+	registerTestAttempt(t, svc, newSessionLimitTestAccount(), "session-hash").FinishSession(t.Context(), false)
 }
 
-// TestReleaseAccountSession_Idempotent 验证释放操作幂等，可安全重复调用
+// TestFinishSession_Idempotent 验证释放操作幂等，可安全重复调用
 // （failover 链上按次释放 + defer 兜底可能对同一账号重复释放）。
-func TestReleaseAccountSession_Idempotent(t *testing.T) {
+func TestFinishSession_Idempotent(t *testing.T) {
 	cache := newSessionLimitReleaseCacheStub()
 	svc := &GatewayService{sessionLimitCache: cache}
 	acc := newSessionLimitTestAccount()
 
-	svc.ReleaseAccountSession(context.Background(), acc, "session-hash")
-	svc.ReleaseAccountSession(context.Background(), acc, "session-hash")
+	attempt := registerTestAttempt(t, svc, acc, "session-hash")
+	attempt.FinishSession(t.Context(), false)
+	attempt.FinishSession(t.Context(), false)
+	require.Len(t, cache.unregistered[42], 1)
 
-	// 两次调用都透传到缓存层（Redis ZREM 本身幂等，重复移除无副作用）
-	require.Len(t, cache.unregistered[42], 2)
+	served := registerTestAttempt(t, svc, acc, "served")
+	served.FinishSession(t.Context(), true)
+	served.FinishSession(t.Context(), false)
+	require.Equal(t, []string{"session-hash"}, cache.unregistered[42])
 }

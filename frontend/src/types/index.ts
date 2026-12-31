@@ -1580,6 +1580,7 @@ export interface GrokModelDiagnostics {
 }
 
 export interface Account {
+  stream_only?: boolean
   moderation_scope_eligible?: boolean
   upstream_channel_binding?: import('@/api/admin/upstreamChannels').ChannelBinding
  excel_bps_credential_state?: ExcelBPSCredentialState
@@ -1944,6 +1945,7 @@ export interface OpenAIResponsesState {
 }
 
 export interface CreateAccountRequest {
+  stream_only?: boolean
   provider_id?: number
   provider_key_id?: string
   upstream_channel_id?: number
@@ -1985,6 +1987,7 @@ export interface UpstreamGroupSyncGuard {
 }
 
 export interface UpdateAccountRequest {
+  stream_only?: boolean
   upstream_group_guard?: UpstreamGroupSyncGuard
 	platform?: AccountPlatform
   name?: string

@@ -146,7 +146,7 @@ func accountAllowedForSelection(ctx context.Context, cfg *config.Config, groupID
 	if primary, restricted := primaryOnlyGroupFromContext(ctx); restricted && groupID != nil && *groupID != primary {
 		return false
 	}
-	return accountAllowedByAPIKeyGroup(ctx, account) && (!cfg.SimpleModeGroupIsolationEnabled() || account.matchesSchedulingGroup(groupID))
+	return AccountEligibleForRequestStreamMode(account, RequestStreamModeFromContext(ctx)) && accountAllowedByAPIKeyGroup(ctx, account) && (!cfg.SimpleModeGroupIsolationEnabled() || account.matchesSchedulingGroup(groupID))
 }
 
 // simpleModeAccountScope preserves platform-wide legacy simple scheduling only
@@ -158,12 +158,13 @@ func simpleModeAccountScope(ctx context.Context, cfg *config.Config) bool {
 
 // Copy before filtering: scheduler/auth cache slices are shared with other keys.
 func filterAPIKeyGroupAccounts(ctx context.Context, accounts []Account) []Account {
-	if !apiKeyAccountScopeRestricted(ctx) {
+	mode := RequestStreamModeFromContext(ctx)
+	if mode != RequestStreamModeNonStream && !apiKeyAccountScopeRestricted(ctx) {
 		return accounts
 	}
 	filtered := make([]Account, 0, len(accounts))
 	for i := range accounts {
-		if accountAllowedByAPIKeyGroup(ctx, &accounts[i]) {
+		if AccountEligibleForRequestStreamMode(&accounts[i], mode) && accountAllowedByAPIKeyGroup(ctx, &accounts[i]) {
 			filtered = append(filtered, accounts[i])
 		}
 	}

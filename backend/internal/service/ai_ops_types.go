@@ -118,9 +118,14 @@ type AIOpsAction struct {
 	Auto                 bool      `json:"auto"`
 }
 
+type accountRuntimeReader interface {
+	AIOpsRuntime(context.Context, []int64) (map[int64]AIOpsRuntime, error)
+}
+
 type AIOpsRuntime struct {
 	Paused      bool
 	PoolBound   bool
+	StreamOnly  bool
 	Concurrency int
 	LoadFactor  *int
 	Revision    int64

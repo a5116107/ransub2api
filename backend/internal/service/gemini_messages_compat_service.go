@@ -118,6 +118,12 @@ func (s *GeminiMessagesCompatService) SelectAccountForModel(ctx context.Context,
 }
 
 func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}) (*Account, error) {
+	return selectWithStreamFallback(ctx, excludedIDs, func(skip map[int64]struct{}) (*Account, error) {
+		return s.selectAccountForModelOnce(ctx, groupID, sessionHash, requestedModel, skip)
+	})
+}
+
+func (s *GeminiMessagesCompatService) selectAccountForModelOnce(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}) (*Account, error) {
 	// 1. 确定目标平台和调度模式
 	// Determine target platform and scheduling mode
 	platform, useMixedScheduling, hasForcePlatform, err := s.resolvePlatformAndSchedulingMode(ctx, groupID)
@@ -135,14 +141,14 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 
 	// 3. 查询可调度账户（强制平台模式：优先按分组查找，找不到再查全部）
 	// Query schedulable accounts (force platform mode: try group first, fallback to all)
-	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, platform, hasForcePlatform)
+	accounts, err := s.loadGeminiCandidates(ctx, groupID, platform, hasForcePlatform)
 	if err != nil {
 		return nil, fmt.Errorf("query accounts failed: %w", err)
 	}
-	// 强制平台模式下，分组中找不到账户时回退查询全部
+	// Only an empty group permits the legacy fallback. A stream restriction must not widen scope.
 	_, primaryOnly := primaryOnlyGroupFromContext(ctx)
 	if len(accounts) == 0 && groupID != nil && hasForcePlatform && !primaryOnly && !s.cfg.SimpleModeGroupIsolationEnabled() {
-		accounts, err = s.listSchedulableAccountsOnce(ctx, nil, platform, hasForcePlatform)
+		accounts, err = s.loadGeminiCandidates(ctx, nil, platform, hasForcePlatform)
 		if err != nil {
 			return nil, fmt.Errorf("query accounts failed: %w", err)
 		}
@@ -150,7 +156,7 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 
 	// 4. 按优先级 + LRU 选择最佳账号
 	// Select best account by priority + LRU
-	selected := s.selectBestGeminiAccount(ctx, groupID, accounts, requestedModel, excludedIDs, platform, useMixedScheduling)
+	selected := s.selectBestGeminiAccount(ctx, groupID, filterAPIKeyGroupAccounts(ctx, accounts), requestedModel, excludedIDs, platform, useMixedScheduling)
 
 	if selected == nil {
 		if requestedModel != "" {
@@ -161,11 +167,15 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 
 	// 5. 设置粘性会话绑定
 	// Set sticky session binding
+	hydrated, err := s.hydrateSelectedAccount(ctx, selected, groupID)
+	if err != nil {
+		return nil, err
+	}
 	if sessionHash != "" {
-		_ = s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, selected.ID, geminiStickySessionTTL)
+		_ = s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, hydrated.ID, geminiStickySessionTTL)
 	}
 
-	return s.hydrateSelectedAccount(ctx, selected, groupID)
+	return hydrated, nil
 }
 
 // resolvePlatformAndSchedulingMode 解析目标平台和调度模式。
@@ -272,7 +282,7 @@ func (s *GeminiMessagesCompatService) isAccountUsableForRequestWithPrecheck(
 	useMixedScheduling bool,
 	precheckResult map[int64]bool,
 ) bool {
-	if !accountAllowedByAPIKeyGroup(ctx, account) {
+	if !AccountEligibleForRequestStreamMode(account, RequestStreamModeFromContext(ctx)) || !accountAllowedByAPIKeyGroup(ctx, account) {
 		return false
 	}
 	// 检查模型调度能力
@@ -472,20 +482,24 @@ func (s *GeminiMessagesCompatService) hydrateSelectedAccount(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
+	if hydrated != nil && !AccountEligibleForRequestStreamMode(hydrated, RequestStreamModeFromContext(ctx)) {
+		return nil, streamOnlyChanged(account.ID)
+	}
 	if !accountAllowedForSelection(ctx, s.cfg, groupID, hydrated) {
 		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
 	return hydrated, nil
 }
 
-func (s *GeminiMessagesCompatService) listSchedulableAccountsOnce(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) (accountsResult []Account, resultErr error) {
+func (s *GeminiMessagesCompatService) listSchedulableAccountsOnce(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, error) {
+	accounts, err := s.loadGeminiCandidates(ctx, groupID, platform, hasForcePlatform)
+	return filterAPIKeyGroupAccounts(ctx, accounts), err
+}
+
+func (s *GeminiMessagesCompatService) loadGeminiCandidates(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, error) {
 	if primaryID, constrained := primaryOnlyGroupFromContext(ctx); constrained {
 		groupID = &primaryID
 	}
-	// Filter before any model usage precheck or forced-platform fallback.
-	defer func() {
-		accountsResult = filterAPIKeyGroupAccounts(ctx, accountsResult)
-	}()
 	if s.schedulerSnapshot != nil {
 		accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
 		return accounts, err

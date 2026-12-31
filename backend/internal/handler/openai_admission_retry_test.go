@@ -418,6 +418,28 @@ func TestOpenAIInitialAdmissionReselectsChangedProfitBeforeSending(t *testing.T)
 	}
 }
 
+func TestStreamOnlyRetryKeepsUpstreamLimit(t *testing.T) {
+	repo := &initialAdmissionRepo{}
+	upstream := &excelBPSFailoverUpstream{answer: func(call int) *http.Response {
+		repo.accounts[0].StreamOnly = true
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"17"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"too many requests"}}`))}
+	}}
+	h := newInitialAdmissionHandler(t, repo, upstream)
+	repo.accounts = repo.accounts[:1]
+	account := &repo.accounts[0]
+	account.Type = service.AccountTypeAPIKey
+	account.Credentials = map[string]any{"api_key": "fixture", "base_url": "https://api.example.test", "pool_mode": true, "pool_mode_retry_count": 1, "pool_mode_retry_status_codes": []any{float64(429)}}
+	account.Extra = nil
+	c, rec := newExcelBPSFailoverTestContext(service.WithRequestStreamMode(t.Context(), service.RequestStreamModeNonStream), false)
+	body := `{"model":"gpt-6-astra","input":"hello","stream":false}`
+	c.Request.Body = io.NopCloser(strings.NewReader(body))
+	c.Request.ContentLength = int64(len(body))
+	h.Responses(c)
+	require.Equal(t, []int64{1}, upstream.calls(), rec.Body.String())
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+	require.Equal(t, "17", rec.Header().Get("Retry-After"))
+}
+
 func TestOpenAIBareServerFailureSwitchesOnlyBeforeOutput(t *testing.T) {
 	for _, passthrough := range []bool{false, true} {
 		for _, stream := range []bool{false, true} {

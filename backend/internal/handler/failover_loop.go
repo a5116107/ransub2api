@@ -51,9 +51,8 @@ const (
 	maxProfitVetoAttempts = 10
 )
 
-// profitVetoExhaustedMessage 是利润否决次数耗尽时返回给客户端的文案。
-// 语义上等同于「无可用账号」：候选账号都不满足分组的利润约束。
-const profitVetoExhaustedMessage = "No available accounts: all candidates rejected by group profit control"
+// A pre-send veto can be a stream-mode or pricing mismatch, not a failed upstream request.
+const profitVetoExhaustedMessage = "No available accounts for this request"
 
 func sameAccountRetryDelayFor(failoverErr *service.UpstreamFailoverError, retryCount int) time.Duration {
 	if failoverErr == nil {
@@ -173,6 +172,11 @@ func (s *FailoverState) RecordProfitVeto(accountID int64) FailoverAction {
 
 // ProfitVetoCount 返回本次请求累计的利润否决次数（供日志使用）。
 func (s *FailoverState) ProfitVetoCount() int { return s.profitVetoCount }
+
+// An exclusion before dispatch does not turn a local capacity shortage into a 502.
+func (s *FailoverState) onlyAdmissionVetoes(err error) bool {
+	return s.LastFailoverErr == nil && s.allExclusionsAreProfitVetoed() && isOpsNoAvailableAccountError(err)
+}
 
 // allExclusionsAreProfitVetoed 判断排除列表是否已全部由利润门否决贡献。
 // 此时清空 FailedAccountIDs 会被原样恢复，退避重试不会带来任何新候选。

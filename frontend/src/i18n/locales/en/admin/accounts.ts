@@ -1,5 +1,8 @@
 export default {
     accounts: {
+      streamOnly: 'Streaming requests only',
+      streamOnlyImport: 'This import cannot preset streaming only. Turn it off first, then edit the account after import.',
+      streamOnlyHint: 'Non-streaming chats will use other available accounts.',
       domesticRouteAutoSchedule: 'Automatic scheduling by domestic model route latency',
       domesticRouteAutoScheduleHint: 'Sends a short streaming request over this account’s route every hour. Upstream charges may apply. A first text under 3 seconds enables scheduling. A slower response, timeout or upstream failure pauses scheduling. Paused accounts are tested again.',
       platformSwitch: {

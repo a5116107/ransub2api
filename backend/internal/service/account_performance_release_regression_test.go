@@ -108,6 +108,15 @@ func TestAccountPerformanceRegionalSlotUsesLocalAuthority(t *testing.T) {
 	got, err = s.AcquireAccountSlot(context.Background(), 2, 0)
 	require.NoError(t, err)
 	require.False(t, got.Acquired, "removed accounts cannot reuse old grants")
+	a.StreamOnly = true
+	got, err = s.AcquireAccountSlot(WithRequestStreamMode(t.Context(), RequestStreamModeNonStream), 1, 0)
+	require.True(t, IsStreamOnlyChange(err))
+	require.Nil(t, got)
+	got, err = s.AcquireAccountSlot(WithRequestStreamMode(t.Context(), RequestStreamModeStream), 1, 0)
+	require.NoError(t, err)
+	require.True(t, got.Acquired)
+	got.ReleaseFunc()
+	a.StreamOnly = false
 	a.PerformancePaused = true
 	got, err = s.AcquireAccountSlot(context.Background(), 1, 0)
 	require.NoError(t, err)

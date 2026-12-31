@@ -253,6 +253,9 @@ func (r localPerformancePauseReader) PerformancePaused(ctx context.Context, ids 
 	paused := make(map[int64]bool, len(ids))
 	for _, id := range ids {
 		a := accounts[id]
+		if a != nil && !AccountEligibleForRequestStreamMode(a, RequestStreamModeFromContext(ctx)) {
+			return nil, streamOnlyChanged(id)
+		}
 		paused[id] = a == nil || !a.IsSchedulable()
 	}
 	return paused, nil

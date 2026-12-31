@@ -41,7 +41,7 @@ const (
 // 在调度与转发之前按客户端原始请求判断。
 //
 // 行为：
-//   - 快速路径：分组未开启时直接放行，不读请求体；只检查 POST。
+//   - 仅对可选流式的 POST 记录原始模式；普通分组也要供账号调度使用。
 //   - JSON 入口：请求体必须是合法 JSON，且顶层所有键名大小写不敏感等于 "stream" 的值都是 true、
 //     至少出现一次。下游 gjson 取第一个、encoding/json 取最后一个且不分大小写，任何一处缺省、
 //     false 或非布尔都可能被某个解析器当成非流式，因此一律拒绝。
@@ -51,9 +51,8 @@ const (
 //     拒绝原因 stream_required。
 func GroupStreamOnly() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		apiKey, ok := GetAPIKeyFromContext(c)
-		if !ok || apiKey == nil || apiKey.Group == nil || !apiKey.Group.StreamOnly ||
-			c.Request == nil || c.Request.Method != http.MethodPost {
+		apiKey, hasAPIKey := GetAPIKeyFromContext(c)
+		if c.Request == nil || c.Request.Method != http.MethodPost {
 			c.Next()
 			return
 		}
@@ -61,18 +60,33 @@ func GroupStreamOnly() gin.HandlerFunc {
 		route := c.FullPath()
 		switch {
 		case streamOnlyJSONRoutes[route]:
-			body, ok := readAdmissionRequestBody(c)
-			if !ok {
+			body, bodyOK := readAdmissionRequestBody(c)
+			if !bodyOK {
 				// 请求体读取失败（如超限 413）已写出响应。
 				return
 			}
-			if !jsonBodyRequestsStream(body) {
+			mode := service.RequestStreamModeUnknown
+			if gjson.ValidBytes(body) {
+				mode = service.RequestStreamModeNonStream
+				if jsonBodyRequestsStreamValidated(body) {
+					mode = service.RequestStreamModeStream
+				}
+			}
+			c.Request = c.Request.WithContext(service.WithRequestStreamMode(c.Request.Context(), mode))
+			if hasAPIKey && apiKey != nil && apiKey.Group != nil && apiKey.Group.StreamOnly && mode != service.RequestStreamModeStream {
 				rejectNonStreamRequest(c, route)
 				return
 			}
 		case streamOnlyGeminiRoutes[route]:
 			_, action, parsed := gemini.ParseModelAction(strings.TrimPrefix(c.Param("modelAction"), "/"))
-			if parsed && action == gemini.ActionGenerateContent {
+			mode := service.RequestStreamModeUnknown
+			if parsed && action == gemini.ActionStreamGenerateContent {
+				mode = service.RequestStreamModeStream
+			} else if parsed && action == gemini.ActionGenerateContent {
+				mode = service.RequestStreamModeNonStream
+			}
+			c.Request = c.Request.WithContext(service.WithRequestStreamMode(c.Request.Context(), mode))
+			if hasAPIKey && apiKey != nil && apiKey.Group != nil && apiKey.Group.StreamOnly && mode == service.RequestStreamModeNonStream {
 				rejectNonStreamRequest(c, route)
 				return
 			}
@@ -86,6 +100,10 @@ func jsonBodyRequestsStream(body []byte) bool {
 	if !gjson.ValidBytes(body) {
 		return false
 	}
+	return jsonBodyRequestsStreamValidated(body)
+}
+
+func jsonBodyRequestsStreamValidated(body []byte) bool {
 	root := gjson.ParseBytes(body)
 	if !root.IsObject() {
 		return false
