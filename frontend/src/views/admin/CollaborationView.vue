@@ -10,8 +10,24 @@
       <form v-if="draft" class="card flex flex-wrap items-center gap-4 p-5" @submit.prevent="saveSettings">
         <label><input v-model="draft.teams_enabled" data-testid="teams" type="checkbox" :disabled="busy" /> {{ label('teams') }}</label>
         <label><input v-model="draft.subsites_enabled" data-testid="subsites" type="checkbox" :disabled="busy" /> {{ label('subsites') }}</label>
-        <button class="btn btn-primary" data-testid="save-settings" :disabled="busy || matches(draft, baseline)">{{ t('common.save') }}</button>
-        <p class="w-full text-sm">{{ label('settingsHint') }}</p>
+        <details v-if="draft.subsite_platform_prefix_min_length !== undefined" class="w-full rounded-lg border p-3 dark:border-dark-700">
+          <summary class="cursor-pointer font-medium">{{ label('platformDomains') }}</summary>
+          <p class="mt-2 text-sm">{{ label('platformSettingsHint') }}</p>
+          <p v-if="baseline?.subsite_platform_domain_suffixes === null" class="mt-2 text-sm" role="status">{{ label('platformSettingsInvalid') }}</p>
+          <div class="mt-3 grid gap-3 sm:grid-cols-2">
+            <label class="min-w-0">{{ label('platformSuffixes') }}
+              <textarea v-model="suffixesText" rows="3" class="input mt-1 w-full" data-testid="platform-suffixes" :disabled="busy" />
+            </label>
+            <label class="min-w-0">{{ label('platformReserved') }}
+              <textarea v-model="reservedText" rows="3" class="input mt-1 w-full" data-testid="platform-reserved" :disabled="busy" />
+            </label>
+            <label class="min-w-0">{{ label('platformMinimum') }}
+              <input v-model.number="draft.subsite_platform_prefix_min_length" type="number" min="1" max="63" step="1" required
+                class="input mt-1 block w-full sm:w-24" data-testid="platform-min" :disabled="busy" />
+            </label>
+          </div>
+        </details>
+        <button class="btn btn-primary" data-testid="save-settings" :disabled="busy || !settingsChanged">{{ t('common.save') }}</button>
       </form>
       <section v-if="sites" class="card space-y-3 p-5">
         <h2 class="font-semibold">{{ label('sites') }}</h2>
@@ -112,8 +128,27 @@ const canSave = computed(() => !busy.value && !!rate.value && selected.value?.st
 function ensure(ok: boolean) {
   if (!ok) throw new Error(label('unconfirmed'))
 }
-function matches(a: CollaborationSettings, b?: Partial<CollaborationSettings> | null) {
+function matchesSwitches(a: CollaborationSettings, b?: Partial<CollaborationSettings> | null) {
   return a.teams_enabled === b?.teams_enabled && a.subsites_enabled === b?.subsites_enabled
+}
+function matches(a: CollaborationSettings, b?: CollaborationSettings | null) {
+  return matchesSwitches(a, b) && a.subsite_platform_prefix_min_length === b?.subsite_platform_prefix_min_length &&
+    JSON.stringify(a.subsite_platform_domain_suffixes) === JSON.stringify(b?.subsite_platform_domain_suffixes) &&
+    JSON.stringify(a.subsite_platform_reserved_prefixes) === JSON.stringify(b?.subsite_platform_reserved_prefixes)
+}
+const suffixesText = ref('')
+const reservedText = ref('')
+const lines = (text: string) => text.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+const suffixesChanged = computed(() => baseline.value?.subsite_platform_domain_suffixes === null ||
+  suffixesText.value !== (baseline.value?.subsite_platform_domain_suffixes?.join('\n') ?? ''))
+const settingsChanged = computed(() => !!draft.value && (!matches(draft.value, baseline.value) ||
+  suffixesChanged.value ||
+  reservedText.value !== (baseline.value?.subsite_platform_reserved_prefixes?.join('\n') ?? '')))
+function useSettings(settings: CollaborationSettings) {
+  baseline.value = settings
+  draft.value = { ...settings }
+  suffixesText.value = settings.subsite_platform_domain_suffixes?.join('\n') ?? ''
+  reservedText.value = settings.subsite_platform_reserved_prefixes?.join('\n') ?? ''
 }
 function clearSelection() {
   selected.value = null
@@ -147,14 +182,22 @@ function refresh() {
     const [settings, rows, groups] = await Promise.all([api.settings(), api.list(), groupsAPI.getAll()])
     ensure(typeof settings?.teams_enabled === 'boolean' && typeof settings.subsites_enabled === 'boolean')
     standard.value = groups.filter(g => g.subscription_type === 'standard')
-    baseline.value = settings
-    draft.value = { ...settings }
+    useSettings(settings)
     sites.value = rows
   })
 }
 function saveSettings() {
-  if (!draft.value || !baseline.value || matches(draft.value, baseline.value)) return
-  const next = { ...draft.value }
+  if (!draft.value || !baseline.value || !settingsChanged.value) return
+  const next: CollaborationSettings = { teams_enabled: draft.value.teams_enabled, subsites_enabled: draft.value.subsites_enabled }
+  if (suffixesChanged.value) {
+    next.subsite_platform_domain_suffixes = lines(suffixesText.value)
+  }
+  if (reservedText.value !== (baseline.value.subsite_platform_reserved_prefixes?.join('\n') ?? '')) {
+    next.subsite_platform_reserved_prefixes = lines(reservedText.value)
+  }
+  if (draft.value.subsite_platform_prefix_min_length !== baseline.value.subsite_platform_prefix_min_length) {
+    next.subsite_platform_prefix_min_length = draft.value.subsite_platform_prefix_min_length
+  }
   void run(async () => {
     const saved = await stepUp.run(async () => {
       // The settings may have changed while the administrator was verifying.
@@ -165,12 +208,24 @@ function saveSettings() {
       return api.saveSettings(next)
     })
     draft.value = baseline.value = null
-    ensure(matches(next, saved))
+    ensure(matchesSwitches(next, saved))
+    if (next.subsite_platform_domain_suffixes) {
+      const expected = [...new Set(next.subsite_platform_domain_suffixes.map(value =>
+        new URL(`https://${value}`).hostname.toLowerCase().replace(/\.$/, '')))]
+      ensure(JSON.stringify(saved.subsite_platform_domain_suffixes) === JSON.stringify(expected))
+    }
+    if (next.subsite_platform_reserved_prefixes) {
+      const expected = [...new Set(next.subsite_platform_reserved_prefixes.map(value => value.toLowerCase()))]
+      ensure(Array.isArray(saved.subsite_platform_reserved_prefixes) && saved.subsite_platform_reserved_prefixes.length > 0 &&
+        (!expected.length || JSON.stringify(saved.subsite_platform_reserved_prefixes) === JSON.stringify(expected)))
+    }
+    if (next.subsite_platform_prefix_min_length !== undefined) {
+      ensure(saved.subsite_platform_prefix_min_length === next.subsite_platform_prefix_min_length)
+    }
     const [read, published] = await Promise.all([api.settings(), app.fetchPublicSettings(true)])
-    ensure(matches(next, read))
-    baseline.value = read
-    draft.value = { ...read }
-    if (!matches(next, published)) throw new Error(label('publishPending'))
+    ensure(matches(saved, read))
+    useSettings(read)
+    if (!matchesSwitches(next, published)) throw new Error(label('publishPending'))
   }, true)
 }
 function select(site: Subsite) {

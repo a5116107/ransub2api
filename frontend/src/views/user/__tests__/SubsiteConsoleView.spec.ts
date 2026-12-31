@@ -199,6 +199,75 @@ describe('site owner console', () => {
     expect(view.text()).not.toContain(initial.verification_token)
   })
 
+  const platformQuote = {
+    opening_fee: '4.56', paid_opening_available: true,
+    platform_domain_suffixes: ['example.org', 'hosted.example.org'],
+    platform_reserved_prefixes: ['admin'], platform_prefix_min_length: 5,
+  }
+
+  it('lets the owner choose an available platform address and shows no TXT action', async () => {
+    const pending = { ...active, status: 'pending' }
+    const domain = { ...receipt, domain: 'north.hosted.example.org', domain_kind: 'platform', status: 'verified', verification_token: undefined }
+    api.list.mockResolvedValueOnce([]).mockResolvedValue([pending])
+    api.openingConfig.mockResolvedValue(platformQuote)
+    api.create.mockResolvedValue({ ...pending, initial_domain: domain })
+    api.detail.mockResolvedValue(pending)
+    api.domains.mockResolvedValue([domain])
+    const { view, get, submit } = await render()
+    await get('site-name').setValue('Shop')
+    await get('opening-domain-mode').setValue('platform')
+    await get('opening-platform-prefix').setValue('admin')
+    await get('confirm-opening-fee').setValue(true)
+    expect(get('apply').attributes('disabled')).toBeDefined()
+    await get('opening-platform-prefix').setValue('North')
+    await get('opening-platform-suffix').setValue('hosted.example.org')
+    expect(view.text()).toContain(domain.domain)
+    await submit()
+    expect(api.create).toHaveBeenCalledWith('Shop', 4.56, true, { prefix: 'north', suffix: 'hosted.example.org' })
+    expect(get('tab-domains').attributes('aria-pressed')).toBe('true')
+    expect(view.text()).toContain(domain.domain)
+    expect(view.text()).not.toContain('TXT')
+    expect(view.find('[data-testid=verify-3]').exists()).toBe(false)
+  })
+
+  it('does not offer platform domains with an old or empty quote', async () => {
+    api.list.mockResolvedValue([])
+    const { view } = await render()
+    expect(view.find('option[value="platform"]').exists()).toBe(false)
+  })
+
+  it.each(['replacement', 'none', 'offline'])('drops stale consent when a suffix is withdrawn (%s)', async refresh => {
+    api.list.mockResolvedValue([])
+    api.openingConfig.mockResolvedValueOnce(platformQuote)
+    if (refresh === 'offline') api.openingConfig.mockRejectedValue(new Error('offline'))
+    else api.openingConfig.mockResolvedValue({
+      ...platformQuote, opening_fee: '5.67', platform_domain_suffixes: refresh === 'replacement' ? ['new.example.org'] : [],
+    })
+    api.create.mockRejectedValueOnce({ status: 409, reason: 'SITE_PLATFORM_DOMAIN_UNAVAILABLE' })
+    const { view, get, submit } = await render()
+    await get('site-name').setValue('Shop')
+    await get('opening-domain-mode').setValue('platform')
+    await get('opening-platform-prefix').setValue('north')
+    await get('confirm-opening-fee').setValue(true)
+    await submit()
+    expect(view.get('[role=alert]').text()).toBe('companySites.platformUnavailable')
+    expect(view.text()).not.toContain('north.example.org')
+    expect(api.create).toHaveBeenCalledTimes(1)
+    if (refresh !== 'offline') {
+      if (refresh === 'replacement') {
+        expect((get('opening-platform-suffix').element as HTMLSelectElement).value).toBe('')
+      } else {
+        expect(view.find('option[value="platform"]').exists()).toBe(false)
+        expect((get('opening-domain-mode').element as HTMLSelectElement).value).toBe('none')
+      }
+      expect((get('confirm-opening-fee').element as HTMLInputElement).checked).toBe(false)
+      expect(get('apply').attributes('disabled')).toBeDefined()
+    } else {
+      expect(view.find('[data-testid=apply]').exists()).toBe(false)
+      expect(view.text()).toContain('companySites.openingFeeUnavailable')
+    }
+  })
+
   it('keeps the form after a taken domain without retrying or retaining consent', async () => {
     api.list.mockResolvedValue([])
     api.openingConfig.mockResolvedValue({ opening_fee: '4.56', paid_opening_available: true })

@@ -19,12 +19,13 @@ export interface SubsiteDomain {
   subsite_id: number
   domain: string
   status: 'pending' | 'verified' | 'active' | 'revoked'
+  domain_kind?: 'custom' | 'platform'
 }
 export interface SubsiteDomainReceipt extends SubsiteDomain {
   verification_token: string
 }
 export interface SubsiteApplication extends Subsite {
-  initial_domain?: SubsiteDomainReceipt
+  initial_domain?: SubsiteDomain & { verification_token?: string }
 }
 export interface SubsiteGroup extends AgentGroupRate {
   display_name: string
@@ -54,13 +55,20 @@ export const subsitesAPI = {
     return (await apiClient.get<Subsite[]>(root)).data
   },
   async openingConfig(signal: AbortSignal) {
-    return (await apiClient.get<{ opening_fee: string; paid_opening_available?: boolean }>(`${root}/opening-config`, { signal })).data
+    return (await apiClient.get<{
+      opening_fee: string
+      paid_opening_available?: boolean
+      platform_domain_suffixes?: string[]
+      platform_prefix_min_length?: number
+      platform_reserved_prefixes?: string[]
+    }>(`${root}/opening-config`, { signal })).data
   },
-  async create(site_name: string, expected_fee: number, payOpeningFee = false, customDomain?: string) {
+  async create(site_name: string, expected_fee: number, payOpeningFee = false, domain?: string | { prefix: string; suffix: string }) {
     return (await apiClient.post<SubsiteApplication>(root, {
       site_name, expected_fee,
       ...(payOpeningFee ? { pay_opening_fee: true } : {}),
-      ...(customDomain ? { domain_mode: 'custom', custom_domain: customDomain } : {}),
+      ...(typeof domain === 'string' ? { domain_mode: 'custom', custom_domain: domain } :
+        domain ? { domain_mode: 'platform', platform_prefix: domain.prefix, platform_suffix: domain.suffix } : {}),
     })).data
   },
   async detail(id: number) {

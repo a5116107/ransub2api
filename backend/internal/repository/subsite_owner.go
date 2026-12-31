@@ -123,7 +123,17 @@ func (r *subsiteRepository) OpeningConfig(ctx context.Context, owner int64) (ser
 	if err != nil {
 		return service.SubsiteOpeningConfig{}, err
 	}
-	return service.SubsiteOpeningConfig{OpeningFee: fee.StringFixed(2), PaidOpeningAvailable: true}, nil
+	values, err := subsitePlatformSettings(ctx, tx, false)
+	if err != nil {
+		return service.SubsiteOpeningConfig{}, err
+	}
+	policy, err := service.ParseSubsitePlatformPolicy(values)
+	if err != nil {
+		// A broken platform list disables only the platform option in the quote.
+		delete(values, service.SettingKeySubsitePlatformDomainSuffixes)
+		policy, _ = service.ParseSubsitePlatformPolicy(values)
+	}
+	return service.SubsiteOpeningConfig{OpeningFee: fee.StringFixed(2), PaidOpeningAvailable: true, SubsitePlatformPolicy: policy}, nil
 }
 
 func (r *subsiteRepository) Create(ctx context.Context, owner int64, opening service.SubsiteOpeningInput) (*service.SubsiteApplication, error) {
@@ -159,7 +169,27 @@ func (r *subsiteRepository) Create(ctx context.Context, owner int64, opening ser
 		return nil, service.ErrSubsiteOpeningFeeChanged
 	}
 	var domain string
-	if opening.CustomDomain != "" {
+	platform := opening.PlatformPrefix != "" || opening.PlatformSuffix != ""
+	if platform {
+		if opening.CustomDomain != "" {
+			return nil, service.ErrSubsiteInvalid
+		}
+		values, err := subsitePlatformSettings(ctx, tx, true)
+		if err != nil {
+			return nil, err
+		}
+		policy, err := service.ParseSubsitePlatformPolicy(values)
+		if err != nil {
+			return nil, service.ErrSubsitePlatformDomainUnavailable
+		}
+		domain, err = policy.Domain(opening.PlatformPrefix, opening.PlatformSuffix)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkPrimarySubsiteHosts(domain, values, opening.RequestHost, opening.FrontendHost); err != nil {
+			return nil, err
+		}
+	} else if opening.CustomDomain != "" {
 		domain, err = customSubsiteDomain(ctx, tx, opening.CustomDomain, opening.RequestHost, opening.FrontendHost)
 		if err != nil {
 			return nil, err
@@ -207,7 +237,7 @@ func (r *subsiteRepository) Create(ctx context.Context, owner int64, opening ser
 	}
 	application := &service.SubsiteApplication{Subsite: site}
 	if domain != "" {
-		application.InitialDomain, err = insertCustomSubsiteDomain(ctx, tx, site.ID, domain)
+		application.InitialDomain, err = insertSubsiteDomain(ctx, tx, site.ID, domain, platform)
 		if err != nil {
 			return nil, err
 		}

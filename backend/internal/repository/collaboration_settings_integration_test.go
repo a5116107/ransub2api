@@ -122,7 +122,16 @@ func TestAdminCollaborationSettingsHTTP(t *testing.T) {
 	require.NoError(t, err)
 	read := func(want string) {
 		t.Helper()
-		require.JSONEq(t, `{"code":0,"message":"success","data":`+want+`}`, call(operator, "GET", "", 200))
+		var expectedSwitches map[string]any
+		require.NoError(t, json.Unmarshal([]byte(want), &expectedSwitches))
+		settings := siteResponse[map[string]any](t, call(operator, "GET", "", 200))
+		require.Len(t, settings, 5)
+		for key, value := range expectedSwitches {
+			require.Equal(t, value, settings[key])
+		}
+		require.Equal(t, []any{}, settings[service.SettingKeySubsitePlatformDomainSuffixes])
+		require.Contains(t, settings[service.SettingKeySubsitePlatformReservedPrefixes], "admin")
+		require.Equal(t, float64(5), settings[service.SettingKeySubsitePlatformPrefixMinLength])
 		var public struct {
 			Data map[string]any `json:"data"`
 		}
@@ -134,6 +143,10 @@ func TestAdminCollaborationSettingsHTTP(t *testing.T) {
 		var injected, expected map[string]any
 		require.NoError(t, json.Unmarshal(raw, &injected))
 		require.NoError(t, json.Unmarshal([]byte(want), &expected))
+		for _, key := range []string{service.SettingKeySubsitePlatformDomainSuffixes, service.SettingKeySubsitePlatformReservedPrefixes, service.SettingKeySubsitePlatformPrefixMinLength} {
+			require.NotContains(t, public.Data, key)
+			require.NotContains(t, injected, key)
+		}
 		expected[service.SettingKeyAgentResellerEnabled] = true
 		for key, value := range expected {
 			require.Equal(t, value, public.Data[key], key)
@@ -203,6 +216,38 @@ func TestAdminCollaborationSettingsHTTP(t *testing.T) {
         count(*) FILTER (WHERE request_body LIKE '%omission-canary%' OR request_body LIKE '%teams_enabled%')
         FROM audit_logs WHERE actor_user_id=$1 AND path=$2`, id, path).Scan(&reads, &writes, &denials, &leaks))
 	require.Equal(t, []int{5, 3, 3, 0}, []int{reads, writes, denials, leaks})
+}
+
+func TestAdminCollaborationPlatformDomainsHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	api := newCollaborationHTTP(t, f)
+	id := f.newUser("platform-admin@test.invalid")
+	f.exec(`UPDATE users SET role='admin' WHERE id=$1`, id)
+	_, err := api.settings.AcceptAdminCompliance(t.Context(), service.AdminComplianceAcceptInput{AdminUserID: id, Language: "en", Phrase: service.AdminComplianceAckPhraseEN})
+	require.NoError(t, err)
+	operator := f.token(id)
+	const path = "/api/v1/admin/collaboration/settings"
+	const input = `{"teams_enabled":false,"subsites_enabled":true,"subsite_platform_domain_suffixes":["Hosted.Example.org.","hosted.example.org"],"subsite_platform_reserved_prefixes":[" Proxy "],"subsite_platform_prefix_min_length":3}`
+	api.request(f.token(f.UserID), "PUT", path, input, 403)
+	check := func(raw string) {
+		got := siteResponse[service.CollaborationSettings](t, raw)
+		require.Equal(t, []string{"hosted.example.org"}, got.PlatformDomainSuffixes)
+		require.Equal(t, []string{"proxy"}, got.PlatformReservedPrefixes)
+		require.NotNil(t, got.PlatformPrefixMinLength)
+		require.Equal(t, 3, *got.PlatformPrefixMinLength)
+	}
+	check(api.request(operator, "PUT", path, input, 200))
+	check(api.request(operator, "PUT", path, `{"teams_enabled":true,"subsites_enabled":true}`, 200))
+	api.request(operator, "PUT", path, `{"teams_enabled":false,"subsites_enabled":false,"subsite_platform_domain_suffixes":["*.example.org"],"subsite_platform_prefix_min_length":1}`, 400)
+	got := api.request(operator, "GET", path, "", 200)
+	check(got)
+	require.True(t, siteResponse[service.CollaborationSettings](t, got).TeamsEnabled)
+	f.exec(`UPDATE settings SET value='null' WHERE key='subsite_platform_domain_suffixes'`)
+	require.Nil(t, siteResponse[service.CollaborationSettings](t, api.request(operator, "GET", path, "", 200)).PlatformDomainSuffixes)
+	repaired := siteResponse[service.CollaborationSettings](t, api.request(operator, "PUT", path, `{"teams_enabled":true,"subsites_enabled":true,"subsite_platform_domain_suffixes":[],"subsite_platform_reserved_prefixes":[]}`, 200))
+	require.NotNil(t, repaired.PlatformDomainSuffixes)
+	require.Empty(t, repaired.PlatformDomainSuffixes)
+	require.Contains(t, repaired.PlatformReservedPrefixes, "admin")
 }
 
 func TestAdminSubsitePricingHTTP(t *testing.T) {

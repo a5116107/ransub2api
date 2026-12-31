@@ -613,7 +613,163 @@ func TestMySiteInitialCustomDomain(t *testing.T) {
 	require.True(t, unchanged)
 }
 
+func TestMySiteInitialPlatformDomain(t *testing.T) {
+	ctx := t.Context()
+	f := newTeamHTTPFixture(t)
+	api := collaborationWithDNS(t, f, func(context.Context, string) ([]string, error) {
+		return nil, fmt.Errorf("TXT lookup is not part of platform assignment")
+	})
+	settings := service.CollaborationSettings{SubsitesEnabled: true, PlatformDomainSuffixes: []string{"example.org", "hosted.example.org"}}
+	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, settings))
+	f.exec(`UPDATE settings SET value='4.56' WHERE key='subsite_opening_fee'`)
+	f.exec(`INSERT INTO settings(key,value) VALUES ('api_base_url','https://sales.hosted.example.org/v1'),('frontend_url','https://store.hosted.example.org') ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
+	owner := f.token(f.UserID)
+	quote := func() service.SubsiteOpeningConfig {
+		return siteResponse[service.SubsiteOpeningConfig](t, api.request(owner, "GET", mySitesPath+"/opening-config", "", 200))
+	}
+	require.Equal(t, settings.PlatformDomainSuffixes, quote().Suffixes)
+	require.Equal(t, 5, quote().MinLength)
+	apply := func(prefix, suffix string, want int) string {
+		return api.request(owner, "POST", mySitesPath, fmt.Sprintf(`{"site_name":"Shop","expected_fee":4.56,"pay_opening_fee":true,"domain_mode":"platform","platform_prefix":%q,"platform_suffix":%q}`, prefix, suffix), want)
+	}
+	for _, prefix := range []string{"short-", "éclair", "a.b", "admin", "tiny"} {
+		require.Contains(t, apply(prefix, "hosted.example.org", 400), "SITE_PLATFORM_PREFIX_INVALID")
+	}
+	for _, blocked := range []struct{ prefix, suffix string }{{"sales", "hosted.example.org"}, {"store", "hosted.example.org"}} {
+		apply(blocked.prefix, blocked.suffix, 400)
+	}
+	settings.PlatformDomainSuffixes = []string{"hosted.example.org"}
+	settings.PlatformReservedPrefixes = []string{"blocked"}
+	min := 4
+	settings.PlatformPrefixMinLength = &min
+	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, settings))
+	require.Contains(t, apply("works", "example.org", 409), "SITE_PLATFORM_DOMAIN_UNAVAILABLE")
+	require.Contains(t, apply("blocked", "hosted.example.org", 400), "SITE_PLATFORM_PREFIX_INVALID")
+	var ok bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=100 AND NOT EXISTS(SELECT FROM subsites WHERE owner_user_id=$1) FROM users WHERE id=$1`, f.UserID).Scan(&ok))
+	require.True(t, ok)
+	req, err := http.NewRequestWithContext(ctx, "POST", api.server.URL+mySitesPath, strings.NewReader(`{"site_name":"Shop","expected_fee":4.56,"pay_opening_fee":true,"domain_mode":"platform","platform_prefix":"admin","platform_suffix":"hosted.example.org"}`))
+	require.NoError(t, err)
+	req.Host = "admin.hosted.example.org:9443"
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := api.server.Client().Do(req)
+	require.NoError(t, err)
+	_ = res.Body.Close()
+	require.Equal(t, 400, res.StatusCode)
+	raw := apply(" ADMIN ", "Hosted.Example.org.", 201) // A nonempty configured list replaces the defaults.
+	require.NotContains(t, raw, "verification_token")
+	created := siteResponse[service.SubsiteApplication](t, raw)
+	require.Equal(t, "pending", created.Status)
+	d := created.InitialDomain
+	require.NotNil(t, d)
+	require.Equal(t, "admin.hosted.example.org", d.Domain)
+	require.Equal(t, created.ID, d.SubsiteID)
+	require.Equal(t, "verified", d.Status)
+	require.Equal(t, "platform", d.Kind)
+	root := fmt.Sprintf("%s/%d/domains", mySitesPath, created.ID)
+	api.request(owner, "POST", fmt.Sprintf("%s/%d/verify", root, d.ID), "", 403)
+	keyRepo := repository.NewAPIKeyRepository(f.Client, f.DB)
+	keys := service.NewAPIKeyService(keyRepo, repository.NewUserRepository(f.Client, f.DB), nil, nil, nil, nil, &config.Config{})
+	oauth := service.NewAppOAuthService(f.DB, nil)
+	member := f.newUser("platform-customer@sites.test.invalid")
+	f.exec(`UPDATE users SET subsite_id=$1 WHERE id=$2`, created.ID, member)
+	var memberKey int64
+	require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO api_keys(user_id,key,name,status)
+		VALUES($1,'platform-customer-fixture-key','test','active') RETURNING id`, member).Scan(&memberKey))
+	memberAPIKey, err := keyRepo.GetByID(ctx, memberKey)
+	require.NoError(t, err)
+	mainKey, err := keyRepo.GetByID(ctx, f.KeyID)
+	require.NoError(t, err)
+	hostActive := func(want bool) {
+		t.Helper()
+		_, foreign := keys.WithGatewaySaleAuthority(ctx, mainKey, d.Domain, false)
+		require.ErrorIs(t, foreign, service.ErrGatewaySaleForbidden)
+		_, err := keys.WithGatewaySaleAuthority(ctx, memberAPIKey, d.Domain, false)
+		siteCtx, siteErr := oauth.WithRequestSite(ctx, d.Domain)
+		if !want {
+			require.ErrorIs(t, err, service.ErrGatewaySaleForbidden)
+			require.EqualError(t, siteErr, "app_disabled")
+			return
+		}
+		require.NoError(t, err)
+		require.NoError(t, siteErr)
+		apps, err := oauth.Apps(siteCtx)
+		require.NoError(t, err)
+		require.Len(t, apps, 1, "the domain selects the new site's OAuth directory")
+	}
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM subsite_domains
+		WHERE id=$1 AND verified_at IS NOT NULL AND verification_token='')`, d.ID).Scan(&ok))
+	require.True(t, ok)
+	f.exec(`INSERT INTO oauth_apps(site_id,client_id,config,secret_hash) VALUES($1,'platform-fixture','{}','unused')`, created.ID)
+	hostActive(false)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
+	require.NoError(t, sites.SetStatus(ctx, created.ID, "active"))
+	hostActive(true)
+	settings.PlatformDomainSuffixes = []string{}
+	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, settings))
+	hostActive(true)
+	require.NoError(t, sites.SetStatus(ctx, created.ID, "suspended"))
+	hostActive(false)
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=95.44 FROM users WHERE id=$1`, f.UserID).Scan(&ok))
+	require.True(t, ok)
+}
+
 func TestMySiteInitialCustomDomainConcurrent(t *testing.T) {
+	testMySiteInitialDomainConcurrent(t, false)
+}
+
+func TestMySiteInitialPlatformDomainWaitsForPolicyChange(t *testing.T) {
+	ctx := t.Context()
+	f := newTeamHTTPFixture(t)
+	api := newCollaborationHTTP(t, f)
+	suffix := "hosted.example.org"
+	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, service.CollaborationSettings{
+		SubsitesEnabled: true, PlatformDomainSuffixes: []string{suffix},
+	}))
+	f.exec(`UPDATE settings SET value='4.56' WHERE key='subsite_opening_fee'`)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
+	quote, err := sites.OpeningConfig(ctx, f.UserID)
+	require.NoError(t, err)
+	require.Equal(t, []string{suffix}, quote.Suffixes)
+
+	tx, err := f.DB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	// Hold the suffix row separately so the application can get past the
+	// switch and wallet locks before it has to wait for the policy change.
+	var pid int
+	require.NoError(t, tx.QueryRowContext(ctx, `UPDATE settings SET value='[]'
+		WHERE key='subsite_platform_domain_suffixes' RETURNING pg_backend_pid()`).Scan(&pid))
+	result := make(chan error, 1)
+	go func() {
+		_, err := sites.Create(ctx, f.UserID, service.SubsiteOpeningInput{
+			SiteName: "Shop", ExpectedFee: json.Number(quote.OpeningFee), PayOpeningFee: true,
+			PlatformPrefix: "north", PlatformSuffix: suffix,
+		})
+		result <- err
+	}()
+	waitForCollaborationBlocker(t, f, pid)
+	require.NoError(t, tx.Commit())
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, service.ErrSubsitePlatformDomainUnavailable)
+	case <-time.After(5 * time.Second):
+		t.Fatal("opening request did not complete after platform policy commit")
+	}
+	var unchanged bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=100
+		AND NOT EXISTS(SELECT FROM subsites WHERE owner_user_id=$1)
+		AND NOT EXISTS(SELECT FROM subsite_domains WHERE domain=$2) FROM users WHERE id=$1`, f.UserID, "north."+suffix).Scan(&unchanged))
+	require.True(t, unchanged)
+}
+
+func TestMySiteInitialPlatformDomainConcurrent(t *testing.T) {
+	testMySiteInitialDomainConcurrent(t, true)
+}
+
+func testMySiteInitialDomainConcurrent(t *testing.T, platform bool) {
+	t.Helper()
 	ctx := t.Context()
 	f := newTeamHTTPFixture(t)
 	api := newCollaborationHTTP(t, f)
@@ -622,7 +778,12 @@ func TestMySiteInitialCustomDomainConcurrent(t *testing.T) {
 	f.exec(`UPDATE users SET balance=100 WHERE id IN ($1,$2)`, f.UserID, other)
 	f.exec(`UPDATE settings SET value='4.56' WHERE key='subsite_opening_fee'`)
 	const domain = "race.example.org"
-	const payload = `{"site_name":"Shop","expected_fee":4.56,"pay_opening_fee":true,"domain_mode":"custom","custom_domain":"` + domain + `"}`
+	payload := `{"site_name":"Shop","expected_fee":4.56,"pay_opening_fee":true,"domain_mode":"custom","custom_domain":"` + domain + `"}`
+	if platform {
+		f.exec(`UPDATE settings SET value='["example.org"]' WHERE key='subsite_platform_domain_suffixes'`)
+		f.exec(`INSERT INTO settings(key,value) VALUES ('subsite_platform_prefix_min_length','4')`)
+		payload = `{"site_name":"Shop","expected_fee":4.56,"pay_opening_fee":true,"domain_mode":"platform","platform_prefix":"race","platform_suffix":"example.org"}`
+	}
 	type result struct {
 		owner  int64
 		status int
@@ -661,13 +822,20 @@ func TestMySiteInitialCustomDomainConcurrent(t *testing.T) {
 	require.Equal(t, winner.owner, site.OwnerUserID)
 	require.NotNil(t, site.InitialDomain)
 	require.Equal(t, domain, site.InitialDomain.Domain)
-	require.Len(t, site.InitialDomain.VerificationToken, 48)
+	status := "pending"
+	if platform {
+		status = "verified"
+		require.Empty(t, site.InitialDomain.VerificationToken)
+		require.Equal(t, "platform", site.InitialDomain.Kind)
+	} else {
+		require.Len(t, site.InitialDomain.VerificationToken, 48)
+		require.NotContains(t, loser.body, site.InitialDomain.VerificationToken)
+	}
 	require.NotContains(t, loser.body, "initial_domain")
-	require.NotContains(t, loser.body, site.InitialDomain.VerificationToken)
 	var winnerCharged, loserUnchanged, oneDomain bool
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=95.44 FROM users WHERE id=$1`, winner.owner).Scan(&winnerCharged))
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=100 AND NOT EXISTS(SELECT FROM subsites WHERE owner_user_id=$1) FROM users WHERE id=$1`, loser.owner).Scan(&loserUnchanged))
-	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(subsite_id=$2 AND status='pending') FROM subsite_domains WHERE domain=$1`, domain, site.ID).Scan(&oneDomain))
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(subsite_id=$2 AND status=$3) FROM subsite_domains WHERE domain=$1`, domain, site.ID, status).Scan(&oneDomain))
 	require.True(t, winnerCharged && loserUnchanged && oneDomain)
 }
 

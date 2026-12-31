@@ -29,6 +29,7 @@ var (
 type SubsiteOpeningConfig struct {
 	OpeningFee           string `json:"opening_fee"`
 	PaidOpeningAvailable bool   `json:"paid_opening_available"`
+	SubsitePlatformPolicy
 }
 
 // SubsiteApplication preserves the original site fields for older clients.
@@ -38,12 +39,14 @@ type SubsiteApplication struct {
 }
 
 type SubsiteOpeningInput struct {
-	SiteName      string
-	ExpectedFee   json.Number
-	PayOpeningFee bool
-	CustomDomain  string
-	RequestHost   string
-	FrontendHost  string
+	SiteName       string
+	ExpectedFee    json.Number
+	PayOpeningFee  bool
+	CustomDomain   string
+	PlatformPrefix string
+	PlatformSuffix string
+	RequestHost    string
+	FrontendHost   string
 }
 
 // ParseSubsiteOpeningFee accepts only nonnegative fixed-point prices that
@@ -99,6 +102,7 @@ type SubsiteDomain struct {
 	Domain            string `json:"domain"`
 	Status            string `json:"status"`
 	VerificationToken string `json:"verification_token,omitempty"`
+	Kind              string `json:"domain_kind,omitempty"`
 }
 
 type SubsiteCustomer struct {
