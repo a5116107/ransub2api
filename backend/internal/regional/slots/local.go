@@ -15,11 +15,15 @@ type Local struct {
 }
 
 func localGrant(ctx context.Context, tx *sql.Tx, id, region string) (Grant, int, string, error) {
+	return scanLocalGrant(tx.QueryRowContext(ctx, `SELECT grant_payload,used,state FROM regional_local_slot_grants WHERE lease_id=$1 AND region_id=$2 FOR UPDATE`, id, region))
+}
+
+func scanLocalGrant(row *sql.Row) (Grant, int, string, error) {
 	var raw []byte
 	var g Grant
 	var used int
 	var state string
-	err := tx.QueryRowContext(ctx, `SELECT grant_payload,used,state FROM regional_local_slot_grants WHERE lease_id=$1 AND region_id=$2 FOR UPDATE`, id, region).Scan(&raw, &used, &state)
+	err := row.Scan(&raw, &used, &state)
 	if err != nil {
 		return g, 0, "", err
 	}
@@ -27,6 +31,26 @@ func localGrant(ctx context.Context, tx *sql.Tx, id, region string) (Grant, int,
 		return g, 0, "", err
 	}
 	return g, used, state, g.Validate()
+}
+
+// LockTransferGrantTx locks the exact source, never another grant for the
+// same resource. Callers already hold the resource budgets and must check
+// ValidAt against the database clock after locking the last joint member.
+func (l *Local) LockTransferGrantTx(ctx context.Context, tx *sql.Tx, r Resource, request string) (Grant, error) {
+	g, used, state, err := scanLocalGrant(tx.QueryRowContext(ctx, `SELECT g.grant_payload,g.used,g.state
+FROM regional_local_slots s JOIN regional_local_slot_grants g USING(lease_id,kind,resource_id)
+WHERE g.region_id=$1 AND s.kind=$2 AND s.resource_id=$3 AND s.request_id=$4 AND NOT s.released
+  AND g.grant_payload->>'lease_id'=s.lease_id FOR UPDATE OF g,s`, l.Region, r.Kind, r.ID, request))
+	if err != nil {
+		return Grant{}, err
+	}
+	if g.Region != l.Region || g.Resource != r || used < 1 {
+		return Grant{}, ErrConflict
+	}
+	if state != "open" {
+		return Grant{}, ErrUnavailable
+	}
+	return g, nil
 }
 
 // Install only accepts tokens delivered by the authenticated broker. Renewal
@@ -125,7 +149,7 @@ func (l *Local) AcquireTx(ctx context.Context, tx *sql.Tx, id, request string) (
 	if err != nil {
 		return false, err
 	}
-	if state != "open" || n.Before(g.IssuedAt) || !n.Before(g.ExpiresAt) {
+	if state != "open" || !g.ValidAt(n) {
 		return false, ErrUnavailable
 	}
 	var released bool

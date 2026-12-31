@@ -156,13 +156,21 @@ func (c *liveSnapshotWaitCache) RefreshAPIKeySlot(ctx context.Context, id int64,
 }
 
 // Observe the real transfer error so timeouts and other SQL errors cannot
-// masquerade as rejection by the signed snapshot.
+// masquerade as rejection by the signed snapshot or regional grant.
 type liveSnapshotWaitTransferCache struct {
 	*regionalConcurrencyCache
-	results map[int64]error
+	results    map[int64]error
+	afterPause func()
 }
 
 func (c *liveSnapshotWaitTransferCache) AcquireLiveLeaseTransferring(ctx context.Context, r service.LiveLeaseTransferRequest, beforeMove func()) (bool, error) {
+	if c.afterPause != nil {
+		pause := beforeMove
+		beforeMove = func() {
+			pause()
+			c.afterPause()
+		}
+	}
 	moved, err := c.regionalConcurrencyCache.AcquireLiveLeaseTransferring(ctx, r, beforeMove)
 	c.results[r.AccountID] = err
 	return moved, err
@@ -175,8 +183,20 @@ func (c *liveSnapshotWaitTransferCache) MigrateLiveLeaseAccount(ctx context.Cont
 }
 
 func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T) {
-	for _, migrate := range []bool{false, true} {
-		t.Run(fmt.Sprintf("migrate=%t", migrate), func(t *testing.T) {
+	for _, tc := range []struct {
+		change  string
+		migrate bool
+	}{
+		{"snapshot", false}, {"snapshot", true},
+		{"snapshot-after-grant-wait", false}, {"snapshot-after-grant-wait", true},
+		{"snapshot-during-old-release", true}, {"expired-during-pause", false},
+		{"drain", false}, {"drain", true},
+		{"expired", false}, {"expired", true},
+		{"future", false}, {"future", true},
+		{"key-drain", false}, {"key-drain", true},
+	} {
+		migrate := tc.migrate
+		t.Run(fmt.Sprintf("%s/migrate=%t", tc.change, migrate), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
 			c := userLiveLoadRegionalCache(t, true)
@@ -193,7 +213,16 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 			keyCache := &liveSnapshotWaitCache{c, make(chan string, 1)}
 			keySvc := service.NewConcurrencyService(keyCache)
 			defer keySvc.StopAPIKeyQueue()
-			transfer := &liveSnapshotWaitTransferCache{wrapped.(*regionalConcurrencyCache), make(map[int64]error)}
+			transfer := &liveSnapshotWaitTransferCache{regionalConcurrencyCache: wrapped.(*regionalConcurrencyCache), results: make(map[int64]error)}
+			var pauseErr error
+			var paused bool
+			if tc.change == "expired-during-pause" {
+				transfer.afterPause = func() {
+					paused = true
+					_, pauseErr = c.database().ExecContext(ctx, `SELECT pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM
+ ((grant_payload->>'expires_at')::timestamptz - clock_timestamp())))) FROM regional_local_slot_grants WHERE region_id=$1 AND kind='account'`, c.region())
+				}
+			}
 			concurrency := service.NewConcurrencyService(transfer)
 			id := time.Now().UnixNano()
 			user, err := concurrency.AcquireUserSlot(ctx, id, 0)
@@ -258,6 +287,10 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 			require.NoError(t, err)
 			blocked := make(chan error, 1)
 			finished := make(chan error, 1)
+			lockTable := "regional_slot_budgets"
+			if tc.change == "snapshot-after-grant-wait" || tc.change == "snapshot-during-old-release" {
+				lockTable = "regional_local_slot_grants"
+			}
 			var rejected, original int64
 			go func() {
 				defer close(finished)
@@ -270,8 +303,17 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 							}
 							rejected = selected.ID
 							var locked int64
-							err := locker.QueryRowContext(ctx, `SELECT resource_id FROM regional_slot_budgets
+							var err error
+							if tc.change == "snapshot-after-grant-wait" {
+								err = locker.QueryRowContext(ctx, `SELECT resource_id FROM regional_local_slot_grants
+WHERE kind='api_key' AND resource_id=$1 AND region_id=$2 FOR UPDATE`, id, c.region()).Scan(&locked)
+							} else if tc.change == "snapshot-during-old-release" {
+								err = locker.QueryRowContext(ctx, `SELECT resource_id FROM regional_local_slot_grants
+WHERE kind='account' AND resource_id=$1 AND region_id=$2 FOR UPDATE`, original, c.region()).Scan(&locked)
+							} else {
+								err = locker.QueryRowContext(ctx, `SELECT resource_id FROM regional_slot_budgets
 WHERE kind='account' AND resource_id=$1 FOR UPDATE`, rejected).Scan(&locked)
+							}
 							blocked <- err
 							return err
 						}}, 0)
@@ -293,21 +335,52 @@ WHERE kind='account' AND resource_id=$1 FOR UPDATE`, rejected).Scan(&locked)
 			}
 			require.Eventually(t, func() bool {
 				var waiting bool
-				err := c.database().QueryRowContext(ctx, `SELECT wait_event_type='Lock' AND query LIKE '%regional_slot_budgets%'
-FROM pg_stat_activity WHERE pid=$1`, pid).Scan(&waiting)
+				err := c.database().QueryRowContext(ctx, `SELECT wait_event_type='Lock' AND query LIKE $2
+FROM pg_stat_activity WHERE pid=$1`, pid, "%"+lockTable+"%").Scan(&waiting)
 				return err == nil && waiting
 			}, 2*time.Second, 5*time.Millisecond, "handoff must already be waiting after selection")
-			eligible := []*service.Account{}
-			for _, a := range accounts {
-				if a.ID != rejected {
-					eligible = append(eligible, a)
+			wantErr := service.ErrLiveAccountIneligible
+			grantID := fmt.Sprintf("load-account-%d", rejected)
+			switch tc.change {
+			case "snapshot", "snapshot-after-grant-wait", "snapshot-during-old-release":
+				eligible := []*service.Account{}
+				for _, a := range accounts {
+					if a.ID != rejected {
+						eligible = append(eligible, a)
+					}
 				}
+				publish(eligible)
+			case "drain":
+				require.NoError(t, c.local.Drain(ctx, grantID))
+			case "key-drain":
+				require.NoError(t, c.local.Drain(ctx, fmt.Sprintf("load-api_key-%d", id)))
+				wantErr = service.ErrLiveLeaseSourceLost
+			case "expired-during-pause":
+				_, err := c.database().ExecContext(ctx, `UPDATE regional_local_slot_grants SET grant_payload=jsonb_set(
+ grant_payload,'{expires_at}',to_jsonb(clock_timestamp()+interval '600 milliseconds')) WHERE lease_id=$1`, grantID)
+				require.NoError(t, err)
+				wantErr = service.ErrLiveLeaseSourceLost
+			case "expired", "future":
+				// Keep a well-formed grant, changing only its validity window.
+				start := slotGrantTime(t).Add(-2 * time.Hour)
+				if tc.change == "future" {
+					start = start.Add(3 * time.Hour)
+				}
+				res, err := c.database().ExecContext(ctx, `UPDATE regional_local_slot_grants SET grant_payload=grant_payload ||
+jsonb_build_object('issued_at',$2::timestamptz,'expires_at',$3::timestamptz) WHERE lease_id=$1`, grantID, start, start.Add(time.Hour))
+				require.NoError(t, err)
+				rows, err := res.RowsAffected()
+				require.NoError(t, err)
+				require.EqualValues(t, 1, rows)
 			}
-			publish(eligible)
 			require.NoError(t, locker.Commit())
 			createErr := <-finished
 			require.Error(t, createErr)
-			require.ErrorIs(t, transfer.results[rejected], service.ErrLiveAccountIneligible)
+			if tc.change == "expired-during-pause" {
+				require.True(t, paused)
+				require.NoError(t, pauseErr)
+			}
+			require.ErrorIs(t, transfer.results[rejected], wantErr)
 			wantSDP := 0
 			if migrate {
 				wantSDP++
@@ -324,6 +397,11 @@ JOIN regional_local_slot_grants g USING(lease_id) WHERE g.region_id=$1 AND s.kin
 FROM regional_live_handoffs WHERE region_id=$1 AND (identity->>'UserID')::bigint=$2`, c.region(), id).Scan(&owner, &state))
 				require.Equal(t, original, owner)
 				require.Equal(t, "closed", state)
+			} else if wantErr == service.ErrLiveLeaseSourceLost {
+				require.ErrorIs(t, createErr, service.ErrLiveLeaseSourceLost)
+				held, err := c.local.Held(ctx, slots.Resource{Kind: "api_key", ID: id}, keyID)
+				require.NoError(t, err)
+				require.False(t, held, "a terminal refusal must return the ordinary Key")
 			} else {
 				require.Equal(t, keyID, key.RequestID())
 				// Drop any earlier observation; require a new tick after refusal.

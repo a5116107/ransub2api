@@ -129,6 +129,56 @@ func (c *regionalConcurrencyCache) checkLiveAccount(ctx context.Context, tx *sql
 	return err
 }
 
+// A retry keeps the joint Key/user seats, but the new SDP attempt still
+// needs a valid grant for each limited member. Existing calls can drain;
+// their refresh, release and idempotent replay do not enter this path.
+func (c *regionalConcurrencyCache) lockLiveGrants(ctx context.Context, tx *sql.Tx, r service.LiveLeaseTransferRequest, migrate bool) ([]slots.Grant, error) {
+	if c.primary != nil {
+		return nil, nil
+	}
+	var grants []slots.Grant
+	for _, m := range liveMembers(r) {
+		if !m.Limited {
+			continue
+		}
+		source := m.Source
+		if migrate && m.Resource.Kind != "account" {
+			source = "live:" + r.LeaseID
+		}
+		g, err := c.local.LockTransferGrantTx(ctx, tx, m.Resource, source)
+		if errors.Is(err, slots.ErrUnavailable) && m.Resource.Kind == "account" {
+			return nil, service.ErrLiveAccountIneligible
+		}
+		if errors.Is(err, slots.ErrUnavailable) || errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrLiveLeaseSourceLost
+		}
+		if err != nil {
+			return nil, err
+		}
+		grants = append(grants, g)
+	}
+	return grants, nil
+}
+
+func (c *regionalConcurrencyCache) checkLiveTransfer(ctx context.Context, tx *sql.Tx, r service.LiveLeaseTransferRequest, grants []slots.Grant) error {
+	if err := c.checkLiveAccount(ctx, tx, r.AccountID, r.AccountMax); err != nil || len(grants) == 0 {
+		return err
+	}
+	var n time.Time
+	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&n); err != nil {
+		return err
+	}
+	for _, g := range grants {
+		if !g.ValidAt(n) {
+			if g.Resource.Kind == "account" {
+				return service.ErrLiveAccountIneligible
+			}
+			return service.ErrLiveLeaseSourceLost
+		}
+	}
+	return nil
+}
+
 func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.LiveLeaseTransferRequest, migrate bool, beforeMove func()) (bool, error) {
 	if c.runtimeFailed.Load() {
 		return false, service.ErrLiveUnavailable
@@ -156,9 +206,6 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 	if state != "new" && old == r {
 		return true, tx.Commit()
 	}
-	if err := c.checkLiveAccount(ctx, tx, r.AccountID, r.AccountMax); err != nil {
-		return false, err
-	}
 	if migrate {
 		if state == "new" || old.UserID != r.UserID || old.APIKeyID != r.APIKeyID || (r.ReplacedAccountID != 0 && old.AccountID != r.ReplacedAccountID) {
 			return false, service.ErrLiveLeaseSourceLost
@@ -177,6 +224,17 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 				return false, service.ErrLiveLeaseSourceLost
 			}
 		}
+	} else if state != "new" {
+		return false, slots.ErrConflict
+	}
+	grants, err := c.lockLiveGrants(ctx, tx, r, migrate)
+	if err != nil {
+		return false, err
+	}
+	if err := c.checkLiveTransfer(ctx, tx, r, grants); err != nil {
+		return false, err
+	}
+	if migrate {
 		if err = c.moveLiveMember(ctx, tx, liveMembers(r)[0], "live:"+r.LeaseID); err != nil {
 			return false, err
 		}
@@ -186,9 +244,6 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 			}
 		}
 	} else {
-		if state != "new" {
-			return false, slots.ErrConflict
-		}
 		if beforeMove != nil {
 			beforeMove()
 		}
@@ -208,6 +263,18 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 jsonb_build_object('_user_stats_expires_at',identity->'_user_stats_expires_at')
 WHERE region_id=$1 AND lease_id=$2`, c.region(), r.LeaseID, string(raw)); err != nil {
 		return false, err
+	}
+	// Grant rows are locked, but expiry and signed snapshots can change
+	// while joining the renewal worker or releasing the previous account.
+	if c.local != nil {
+		if err := c.checkLiveTransfer(ctx, tx, r, grants); err != nil {
+			if beforeMove != nil && errors.Is(err, service.ErrLiveAccountIneligible) {
+				// Renewal is already stopped. The caller must release this Key,
+				// not retry another account with a paused reservation.
+				return false, service.ErrLiveLeaseSourceLost
+			}
+			return false, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return false, errors.Join(service.ErrLiveLeaseTransferUncertain, err)

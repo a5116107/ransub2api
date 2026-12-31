@@ -59,6 +59,12 @@ func (g Grant) Validate() error {
 	}
 	return nil
 }
+
+// ValidAt tests the issuance-inclusive, expiry-exclusive admission window.
+func (g Grant) ValidAt(n time.Time) bool {
+	return !n.Before(g.IssuedAt) && n.Before(g.ExpiresAt)
+}
+
 func sameIdentity(a, b Grant) bool {
 	return a.LeaseID == b.LeaseID && a.Region == b.Region && a.Resource == b.Resource && a.Slots == b.Slots && a.IssuedAt.Equal(b.IssuedAt)
 }

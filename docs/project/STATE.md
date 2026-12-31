@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-40项26完。池保存已验；续Live交接验租、改绑及资格。
+40项26完。Live验租PG 38过；续池账号删除保护。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务（65%）
@@ -84,8 +84,8 @@
 |S32-01/02|done|固定基线、510冲突；398保留|
 |S32-03|in_progress|付费退款/初始域名过；独立登录/包/副本待验|
 |441 账号仅流式|done|重选/会话/退避、HTTP、PG、Redis、UI过|
-|S32-04|in_progress|排空/唯一席/Live/重选过；待交接验租/改绑/资格/独占/失租/结算|
-|S32-04 池护栏|done|清单/归还/精度、池设置、两组快照乱序与迟写通过|
+|S32-04|in_progress|排空/单席/重选过；待删除/改绑/资格/独占/失租/结算|
+|S32-04 池护栏|done|清单/归还/精度/设置/快照迟写/Live两次验租过|
 |S32-05|in_progress|双减/释放/重放、共享Redis无人重放恢复过；待实支/正式包|
 |S32-05 千问报价|done|状态/内容复用原价、重放单扣、分站拒绝零账；PG37过|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|

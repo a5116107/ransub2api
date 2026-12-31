@@ -129,6 +129,96 @@ func TestUserLiveLoadRegionalUnlimitedLifecycle(t *testing.T) {
 	}
 }
 
+func TestUserLiveLoadRegionalTransferUsesRenewedGrant(t *testing.T) {
+	ctx := t.Context()
+	p, _, g := slotLeaseFixture(t)
+	c := userLiveLoadRegionalCache(t, true)
+	g.Region = c.region()
+	g.ExpiresAt = g.IssuedAt.Add(2 * time.Second)
+	local := c.local
+	require.NoError(t, p.Issue(ctx, g))
+	require.NoError(t, local.Install(ctx, g))
+	r := service.LiveLeaseTransferRequest{AccountID: newUserLiveLoadAccount(t, 0), UserID: g.Resource.ID,
+		UserMax: 1, UserRequestID: "user", APIKeyID: time.Now().UnixNano(), LeaseID: g.LeaseID}
+	ok, err := local.Acquire(ctx, g.LeaseID, r.UserRequestID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	firstExpiry := g.ExpiresAt
+	g.Revision++
+	g.ExpiresAt = g.ExpiresAt.Add(time.Hour)
+	require.NoError(t, p.Renew(ctx, g))
+	// An expired local token may be replaced by an already authorized renewal.
+	_, err = integrationDB.ExecContext(ctx, `SELECT pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM ($1::timestamptz - clock_timestamp()))))`, firstExpiry)
+	require.NoError(t, err)
+	ok, err = c.AcquireLiveLeaseTransferring(ctx, r, nil)
+	require.ErrorIs(t, err, service.ErrLiveLeaseSourceLost)
+	require.False(t, ok)
+	require.NoError(t, local.Install(ctx, g))
+	ok, err = c.AcquireLiveLeaseTransferring(ctx, r, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, p.BeginDrain(ctx, g.Region, g.LeaseID))
+	require.NoError(t, local.Drain(ctx, g.LeaseID))
+	ok, err = c.RefreshLiveLease(ctx, r.AccountID, r.UserID, r.APIKeyID, r.LeaseID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, c.ReleaseLiveLease(ctx, r.AccountID, r.UserID, r.APIKeyID, r.LeaseID))
+	receipt, err := local.Close(ctx, g.LeaseID)
+	require.NoError(t, err)
+	require.Equal(t, g.Revision, receipt.Revision)
+	require.NoError(t, p.Close(ctx, g.Region, receipt))
+}
+
+func TestUserLiveLoadRegionalDrainingUserBlocksNewHandoffsOnly(t *testing.T) {
+	for _, migrate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("migrate=%t", migrate), func(t *testing.T) {
+			ctx := t.Context()
+			c := userLiveLoadRegionalCache(t, true)
+			id := time.Now().UnixNano()
+			r := service.LiveLeaseTransferRequest{
+				AccountID: newUserLiveLoadAccount(t, 1), AccountMax: 1, AccountRequestID: "account",
+				APIKeyID: id, APIKeyMax: 1, KeyRequestID: "key", UserID: id, UserMax: 1, UserRequestID: "user", LeaseID: fmt.Sprint(id),
+			}
+			for _, m := range liveMembers(r) {
+				acquireUserLiveLoadResource(t, c, m.Resource.Kind, m.Resource.ID, m.Source)
+			}
+			if migrate {
+				ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
+			grant := fmt.Sprintf("load-user-%d", id)
+			require.NoError(t, c.local.Drain(ctx, grant))
+			ok, err := c.AcquireLiveLeaseTransferring(ctx, r, func() { t.Fatal("rejection or replay must not pause the Key") })
+			if migrate {
+				require.NoError(t, err)
+				require.True(t, ok, "a completed transfer remains idempotent")
+				next := service.LiveLeaseTransferRequest{AccountID: newUserLiveLoadAccount(t, 1), AccountMax: 1, AccountRequestID: "next",
+					ReplacedAccountID: r.AccountID, LeaseID: r.LeaseID, UserID: id, APIKeyID: id}
+				acquireUserLiveLoadResource(t, c, "account", next.AccountID, next.AccountRequestID)
+				ok, err = c.MigrateLiveLeaseAccount(ctx, next)
+				require.NoError(t, c.ReleaseAccountSlot(ctx, next.AccountID, next.AccountRequestID))
+			}
+			require.ErrorIs(t, err, service.ErrLiveLeaseSourceLost)
+			require.False(t, ok)
+			for _, m := range liveMembers(r) {
+				source := m.Source
+				if migrate {
+					source = "live:" + r.LeaseID
+				}
+				held, err := c.local.Held(ctx, m.Resource, source)
+				require.NoError(t, err)
+				require.True(t, held, "original %s must stay with its owner", m.Resource.Kind)
+			}
+			_, err = c.local.Close(ctx, grant)
+			require.ErrorIs(t, err, slots.ErrUnavailable)
+			require.NoError(t, c.AbortLiveLeaseTransfer(ctx, r))
+			_, err = c.local.Close(ctx, grant)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestUserLiveLoadRegionalFailureCancellationAndFailOpen(t *testing.T) {
 	for _, local := range []bool{false, true} {
 		t.Run(fmt.Sprintf("local=%t", local), func(t *testing.T) {
