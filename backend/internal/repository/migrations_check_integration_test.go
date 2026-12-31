@@ -81,7 +81,7 @@ func TestMigrationOAuthAndSupportTicketStructures(t *testing.T) {
 	require.Equal(t, before, after, "rechecking migrations must not change the journal")
 
 	for _, name := range []string{
-		"oauth_binding_history", "oauth_active_grants_by_app",
+		"oauth_binding_history", "oauth_active_grants_by_app", "oauth_app_browser_hash_idx",
 		"idx_support_ticket_ai_reviews_urgency", "idx_support_ticket_violations_user_created",
 		"idx_support_ticket_penalty_events_user_id",
 	} {
@@ -357,16 +357,51 @@ func TestMigrationRansub18ReupgradePreservesLateWrites(t *testing.T) {
 			require.NoError(t, checkMigrationsFS(ctx, db, legacy))
 			exec(`INSERT INTO users(id,email,password_hash,balance) VALUES (551,'reupgrade@example.invalid','fixture',90.12345678);
  INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) VALUES ('fixed',551,'bounded',2.5);
+ INSERT INTO subsites(id,owner_user_id,site_name,status) VALUES (71,551,'existing','active');
+ INSERT INTO subsite_domains(subsite_id,domain,verification_token,status) VALUES (71,'old.example.invalid','proof','verified');
+ INSERT INTO subsite_domains(subsite_id,domain,verification_token) VALUES (71,'pending.example.invalid','pending-proof');
+ INSERT INTO accounts(id,name,platform,type) VALUES (61,'old','openai','apikey');
+ INSERT INTO oauth_apps(id,client_id,config,secret_hash) VALUES (81,'existing','{}','fixture');
+ INSERT INTO oauth_app_grants(id,app_id,user_id) VALUES (91,81,551);
+ INSERT INTO oauth_app_sessions(grant_id,grant_version,scopes,access_hash,expires_at,deadline)
+ SELECT 91,1,'profile',v,now()+interval '1h',now()+interval '1d' FROM (VALUES ('first'),('second')) AS sessions(v);
  INSERT INTO support_tickets(id,user_id,title) VALUES (301,551,'before');
  INSERT INTO mature_providers(name,site_type,base_url,auth_mode) VALUES ('existing','sub2api','https://provider.example.com','token')`)
+			fee, suffixes := "0", "[]"
+			if history.extra != "" {
+				fee, suffixes = "12.30", `["example.invalid"]`
+				_, err := db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES ('subsite_opening_fee',$1),('subsite_platform_domain_suffixes',$2)`, fee, suffixes)
+				require.NoError(t, err)
+			}
 			require.NoError(t, ApplyMigrations(ctx, db))
 			require.NoError(t, CheckMigrations(ctx, db))
+			var preserved bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT s.status='active' AND s.admin_password_hash=''
+ AND s.opening_fee_amount=0 AND s.opening_fee_status='none' AND s.opening_fee_charged_at IS NULL AND s.opening_fee_refunded_at IS NULL
+ AND d.domain_kind='custom' AND d.status='verified' AND d.verification_token='proof'
+ AND (SELECT count(*)=2 AND count(browser_hash)=0 FROM oauth_app_sessions WHERE grant_id=91 AND revoked_at IS NULL)
+ AND (SELECT balance=90.12345678 FROM users WHERE id=551)
+ AND EXISTS (SELECT FROM subsite_domains WHERE domain='pending.example.invalid' AND domain_kind='custom' AND status='pending')
+ AND EXISTS (SELECT FROM accounts WHERE id=61 AND stream_only IS FALSE)
+ AND EXISTS (SELECT FROM settings WHERE key='subsite_opening_fee' AND value=$1)
+ AND EXISTS (SELECT FROM settings WHERE key='subsite_platform_domain_suffixes' AND value=$2)
+ FROM subsites s JOIN subsite_domains d ON d.subsite_id=s.id WHERE s.id=71 AND d.domain='old.example.invalid'`, fee, suffixes).Scan(&preserved))
+			require.True(t, preserved, "no retroactive charge, domain reclassification or browser grant")
+			exec(`UPDATE accounts SET stream_only=true WHERE id=61;
+ UPDATE subsites SET opening_fee_amount=4.56,opening_fee_status='charged',opening_fee_charged_at='2026-01-01 00:00:00Z',admin_password_hash='new-fixture' WHERE id=71;
+ UPDATE settings SET value='4.56' WHERE key='subsite_opening_fee';
+ UPDATE oauth_app_sessions SET browser_hash='browser-one' WHERE access_hash='first';
+ INSERT INTO subsite_domains(subsite_id,domain,verification_token,domain_kind) VALUES (71,'new.example.invalid','','platform')`)
+			_, err := db.ExecContext(ctx, `UPDATE oauth_app_sessions SET browser_hash='browser-one' WHERE access_hash='second'`)
+			var pgErr *pq.Error
+			require.ErrorAs(t, err, &pgErr)
+			require.Equal(t, "oauth_app_browser_hash_idx", pgErr.Constraint)
 			exec(`INSERT INTO mature_providers(name,site_type,base_url,auth_mode) VALUES ('new','sub2api','https://provider.example.com','key_probe');
  INSERT INTO support_ticket_ai_reviews(ticket_id,status,urgency_score) VALUES (301,'success',0);
  UPDATE users SET support_ticket_penalty_stage=1 WHERE id=551;
  INSERT INTO support_ticket_penalty_events(user_id,kind,stage) VALUES (551,'warning',1)`)
 			upgraded := journal()
-			err := checkMigrationsFS(ctx, db, legacy)
+			err = checkMigrationsFS(ctx, db, legacy)
 			require.ErrorContains(t, err, "unknown applied migration(s):")
 			require.ErrorContains(t, err, "444_mature_providers_key_probe_auth_mode.sql")
 			require.NoError(t, applyMigrationsFS(ctx, db, legacy))
@@ -378,6 +413,15 @@ func TestMigrationRansub18ReupgradePreservesLateWrites(t *testing.T) {
 			require.NoError(t, ApplyMigrations(ctx, db))
 			require.NoError(t, CheckMigrations(ctx, db))
 			require.Equal(t, upgraded, journal())
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT
+ EXISTS (SELECT FROM settings WHERE key='subsite_opening_fee' AND value='4.56')
+ AND EXISTS (SELECT FROM settings WHERE key='subsite_platform_domain_suffixes' AND value=$1)
+ AND EXISTS (SELECT FROM accounts WHERE id=61 AND stream_only)
+ AND EXISTS (SELECT FROM subsites WHERE id=71 AND opening_fee_status='charged' AND opening_fee_amount=4.56
+             AND opening_fee_charged_at='2026-01-01 00:00:00Z' AND admin_password_hash='new-fixture')
+ AND EXISTS (SELECT FROM subsite_domains WHERE domain='new.example.invalid' AND domain_kind='platform')
+ AND EXISTS (SELECT FROM oauth_app_sessions WHERE access_hash='first' AND browser_hash='browser-one')`, suffixes).Scan(&preserved))
+			require.True(t, preserved, "settings and new writes survive old migrator and reupgrade")
 			var funds, tickets, providers bool
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT
  u.balance=90.12345677 AND EXISTS (SELECT FROM personal_transfer_leases WHERE id='fixed' AND user_id=u.id AND reserved_amount=2.5)
@@ -394,6 +438,37 @@ func TestMigrationRansub18ReupgradePreservesLateWrites(t *testing.T) {
 	}
 }
 
+func TestMigrationAdminExtensionDrift(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	legacy := releasedRansub18Migrations(t)
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	exec := func(q string) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, q)
+		require.NoError(t, err)
+	}
+	// IF NOT EXISTS in the upstream files must not hide incompatible objects.
+	exec(`ALTER TABLE accounts ADD COLUMN stream_only boolean NOT NULL DEFAULT true;
+ ALTER TABLE subsites ADD COLUMN opening_fee_status text NOT NULL DEFAULT 'none';
+ CREATE INDEX oauth_app_browser_hash_idx ON oauth_app_sessions(access_hash)`)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "accounts.stream_only")
+	exec(`ALTER TABLE accounts ALTER COLUMN stream_only SET DEFAULT false,
+ ADD CONSTRAINT legacy_stream_check CHECK (stream_only IS FALSE)`)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "accounts.stream_only")
+	exec(`ALTER TABLE accounts DROP CONSTRAINT legacy_stream_check`)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "subsites.opening_fee_status")
+	exec(`ALTER TABLE subsites ADD CHECK (opening_fee_status IN ('none','charged','refunded'));
+ ALTER TABLE subsite_domains ADD CONSTRAINT custom_only CHECK (domain_kind='custom')`)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "subsite_domains.domain_kind")
+	exec(`ALTER TABLE subsite_domains DROP CONSTRAINT custom_only`)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "oauth_app_browser_hash_idx")
+	exec(`DROP INDEX oauth_app_browser_hash_idx;
+ CREATE UNIQUE INDEX oauth_app_browser_hash_idx ON oauth_app_sessions(browser_hash) WHERE browser_hash IS NOT NULL`)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+}
+
 func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
 	const migration = "439_upstream_pools.sql"
 	ctx := t.Context()
@@ -407,7 +482,7 @@ func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
 	_, err = db.Exec(`INSERT INTO users(email,password_hash,balance) VALUES ('hold@example.invalid','fixture',90);
  INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) SELECT 'fixed',id,'bounded',2.5 FROM users`)
 	require.NoError(t, err)
-	const account = `SELECT jsonb_agg(a ORDER BY id)::text FROM accounts a`
+	const account = `SELECT jsonb_agg(to_jsonb(a) - 'stream_only' ORDER BY id)::text FROM accounts a`
 	const oldJournal = `SELECT jsonb_object_agg(filename, to_jsonb(s))::text FROM schema_migrations s WHERE filename=ANY($1)`
 	files := make([]string, 0, len(legacy))
 	for name := range legacy {
@@ -423,6 +498,9 @@ func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
 	require.NoError(t, CheckMigrations(ctx, db))
 	require.NoError(t, db.QueryRowContext(ctx, account).Scan(&after))
 	require.Equal(t, before, after)
+	var unrestricted bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)=2 AND bool_and(stream_only IS FALSE) FROM accounts`).Scan(&unrestricted))
+	require.True(t, unrestricted)
 	require.NoError(t, db.QueryRowContext(ctx, oldJournal, pq.Array(files)).Scan(&journalAfter))
 	require.Equal(t, journalBefore, journalAfter)
 	// The old writer still omits estimates and review metadata after upgrade.
