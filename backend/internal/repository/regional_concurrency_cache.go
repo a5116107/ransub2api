@@ -91,6 +91,21 @@ func (c *regionalConcurrencyCache) AcquireAccountSlot(ctx context.Context, id in
 	}
 	return ok, err
 }
+
+// Keep the same transactional ownership fence as Live abort, including the
+// cancellation record that prevents a late ordinary acquisition.
+func (c *regionalConcurrencyCache) ReleaseOrdinaryAccountSlot(ctx context.Context, id int64, request string) error {
+	tx, err := c.database().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := c.releaseTx(ctx, tx, slots.Resource{Kind: "account", ID: id}, request); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (c *regionalConcurrencyCache) ReleaseAccountSlot(ctx context.Context, id int64, request string) error {
 	return c.release(ctx, "account", id, request)
 }

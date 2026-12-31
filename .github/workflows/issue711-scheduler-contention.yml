@@ -56,7 +56,7 @@ jobs:
           git rev-parse HEAD | tee evidence/head.txt
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           sha256sum backend/internal/integration/issue711/{snapshot_contention,pool_admission}_test.go \
-            backend/internal/service/{api_key_queue_live,account_performance_release_regression}_test.go \
+            backend/internal/service/{api_key_queue_live,account_performance_release_regression,concurrency_service}_test.go \
             backend/internal/service/{procurement_policy,priority_observation_regression,openai_excel_bps_admission,openai_turn_admission}_test.go \
             backend/internal/server/routes/upstream_pools_test.go \
             backend/internal/handler/openai_admission_retry_test.go \
@@ -124,13 +124,15 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -tags=unit ./internal/service ./internal/repository ./internal/handler ./internal/server/routes \
-            -run '^(TestUpstreamPoolListRegisteredRoute$|TestRegionalSlotLeaseBatchSingleQuery$|TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestProcurementPolicyHTTPWaitAndRetry|TestProcurementAdapterFinalAdmission|TestExcelBPSForwardRechecksAfterAttachmentOrRejection|TestOpenAIInitialAdmissionStopsRedirectReplay|TestHTTPUpstreamDoCanDisableRedirectsPerRequest|TestIsGrokCLIAccessDeniedFallbackCandidate|TestOpenAIHTTPBillingTargetCompatibility|TestOpenAIPreRequestRetry|TestUpstreamKeyFinalHTTPAdmissionGuard|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
+            -run '^(TestUpstreamPoolListRegisteredRoute$|TestRegionalSlotLeaseBatchSingleQuery$|TestAcquireSlotLostReplyReclaimsExactMember$|TestAcquireSlotConfirmedReplyOwnership$|TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestProcurementPolicyHTTPWaitAndRetry|TestProcurementAdapterFinalAdmission|TestExcelBPSForwardRechecksAfterAttachmentOrRejection|TestOpenAIInitialAdmissionStopsRedirectReplay|TestHTTPUpstreamDoCanDisableRedirectsPerRequest|TestIsGrokCLIAccessDeniedFallbackCandidate|TestOpenAIHTTPBillingTargetCompatibility|TestOpenAIPreRequestRetry|TestUpstreamKeyFinalHTTPAdmissionGuard|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/unit-green.log
           if grep -Eq 'no tests to run|--- SKIP:' ../evidence/unit-green.log; then
             echo 'Skipped or missing unit tests are not evidence'
             exit 1
           fi
           grep -F -- '--- PASS: TestRegionalSlotLeaseBatchSingleQuery (' ../evidence/unit-green.log
+          grep -F -- '--- PASS: TestAcquireSlotLostReplyReclaimsExactMember (' ../evidence/unit-green.log
+          grep -F -- '--- PASS: TestAcquireSlotConfirmedReplyOwnership (' ../evidence/unit-green.log
           grep -F -- '--- PASS: TestUpstreamPoolListRegisteredRoute/100_pools_sharing_accounts (' ../evidence/unit-green.log
           for name in revoked unavailable cancelled after_send proxy_retry transport_wait meter_started changed_model approved_model one_shot; do
             grep -F -- "--- PASS: TestProcurementPolicyHTTPWaitAndRetry/$name (" ../evidence/unit-green.log
@@ -201,6 +203,7 @@ jobs:
               grep -F -- "--- PASS: TestIssue711$name" ../evidence/integration.log
             done
             grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/ambiguous_pool_membership \(' ../evidence/integration.log
+            grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/ordinary_cleanup_preserves_pooled_owner \(' ../evidence/integration.log
             grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/pause_while_waiting_for_pool_budget \(' ../evidence/integration.log
             grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/commit_rejected_after_both_reservations \(' ../evidence/integration.log
             grep -E -- '^[[:space:]]+--- PASS: TestIssue711RegionalSharedPoolCapacity/commit_acknowledgment_lost_after_both_reservations \(' ../evidence/integration.log

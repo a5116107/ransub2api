@@ -56,6 +56,12 @@ type ConcurrencyCache interface {
 	CleanupStaleProcessSlots(ctx context.Context, activeRequestPrefix string) error
 }
 
+// OrdinaryAccountReleaser narrows cleanup on caches that also own pooled
+// accounts. An ambiguous ordinary acquisition is not proof of pool ownership.
+type OrdinaryAccountReleaser interface {
+	ReleaseOrdinaryAccountSlot(context.Context, int64, string) error
+}
+
 type APIKeyConcurrencyCache interface {
 	TrackAPIKeySlot(ctx context.Context, apiKeyID int64, requestID string) error
 	ReleaseAPIKeySlot(ctx context.Context, apiKeyID int64, requestID string) error
@@ -403,7 +409,11 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 
 	acquired, err := s.cache.AcquireAccountSlot(ctx, accountID, maxConcurrency, requestID)
 	release := func() {
-		releaseConcurrencySlot(ctx, "account", accountID, requestID, s.cache.ReleaseAccountSlot)
+		retire := s.cache.ReleaseAccountSlot
+		if ordinary, ok := s.cache.(OrdinaryAccountReleaser); ok {
+			retire = ordinary.ReleaseOrdinaryAccountSlot
+		}
+		releaseConcurrencySlot(ctx, "account", accountID, requestID, retire)
 	}
 	if err == nil && acquired {
 		// A confirmed reservation still belongs to admission until the

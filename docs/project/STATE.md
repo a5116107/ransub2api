@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-40项26完。池线路校验过；续普通清理隔离、独占发送。
+40项26完。池线路与普通清理隔离过；续原请求资格/独占发送。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
@@ -86,7 +86,7 @@
 |S32-01/02|done|固定基线、510冲突；398保留|
 |S32-03|in_progress|工单、439/441结构双史过；待运行时/正式包/副本|
 |S32-04|in_progress|排空/提交/唯一席/Live/重选/时钟过；待资格/独占/失租/池写/结算|
-|S32-04 终检/池锁/清单|done|HTTP、暂停、百池/区域批读、删除恢复、歧义线路拒绝及百线恢复过|
+|S32-04 终检/池锁/清单|done|HTTP、暂停、百池/区域批读、删除恢复、歧义线路、普通误释放过；115/18/34|
 |S32-05|in_progress|占款/去重、合成逐笔扣款/成本回放过；待实支及正式包核对|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
 |S32-07|in_progress|PR22草稿；b6609b29专项4/4；待祖先/必检/审批/发行/上线|
