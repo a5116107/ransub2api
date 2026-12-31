@@ -223,7 +223,13 @@ func (p *Primary) AcquirePooledAccount(ctx context.Context, accountID, poolID in
 }
 
 func (p *Primary) acquire(ctx context.Context, r Resource, id string, ceiling int, poolID int64) (bool, error) {
-	tx, err := p.DB.BeginTx(ctx, nil)
+	var opts *sql.TxOptions
+	if poolID != 0 {
+		// Rechecks after budget waits require a fresh statement snapshot,
+		// including on connections with a stricter session default.
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	tx, err := p.DB.BeginTx(ctx, opts)
 	if err != nil {
 		return false, err
 	}
@@ -292,7 +298,7 @@ func (p *Primary) acquireTx(ctx context.Context, tx *sql.Tx, r Resource, id stri
 		if err != nil || !belowLimit {
 			return false, err
 		}
-		ok, err := reserveAccountPool(ctx, tx, r.ID, account)
+		ok, err := p.reserveAccountPool(ctx, tx, r.ID, account)
 		if err != nil || !ok {
 			return false, err
 		}

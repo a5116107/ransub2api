@@ -74,7 +74,7 @@ func (p *Primary) CountUpstreamPools(ctx context.Context, ids []int64) (map[int6
 	return counts, nil
 }
 
-func reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID int64, admission AccountAdmission) (bool, error) {
+func (p *Primary) reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID int64, admission AccountAdmission) (bool, error) {
 	// Account grants contain no pool member. Any outstanding independent
 	// grants must drain before this account may use the new pool.
 	var grants int
@@ -84,12 +84,19 @@ func reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID int64, admiss
 	if err := lockBudgetRow(ctx, tx, upstreamPoolBudget, admission.PoolID); err != nil {
 		return false, err
 	}
+	// The pool lock can wait while the performance monitor pauses this
+	// account under a compatible SHARE lock. Read fresh control state in
+	// this transaction before charging either budget.
+	current, err := p.AccountAdmission(ctx, tx, accountID)
+	if err != nil || current != admission {
+		return false, err
+	}
 	// The account mirror is not membership authority. Read the committed pool
 	// document after locking its budget, without locking the document row:
 	// upstream config writes take the document before child accounts. Future
 	// management writes must coordinate with this budget before being enabled.
 	var currentMember bool
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(
  config->'concurrency' = to_jsonb($2::integer)
  AND jsonb_typeof(config->'lines') = 'array'
  AND config->'lines' @> jsonb_build_array(jsonb_build_object('account_id',$3::bigint)), false)

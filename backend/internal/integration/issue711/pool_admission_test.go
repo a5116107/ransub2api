@@ -201,6 +201,66 @@ func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 		require.Zero(t, records)
 	}
 	setLines(pool, bothLines)
+	t.Run("pause while waiting for pool budget", func(t *testing.T) {
+		const request = "s32-pause-at-pool"
+		// Both clients have one connection. Observe the actual pool lock wait,
+		// not a sleep or a pause that could precede account admission.
+		_, err := eastDB.ExecContext(ctx, `SET default_transaction_isolation='repeatable read'`)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := eastDB.ExecContext(ctx, `RESET default_transaction_isolation`)
+			assert.NoError(t, err)
+		})
+		var waiter int
+		require.NoError(t, eastDB.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&waiter))
+		_, err = f.db.ExecContext(ctx, `INSERT INTO regional_slot_budgets(kind,resource_id) VALUES('upstream_pool',$1) ON CONFLICT DO NOTHING`, pool)
+		require.NoError(t, err)
+		tx, err := f.db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, `SELECT 1 FROM regional_slot_budgets WHERE kind='upstream_pool' AND resource_id=$1 FOR UPDATE`, pool)
+		require.NoError(t, err)
+		var held bool
+		done := make(chan error, 1)
+		go func() {
+			var err error
+			held, err = east.AcquirePooledAccount(ctx, a, pool, request, 2)
+			done <- err
+		}()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			var waiting bool
+			if assert.NoError(c, tx.QueryRowContext(ctx, `SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))`, waiter).Scan(&waiting)) {
+				assert.True(c, waiting)
+			}
+		}, 2*time.Second, 10*time.Millisecond)
+		// Performance monitoring takes a compatible account SHARE lock.
+		_, err = tx.ExecContext(ctx, `SELECT id FROM accounts WHERE id=$1 FOR SHARE`, a)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, `INSERT INTO account_performance_monitors(account_id,paused) VALUES($1,true)`, a)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit())
+		err = <-done
+		t.Cleanup(func() {
+			_, err := f.db.Exec(`DELETE FROM account_performance_monitors WHERE account_id=$1`, a)
+			assert.NoError(t, err)
+			if held {
+				assert.NoError(t, west.Release(ctx, slots.Resource{Kind: "account", ID: a}, request))
+			}
+		})
+		require.False(t, held, "committed pause during pool wait must block admission")
+		require.ErrorIs(t, err, slots.ErrUnavailable)
+		count, err := caches[0].GetAccountConcurrency(ctx, a)
+		require.NoError(t, err)
+		require.Zero(t, count)
+		loads, err := west.CountUpstreamPools(ctx, []int64{pool})
+		require.NoError(t, err)
+		require.Zero(t, loads[pool])
+		_, err = f.db.ExecContext(ctx, `UPDATE account_performance_monitors SET paused=false WHERE account_id=$1`, a)
+		require.NoError(t, err)
+		held, err = west.AcquirePooledAccount(ctx, a, pool, request, 2)
+		require.NoError(t, err)
+		require.True(t, held, "the denied attempt must leave no tombstone")
+	})
 	t.Run("Live abort preserves pooled reservations", func(t *testing.T) {
 		live := caches[1].(service.LiveLeaseTransferCache)
 		resource := slots.Resource{Kind: "account", ID: a}
