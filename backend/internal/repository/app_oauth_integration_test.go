@@ -466,7 +466,7 @@ func TestAppOAuthPostgres(t *testing.T) {
 		_, e = conn.Exec(`UPDATE api_keys SET concurrency_limit=1 WHERE id=$1`, p.Key.ID)
 		require.NoError(t, e)
 		router := gin.New()
-		router.Use(middleware.CORS(config.CORSConfig{}), gin.HandlerFunc(middleware.NewAPIKeyAuthMiddleware(keys, nil, cfg)))
+		router.Use(middleware.CORS(config.CORSConfig{}), gin.HandlerFunc(middleware.ProvideVideoAwareKeyAuth(keys, nil, cfg, repository.NewVideoPrechargeRepository(conn))))
 		router.GET("/v1/models", func(c *gin.Context) {
 			groups, err := middleware.RefreshModelListingGroups(c)
 			require.NoError(t, err)
@@ -881,6 +881,25 @@ func TestAppOAuthSiteIsolation(t *testing.T) {
 			router.ServeHTTP(w, r)
 			require.Equal(t, want, w.Code)
 		}
+		router.POST("/v1/videos", gin.HandlerFunc(middleware.ProvideVideoAwareKeyAuth(keys, nil, &config.Config{}, repository.NewVideoPrechargeRepository(db))), func(c *gin.Context) {
+			t.Fatal("subsite media must not reach forwarding")
+		})
+		video := httptest.NewRequest("POST", "https://sale.example/v1/videos", strings.NewReader(`{"model":"test"}`))
+		video.Header.Set("Authorization", "Bearer "+browser)
+		video.Header.Set("Origin", origin)
+		video.Header.Set("Content-Type", "application/json")
+		rejected := httptest.NewRecorder()
+		router.ServeHTTP(rejected, video)
+		require.Equal(t, 503, rejected.Code, rejected.Body.String())
+		require.Contains(t, rejected.Body.String(), "SCOPED_BILLING_UNAVAILABLE")
+		var balance, used float64
+		var rows int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT u.balance,k.quota_used,
+            (SELECT count(*) FROM usage_logs WHERE api_key_id=k.id)
+            FROM users u JOIN api_keys k ON k.user_id=u.id WHERE k.id=$1 AND u.id=$2`, principal.Key.ID, user).Scan(&balance, &used, &rows))
+		require.Equal(t, 5.0, balance)
+		require.Zero(t, used)
+		require.Zero(t, rows)
 		listing("main.example", 401)
 		listing("sale.example", 204)
 		exec(`UPDATE subsite_groups SET enabled=false WHERE subsite_id=$1`, site)

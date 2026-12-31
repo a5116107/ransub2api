@@ -59,8 +59,9 @@ jobs:
             backend/internal/service/{api_key_queue_live,account_performance_release_regression,concurrency_service}_test.go \
             backend/internal/service/{procurement_policy,priority_observation_regression,openai_excel_bps_admission,openai_turn_admission}_test.go \
             backend/internal/server/routes/upstream_pools_test.go \
-            backend/internal/server/middleware/cors_test.go backend/internal/repository/app_oauth_integration_test.go \
+            backend/internal/server/middleware/cors_test.go backend/internal/repository/{app_oauth,usage_billing_repo}_integration_test.go \
             backend/internal/handler/openai_admission_retry_test.go \
+            backend/internal/handler/grok_media_slots_test.go backend/internal/service/qwen_video_test.go \
             backend/internal/repository/{http_upstream,http_upstream_pre_request_retry,upstream_key_concurrency}_test.go \
             backend/internal/service/scheduler_snapshot_retired_group_batch_test.go \
             backend/internal/repository/{integration_harness,regional_control,regional_admission*,regional_cutover*,regional_slot_lease*,migrations_check_integration,user_live_load*,upstream_pools_http_integration}_test.go > evidence/tests.sha256
@@ -125,12 +126,15 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -tags=unit ./internal/service ./internal/repository ./internal/handler ./internal/server/routes ./internal/server/middleware \
-            -run '^(TestCanvasBrowser(ModelRoutes|OriginPolicy)$|TestUpstreamPoolListRegisteredRoute$|TestRegionalSlotLeaseBatchSingleQuery$|TestAcquireSlotLostReplyReclaimsExactMember$|TestAcquireSlotConfirmedReplyOwnership$|TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestProcurementPolicyHTTPWaitAndRetry|TestProcurementAdapterFinalAdmission|TestExcelBPSForwardRechecksAfterAttachmentOrRejection|TestOpenAIInitialAdmissionStopsRedirectReplay|TestHTTPUpstreamDoCanDisableRedirectsPerRequest|TestIsGrokCLIAccessDeniedFallbackCandidate|TestOpenAIHTTPBillingTargetCompatibility|TestOpenAIPreRequestRetry|TestUpstreamKeyFinalHTTPAdmissionGuard|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
+            -run '^(TestWan|TestGrokMediaVideoCompletionStillClaimsBillingOnce$|TestRegionalVideoCompletionSkipsLegacyBillingClaims$|TestCanvasBrowser(ModelRoutes|OriginPolicy)$|TestUpstreamPoolListRegisteredRoute$|TestRegionalSlotLeaseBatchSingleQuery$|TestAcquireSlotLostReplyReclaimsExactMember$|TestAcquireSlotConfirmedReplyOwnership$|TestSchedulerPublicationLockRoundTripAndRollback|TestSchedulerPublicationDiagnostics|TestSchedulerSnapshotUsesLatestCompleteAccounts|TestSchedulerSnapshotIDRetryFiltersLatestMembership|TestSchedulerOutboxRetry|TestSchedulerRetiredGroupBatch|TestSchedulerGroupLifecycle|TestSchedulerPrepareGroupLifecycle|TestSchedulerRebuildBatch|TestSchedulerBulkAccountEvent|TestSchedulerFullRebuild|TestSchedulerRebuildRetireAfterDBLoadFencesPublish|TestAPIKeyAdmissionRejectsLateImmediateGrant|TestAPIKeyQueueDelayedAckReleasesExpiredLease|TestAPIKeyAdmissionLeaseLoss|TestProcurementPolicyHTTPWaitAndRetry|TestProcurementAdapterFinalAdmission|TestExcelBPSForwardRechecksAfterAttachmentOrRejection|TestOpenAIInitialAdmissionStopsRedirectReplay|TestHTTPUpstreamDoCanDisableRedirectsPerRequest|TestIsGrokCLIAccessDeniedFallbackCandidate|TestOpenAIHTTPBillingTargetCompatibility|TestOpenAIPreRequestRetry|TestUpstreamKeyFinalHTTPAdmissionGuard|TestOpenAIInitialAdmissionReselectsDisabledAccountBeforeSending|TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL|TestForwardAsChatCompletions_RawRebindBeforeSend|TestAIOpsPauseIsCheckedAfterAdmissionCacheSelection|TestOpenAISelectionSkipsPool|TestGatewaySelectionSkipsPool|TestProcurementAccountControls|TestRegionalPoolAccount|TestCreateLiveCall|TestLiveSidebandReconnect|TestAcquireLiveLeaseForIdentity|TestMigrateLiveLeaseAccount)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/unit-green.log
           if grep -Eq 'no tests to run|--- SKIP:' ../evidence/unit-green.log; then
             echo 'Skipped or missing unit tests are not evidence'
             exit 1
           fi
+          for test in WanLookupKeepsAcceptedQuote/openai_video_status WanLookupKeepsAcceptedQuote/openai_video_content WanCompletionClaimsOnlyQuotedUsage WanVideoQuoteUsesOnlyVideoMultiplier GrokMediaVideoCompletionStillClaimsBillingOnce RegionalVideoCompletionSkipsLegacyBillingClaims; do
+            grep -F -- "--- PASS: Test${test} (" ../evidence/unit-green.log
+          done
           grep -F -- '--- PASS: TestCanvasBrowserModelRoutes (' ../evidence/unit-green.log
           grep -F -- '--- PASS: TestCanvasBrowserOriginPolicy (' ../evidence/unit-green.log
           grep -F -- '--- PASS: TestRegionalSlotLeaseBatchSingleQuery (' ../evidence/unit-green.log
@@ -238,13 +242,14 @@ jobs:
           # The Issue711 fixture resets its own database and default Redis DB.
           docker exec -u postgres "$POSTGRES_CONTAINER" createdb -U postgres regional_live
           go test -race -tags=integration ./internal/repository \
-            -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional|TestAppOAuth(Postgres|SiteIsolation)$|TestUpstreamPoolListCurrentBindingHTTP$|TestMigration(AdminExtensionDrift|Ransub18ReupgradePreservesLateWrites|UpstreamPoolLeavesExistingAccountsUnassigned)$)' \
+            -run '^(TestRegionalAdmission|TestRegionalSlotLease|TestUserLiveLoadRegional|TestWanVideoSettlementReplay$|TestAppOAuth(Postgres|SiteIsolation)$|TestUpstreamPoolListCurrentBindingHTTP$|TestMigration(AdminExtensionDrift|Ransub18ReupgradePreservesLateWrites|UpstreamPoolLeavesExistingAccountsUnassigned)$)' \
             -count=1 -v -timeout=5m 2>&1 | tee ../evidence/regional-live.log
           if grep -Eq -- '--- SKIP:|no tests to run' ../evidence/regional-live.log; then
             echo 'A skipped regional test is not evidence'
             exit 1
           fi
           test "$(grep -Ec '^--- PASS: Test(RegionalAdmission|RegionalSlotLease|UserLiveLoadRegional)' ../evidence/regional-live.log)" -ge 28
+          grep -F -- '--- PASS: TestWanVideoSettlementReplay (' ../evidence/regional-live.log
           for test in Postgres/browser_gateway_grants_rotate_with_their_session Postgres/HTTP/browser_exchange Postgres/browser_gateway_rechecks_queue_ownership/Qwen_uses_the_media_owner_lookup SiteIsolation/browser_requires_both_model_scopes SiteIsolation/browser_directory_stays_on_the_original_sale; do
             grep -F -- "--- PASS: TestAppOAuth${test} (" ../evidence/regional-live.log
           done

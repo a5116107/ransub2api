@@ -125,11 +125,13 @@ func (s *grokMediaSlotsCache) assertReleased(t *testing.T) {
 
 type grokMediaSlotBindings struct {
 	testutil.StubGatewayCache
-	owner   int64
-	writes  int
-	key     string
-	billed  map[string]bool
-	pending map[string][]byte
+	owner        int64
+	writes       int
+	key          string
+	claimMu      sync.Mutex
+	pendingReads int
+	billed       map[string]bool
+	pending      map[string][]byte
 }
 
 func (s *grokMediaSlotBindings) SetGrokVideoPendingBilling(_ context.Context, key string, body []byte, _ time.Duration) error {
@@ -140,6 +142,7 @@ func (s *grokMediaSlotBindings) SetGrokVideoPendingBilling(_ context.Context, ke
 	return nil
 }
 func (s *grokMediaSlotBindings) GetGrokVideoPendingBilling(_ context.Context, key string) ([]byte, error) {
+	s.pendingReads++
 	return s.pending[key], nil
 }
 
@@ -164,6 +167,8 @@ func (s *grokMediaSlotBindings) DeleteSessionAccountID(context.Context, int64, s
 }
 
 func (s *grokMediaSlotBindings) ClaimGrokVideoBilled(_ context.Context, key string, _ time.Duration) (bool, error) {
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
 	if s.billed == nil {
 		s.billed = make(map[string]bool)
 	}
@@ -221,7 +226,11 @@ func newGrokMediaSlotHandlerWithOptions(t *testing.T, oauth, mismatch bool, opti
 		if len(platforms) > 0 {
 			accounts[i].Platform = platforms[0]
 			accounts[i].Credentials["base_url"] = "https://ark.cn-beijing.volces.com/api/v3"
-			accounts[i].Credentials["openai_capabilities"] = []string{"seedance"}
+			if platforms[0] == service.PlatformQwen {
+				accounts[i].Credentials["qwen_video_protocol"] = "openai"
+			} else {
+				accounts[i].Credentials["openai_capabilities"] = []string{"seedance"}
+			}
 		}
 		if oauth {
 			accounts[i].Type = service.AccountTypeOAuth
@@ -774,6 +783,85 @@ func TestGrokMediaVideoLookupOwnerIsolation(t *testing.T) {
 	}
 }
 
+func TestWanLookupKeepsAcceptedQuote(t *testing.T) {
+	for _, endpoint := range []service.GrokMediaEndpoint{service.OpenAIVideoEndpointStatus, service.OpenAIVideoEndpointContent} {
+		t.Run(string(endpoint), func(t *testing.T) {
+			h, slots, bindings, upstream := newGrokMediaSlotHandler(t, false, false, service.PlatformQwen)
+			c, w := grokMediaSlotContext(t.Context(), false)
+			key, ok := middleware2.GetAPIKeyFromContext(c)
+			require.True(t, ok)
+			key.Group.Platform = service.PlatformQwen
+			const task = "video_proxy_40c2e3ad-221b-403d-a201-9ad631466efd"
+			require.NoError(t, h.gatewayService.BindGrokMediaVideoRequestAccount(t.Context(), key.GroupID, task, key.UserID, key.ID, 1))
+			price := 0.25
+			quote := service.GrokVideoPendingBilling{UpstreamTaskID: "wan-task", WanUnitPrice: &price, Model: "wan3.0-video", VideoResolution: "720p", VideoDurationSeconds: 6}
+			require.NoError(t, h.gatewayService.StoreGrokVideoPendingBilling(t.Context(), task, key.UserID, key.ID, quote))
+			// Simulate a repeated read after an earlier poll already recorded usage.
+			claimed, err := h.gatewayService.ClaimGrokVideoBilling(t.Context(), task, key.UserID, key.ID)
+			require.NoError(t, err)
+			require.True(t, claimed)
+			upstream.call = func(r *http.Request, _ int64) (*http.Response, error) {
+				require.Contains(t, r.URL.Path, "wan-task")
+				clear(bindings.pending)
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"wan-task","status":"completed","url":"https://media.example/video","billed_seconds":5.5,"resolution":"720p"}`))}, nil
+			}
+			h.handleGrokMedia(c, endpoint, task)
+			c.Writer.WriteHeaderNow()
+			require.Equal(t, 1, upstream.calls, w.Body.String())
+			want := http.StatusOK
+			if endpoint == service.OpenAIVideoEndpointContent {
+				want = http.StatusTemporaryRedirect
+			}
+			require.Equal(t, want, w.Code, w.Body.String())
+			require.Equal(t, 1, bindings.pendingReads, "completion must use the authorized quote even after eviction")
+			slots.assertReleased(t)
+		})
+	}
+}
+
+func TestWanCompletionClaimsOnlyQuotedUsage(t *testing.T) {
+	h, _, bindings, _ := newGrokMediaSlotHandler(t, false, false, service.PlatformQwen)
+	c, _ := grokMediaSlotContext(t.Context(), false)
+	key, ok := middleware2.GetAPIKeyFromContext(c)
+	require.True(t, ok)
+	key.Group.Platform = service.PlatformQwen
+	subject := middleware2.AuthSubject{UserID: key.UserID}
+	price := 0.25
+	quote := &service.GrokVideoPendingBilling{UpstreamTaskID: "wan-task", WanUnitPrice: &price, Model: "wan3.0-video", VideoResolution: "720p"}
+	result := service.OpenAIForwardResult{ResponseID: "task", VideoCount: 1, VideoDurationSeconds: 6, WanBilledSeconds: 5.5}
+	bill := func(snapshot *service.GrokVideoPendingBilling, status service.OpenAIForwardResult) *service.OpenAIForwardResult {
+		return prepareGrokVideoCompletionBilling(t.Context(), h, zap.NewNop(), key, subject, "task", &status, snapshot)
+	}
+	require.Nil(t, bill(nil, result))
+	require.Nil(t, bill(&service.GrokVideoPendingBilling{}, result))
+	invalid := result
+	invalid.WanBilledSeconds = 0
+	require.Nil(t, bill(quote, invalid))
+	invalidPrice := *quote
+	zero := 0.0
+	invalidPrice.WanUnitPrice = &zero
+	require.Nil(t, bill(&invalidPrice, result))
+	require.Zero(t, bindings.pendingReads)
+	require.Empty(t, bindings.billed, "missing price or seconds must not consume the shared claim")
+	// Status and content can observe completion simultaneously.
+	results := make(chan *service.OpenAIForwardResult, 2)
+	for range 2 {
+		go func() { results <- bill(quote, result) }()
+	}
+	charged := 0
+	for range 2 {
+		if got := <-results; got != nil {
+			charged++
+			require.NotNil(t, got.WanBaseCost)
+			require.Equal(t, 1.375, *got.WanBaseCost)
+			require.Equal(t, "wan3.0-video", got.BillingModel)
+			require.Equal(t, service.StableGrokVideoBillingRequestID("task"), got.RequestID)
+		}
+	}
+	require.Equal(t, 1, charged)
+	require.Len(t, bindings.billed, 1)
+}
+
 func TestGrokMediaVideoCompletionStillClaimsBillingOnce(t *testing.T) {
 	h, _, bindings, _ := newGrokMediaSlotHandler(t, false, false)
 	c, _ := grokMediaSlotContext(context.Background(), false)
@@ -783,7 +871,7 @@ func TestGrokMediaVideoCompletionStillClaimsBillingOnce(t *testing.T) {
 	result := &service.OpenAIForwardResult{ResponseID: "task", Model: "grok-imagine-video",
 		VideoCount: 1, VideoDurationSeconds: 6}
 	for i := range 20 {
-		bill := prepareGrokVideoCompletionBilling(c.Request.Context(), h, zap.NewNop(), key, subject, "task", result)
+		bill := prepareGrokVideoCompletionBilling(c.Request.Context(), h, zap.NewNop(), key, subject, "task", result, nil)
 		if i == 0 {
 			require.NotNil(t, bill)
 			require.Equal(t, service.StableGrokVideoBillingRequestID("task"), bill.RequestID)
@@ -801,7 +889,7 @@ func TestRegionalVideoCompletionSkipsLegacyBillingClaims(t *testing.T) {
 	require.True(t, ok)
 	subject := middleware2.AuthSubject{UserID: key.UserID}
 	result := &service.OpenAIForwardResult{ResponseID: "task", RegionalMetered: true, VideoCount: 1, VideoDurationSeconds: 6, Usage: service.OpenAIUsage{OutputTokens: 12345}}
-	require.Nil(t, prepareGrokVideoCompletionBilling(t.Context(), h, zap.NewNop(), key, subject, "task", result))
+	require.Nil(t, prepareGrokVideoCompletionBilling(t.Context(), h, zap.NewNop(), key, subject, "task", result, nil))
 	require.Nil(t, prepareMiniMaxH3CompletionBilling(t.Context(), h, key, subject, "minimax-h3:task", result))
 	require.Nil(t, prepareSeedanceCompletionBilling(t.Context(), h, key, subject, "seedance:task", result))
 	require.Empty(t, bindings.billed, "original funds ledger completion must never consume a legacy one-shot billing claim")

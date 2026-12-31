@@ -290,6 +290,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, sessionSeed)
 	boundLookupAccountID := int64(0)
 	var upstreamVideoTaskID string
+	var lookupSnapshot *service.GrokVideoPendingBilling
 	primaryVideo := endpoint.IsOpenAIVideo() && platform == service.PlatformOpenAI && h.gatewayService.RegionalFundsReadiness() == nil && h.cfg != nil && strings.TrimSpace(h.cfg.Runtime.RegionalFundsFile) == ""
 	prechargeCreate := primaryVideo && endpoint == service.OpenAIVideoEndpointCreate && h.cfg.RunMode != config.RunModeSimple
 	var prepaid *service.VideoPrecharge
@@ -324,13 +325,14 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					return
 				}
 				if platform == service.PlatformQwen {
-					if task.WanUnitPrice == nil {
+					if task.WanUnitPrice == nil || *task.WanUnitPrice <= 0 {
 						h.errorResponse(c, http.StatusBadGateway, "video_price_missing", "Missing Wan task quote")
 						return
 					}
 					requestInfo.Resolution = task.VideoResolution
 					requestInfo.DurationSeconds = task.VideoDurationSeconds
 				}
+				lookupSnapshot = task
 				upstreamVideoTaskID = task.UpstreamTaskID
 			}
 		}
@@ -826,7 +828,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			}
 		} else if endpoint.IsVideoLookupRequest() {
 			taskID := strings.TrimSpace(requestID)
-			if billResult := prepareGrokVideoCompletionBilling(requestCtx, h, reqLog, apiKey, subject, taskID, result); billResult != nil {
+			if billResult := prepareGrokVideoCompletionBilling(requestCtx, h, reqLog, apiKey, subject, taskID, result, lookupSnapshot); billResult != nil {
 				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, taskID)
 			}
 		} else if shouldRecordGrokMediaUsage(endpoint, requestModel, result) {
@@ -953,6 +955,7 @@ func prepareGrokVideoCompletionBilling(
 	subject middleware2.AuthSubject,
 	taskRequestID string,
 	statusResult *service.OpenAIForwardResult,
+	pending *service.GrokVideoPendingBilling,
 ) *service.OpenAIForwardResult {
 	if h == nil || h.gatewayService == nil || apiKey == nil || statusResult == nil || statusResult.RegionalMetered {
 		return nil
@@ -965,11 +968,26 @@ func prepareGrokVideoCompletionBilling(
 	if taskRequestID == "" {
 		return nil
 	}
-	// Load create-time snapshot before claim so we can fail-closed without burning the claim
-	// when Redis lost pending and status cannot price the job.
-	pending, loadErr := h.gatewayService.LoadGrokVideoPendingBilling(ctx, taskRequestID, subject.UserID, apiKey.ID)
-	if loadErr != nil {
-		reqLog.Warn("grok_media.video_pending_billing_load_failed", zap.String("request_id", taskRequestID), zap.Error(loadErr))
+	// Wan must use the quote that identified the upstream task, never a
+	// second cache read or the generic video tariff after eviction.
+	merged := *statusResult
+	if statusResult.WanBilledSeconds != 0 || (pending != nil && pending.WanUnitPrice != nil) || (apiKey.Group != nil && apiKey.Group.Platform == service.PlatformQwen) {
+		if pending == nil || pending.WanUnitPrice == nil || *pending.WanUnitPrice <= 0 || statusResult.WanBilledSeconds <= 0 {
+			reqLog.Error("grok_media.wan_quote_or_usage_missing", zap.String("request_id", taskRequestID))
+			return nil
+		}
+		cost := statusResult.WanBilledSeconds * *pending.WanUnitPrice
+		if !(cost > 0) || math.IsInf(cost, 0) {
+			reqLog.Error("grok_media.wan_invalid_cost", zap.String("request_id", taskRequestID))
+			return nil
+		}
+		merged.WanBaseCost = &cost
+	} else if pending == nil {
+		var loadErr error
+		pending, loadErr = h.gatewayService.LoadGrokVideoPendingBilling(ctx, taskRequestID, subject.UserID, apiKey.ID)
+		if loadErr != nil {
+			reqLog.Warn("grok_media.video_pending_billing_load_failed", zap.String("request_id", taskRequestID), zap.Error(loadErr))
+		}
 	}
 	if pending == nil {
 		// Status omits resolution; without pending we would silently default to 480p and underbill.
@@ -997,7 +1015,6 @@ func prepareGrokVideoCompletionBilling(
 		return nil
 	}
 	// Re-merge with pending: resolution is request-only; model/duration fill gaps.
-	merged := *statusResult
 	if pending != nil {
 		if strings.TrimSpace(merged.Model) == "" {
 			merged.Model = firstNonEmptyString(pending.BillingModel, pending.Model, pending.OriginalModel)
@@ -1007,10 +1024,6 @@ func prepareGrokVideoCompletionBilling(
 		}
 		if strings.TrimSpace(merged.UpstreamModel) == "" {
 			merged.UpstreamModel = pending.UpstreamModel
-		}
-		if pending.WanUnitPrice != nil && merged.WanBilledSeconds > 0 {
-			cost := merged.WanBilledSeconds * *pending.WanUnitPrice
-			merged.WanBaseCost = &cost
 		}
 		// Official status omits resolution — always prefer create request.
 		if strings.TrimSpace(pending.VideoResolution) != "" {

@@ -5,6 +5,7 @@ package service
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -61,4 +62,14 @@ func TestWanFixedDurationTextOnlyWireBody(t *testing.T) {
 	wire, err := input.fixedDurationBody()
 	require.NoError(t, err)
 	require.JSONEq(t, `{"model":"wan3.0-video","prompt":"fixture","duration":2,"resolution":"480P"}`, string(wire))
+}
+
+func TestWanVideoQuoteUsesOnlyVideoMultiplier(t *testing.T) {
+	base := 1.375
+	result := &OpenAIForwardResult{VideoCount: 1, WanBaseCost: &base, WanBilledSeconds: 5.5, VideoDurationSeconds: 6}
+	cost, err := new(OpenAIGatewayService).calculateOpenAIRecordUsageCost(t.Context(), result, nil, []string{"wan3.0-video"}, 3, 4, 1.5, 5, UsageTokens{}, "", nil, false, time.Time{})
+	require.NoError(t, err)
+	require.Equal(t, string(BillingModeVideo), cost.BillingMode)
+	require.Equal(t, base, cost.TotalCost)
+	require.Equal(t, 2.0625, cost.ActualCost)
 }
