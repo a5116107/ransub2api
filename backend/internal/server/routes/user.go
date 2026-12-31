@@ -30,6 +30,7 @@ func RegisterUserRoutes(
 	if h.MySites != nil {
 		sites := authenticated.Group("/my-sites")
 		sites.GET("", h.MySites.List)
+		sites.GET("/opening-config", h.MySites.OpeningConfig)
 		sites.POST("", panelRateLimiter.Heavy(), h.MySites.Create)
 		sites.GET("/:id", h.MySites.Detail)
 		sites.PUT("/:id/brand", panelRateLimiter.Heavy(), h.MySites.Brand)

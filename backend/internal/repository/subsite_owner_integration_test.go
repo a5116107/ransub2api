@@ -48,6 +48,104 @@ func TestSubsiteOpeningFeeGuard(t *testing.T) {
 	api.request(owner, "POST", mySitesPath, create, 201)
 }
 
+func TestSubsiteOpeningFeeQuote(t *testing.T) {
+	ctx := t.Context()
+	f := newTeamHTTPFixture(t)
+	api := newCollaborationHTTP(t, f)
+	owner := f.token(f.UserID)
+	const path = mySitesPath + "/opening-config"
+	api.request("", "GET", path, "", 401)
+	api.request(owner, "GET", path, "", 503)
+	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, service.CollaborationSettings{SubsitesEnabled: true}))
+	checkQuote := func(fee, expected string) {
+		got := siteResponse[map[string]string](t, api.request(owner, "GET", path, "", 200))
+		require.Equal(t, fee, got["opening_fee"])
+		require.Contains(t, api.request(owner, "POST", mySitesPath, `{"site_name":"Shop","expected_fee":`+expected+`}`, 409), "SITE_OPENING_FEE_CHANGED")
+	}
+	checkQuote("0.00", "4.56")
+	f.exec(`UPDATE settings SET value=' 004.560 ' WHERE key='subsite_opening_fee'`)
+	checkQuote("4.56", "0")
+	require.Contains(t, api.request(owner, "POST", mySitesPath, `{"site_name":"Shop","expected_fee":4.56}`, 409), "SITE_PAID_OPENING_UNAVAILABLE")
+	for _, bad := range []string{`null`, `"4.56"`, `4.561`, `-0`, `1e999999999`} {
+		api.request(owner, "POST", mySitesPath, `{"site_name":"Shop","expected_fee":`+bad+`}`, 400)
+	}
+	api.request(owner, "POST", mySitesPath, `{"site_name":"Shop","expected_fee":0,"expected_fee":4.56}`, 400)
+	f.exec(`UPDATE settings SET value='100000.00' WHERE key='subsite_opening_fee'`)
+	maximum := siteResponse[map[string]string](t, api.request(owner, "GET", path, "", 200))
+	require.Equal(t, "100000.00", maximum["opening_fee"])
+	require.Contains(t, api.request(owner, "POST", mySitesPath, `{"site_name":"Shop","expected_fee":100000.00}`, 409), "SITE_PAID_OPENING_UNAVAILABLE")
+	for _, invalid := range []string{"NaN", "0.004", "4.561", "-1", "100000.01"} {
+		f.exec(`UPDATE settings SET value=$1 WHERE key='subsite_opening_fee'`, invalid)
+		api.request(owner, "GET", path, "", 409)
+	}
+	f.exec(`DELETE FROM settings WHERE key='subsite_opening_fee'`)
+	api.request(owner, "GET", path, "", 409)
+	var unchanged bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=100 AND NOT EXISTS(SELECT FROM subsites WHERE owner_user_id=$1) FROM users WHERE id=$1`, f.UserID).Scan(&unchanged))
+	require.True(t, unchanged)
+	f.exec(`INSERT INTO settings(key,value) VALUES ('subsite_opening_fee','0')`)
+	const create = `{"site_name":"Shop","expected_fee":0.00}`
+	api.request(owner, "POST", mySitesPath, create, 201)
+	api.request(owner, "POST", mySitesPath, create, 409)
+
+	parallelOwner := f.newUser("parallel-quote@sites.test.invalid")
+	f.exec(`UPDATE users SET balance=100 WHERE id=$1`, parallelOwner)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for _, name := range []string{"Alpha", "Beta"} {
+		go func() {
+			<-start
+			_, err := sites.Create(ctx, parallelOwner, name, "0.00")
+			done <- err
+		}()
+	}
+	close(start)
+	first, second := <-done, <-done
+	if first == nil {
+		first, second = second, first
+	}
+	require.ErrorIs(t, first, service.ErrSubsiteConflict)
+	require.NoError(t, second)
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=100 AND (SELECT count(*) FROM subsites WHERE owner_user_id=$1)=1 FROM users WHERE id=$1`, parallelOwner).Scan(&unchanged))
+	require.True(t, unchanged)
+}
+
+func TestSubsiteOpeningFeeQuoteWaitsForPriceChange(t *testing.T) {
+	ctx := t.Context()
+	f := newTeamHTTPFixture(t)
+	api := newCollaborationHTTP(t, f)
+	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, service.CollaborationSettings{SubsitesEnabled: true}))
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
+	quote, err := sites.OpeningConfig(ctx, f.UserID)
+	require.NoError(t, err)
+	require.Equal(t, "0.00", quote.OpeningFee)
+
+	tx, err := f.DB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var pid int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
+	_, err = tx.ExecContext(ctx, `UPDATE settings SET value='4.56' WHERE key='subsite_opening_fee'`)
+	require.NoError(t, err)
+	result := make(chan error, 1)
+	go func() {
+		_, err := sites.Create(ctx, f.UserID, "Shop", json.Number(quote.OpeningFee))
+		result <- err
+	}()
+	waitForCollaborationBlocker(t, f, pid)
+	require.NoError(t, tx.Commit())
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, service.ErrSubsiteOpeningFeeChanged)
+	case <-time.After(5 * time.Second):
+		t.Fatal("opening request did not complete after price commit")
+	}
+	var unchanged bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=100 AND NOT EXISTS(SELECT FROM subsites WHERE owner_user_id=$1) FROM users WHERE id=$1`, f.UserID).Scan(&unchanged))
+	require.True(t, unchanged)
+}
+
 func TestSubsiteOpeningFeeRefund(t *testing.T) {
 	ctx := t.Context()
 	f := newTeamHTTPFixture(t)
@@ -440,10 +538,10 @@ func TestMySiteLedgerScopeHTTP(t *testing.T) {
 	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, service.CollaborationSettings{SubsitesEnabled: true}))
 	owner := f.newUser("ledger@sites.test.invalid")
 	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
-	old, err := sites.Create(ctx, owner, "Archive")
+	old, err := sites.Create(ctx, owner, "Archive", "")
 	require.NoError(t, err)
 	require.NoError(t, sites.SetStatus(ctx, old.ID, "closed"))
-	site, err := sites.Create(ctx, owner, "Shop")
+	site, err := sites.Create(ctx, owner, "Shop", "")
 	require.NoError(t, err)
 	token := f.token(owner)
 	ledger := func() service.SubsiteLedger {
@@ -488,7 +586,7 @@ func TestMySiteConcurrentUpdates(t *testing.T) {
 	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	owner := f.UserID
 	f.exec(`INSERT INTO settings(key,value) VALUES('subsites_enabled','true') ON CONFLICT(key) DO UPDATE SET value='true'`)
-	site, err := sites.Create(ctx, owner, "Shop")
+	site, err := sites.Create(ctx, owner, "Shop", "")
 	require.NoError(t, err)
 	require.NoError(t, sites.SetStatus(ctx, site.ID, "active"))
 	g := &service.Group{Name: "owner-pricing", Status: service.StatusActive, Platform: service.PlatformAnthropic, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}

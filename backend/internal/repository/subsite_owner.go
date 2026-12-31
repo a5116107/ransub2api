@@ -3,9 +3,12 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/shopspring/decimal"
 )
 
 func subsiteError(err error) error {
@@ -85,7 +88,51 @@ func (r *subsiteRepository) GetOwned(ctx context.Context, owner, id int64) (*ser
 	return site, nil
 }
 
-func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string) (*service.Subsite, error) {
+func subsiteOpeningFee(ctx context.Context, tx *sql.Tx, lock bool) (decimal.Decimal, error) {
+	query := `SELECT value FROM settings WHERE key='subsite_opening_fee'`
+	if lock {
+		query += ` FOR SHARE`
+	}
+	var raw string
+	if err := tx.QueryRowContext(ctx, query).Scan(&raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return decimal.Zero, service.ErrSubsiteOpeningFeeUnavailable
+		}
+		return decimal.Zero, subsiteError(err)
+	}
+	raw = strings.Trim(raw, " ")
+	if raw == "" { // Existing installations accepted a blank zero setting.
+		return decimal.Zero, nil
+	}
+	fee, ok := service.ParseSubsiteOpeningFee(raw)
+	if !ok {
+		return decimal.Zero, service.ErrSubsiteOpeningFeeUnavailable
+	}
+	return fee, nil
+}
+
+func (r *subsiteRepository) OpeningConfig(ctx context.Context, owner int64) (service.SubsiteOpeningConfig, error) {
+	tx, err := r.beginOwner(ctx, owner, false)
+	if err != nil {
+		return service.SubsiteOpeningConfig{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	fee, err := subsiteOpeningFee(ctx, tx, false)
+	if err != nil {
+		return service.SubsiteOpeningConfig{}, err
+	}
+	return service.SubsiteOpeningConfig{OpeningFee: fee.StringFixed(2)}, nil
+}
+
+func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string, expectedFee json.Number) (*service.Subsite, error) {
+	confirmed := decimal.Zero
+	if expectedFee != "" {
+		var ok bool
+		confirmed, ok = service.ParseSubsiteOpeningFee(expectedFee.String())
+		if !ok {
+			return nil, service.ErrSubsiteInvalid
+		}
+	}
 	input := service.Subsite{SiteName: name}
 	if err := input.NormalizeBrand(); err != nil {
 		return nil, err
@@ -95,15 +142,19 @@ func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// This name-only application has no fee confirmation. Serialize it with
-	// price changes and never open a paid site for free or silently debit it.
-	var free bool
-	err = tx.QueryRowContext(ctx, `SELECT btrim(value) ~ '^0+([.]0+)?$' OR btrim(value)='' FROM settings WHERE key='subsite_opening_fee' FOR SHARE`).Scan(&free)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !free) {
-		return nil, service.ErrSubsiteConflict
-	}
+	fee, err := subsiteOpeningFee(ctx, tx, true)
 	if err != nil {
-		return nil, subsiteError(err)
+		return nil, err
+	}
+	if !fee.Equal(confirmed) {
+		if expectedFee == "" {
+			return nil, service.ErrSubsiteConflict
+		}
+		return nil, service.ErrSubsiteOpeningFeeChanged
+	}
+	// The existing name-only form never initiates a paid application.
+	if !fee.IsZero() {
+		return nil, service.ErrSubsitePaidOpeningUnavailable
 	}
 	site, err := scanSubsite(tx.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name) VALUES($1,$2) RETURNING `+subsiteColumns, owner, input.SiteName))
 	if err != nil {

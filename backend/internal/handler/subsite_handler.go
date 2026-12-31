@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"net"
 	"net/url"
@@ -54,17 +55,29 @@ func (h *SubsiteHandler) List(c *gin.Context) {
 	}
 }
 
+func (h *SubsiteHandler) OpeningConfig(c *gin.Context) {
+	uid, ok := collaborationActor(c, service.ErrSubsiteForbidden)
+	if !ok {
+		return
+	}
+	data, err := h.sites.OpeningConfig(c.Request.Context(), uid)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, data)
+	}
+}
+
 func (h *SubsiteHandler) Create(c *gin.Context) {
 	uid, ok := collaborationActor(c, service.ErrSubsiteForbidden)
 	if !ok {
 		return
 	}
 	var name string
-	if !httputil.DecodeFields(c, map[string]any{"site_name": &name}) {
-		response.BadRequest(c, "Expected site_name")
+	var fee json.Number
+	if !httputil.DecodeFields(c, map[string]any{"site_name": &name, "expected_fee": &fee}, "expected_fee") {
+		response.BadRequest(c, "Expected site_name and optional numeric expected_fee")
 		return
 	}
-	data, err := h.sites.Create(c.Request.Context(), uid, name)
+	data, err := h.sites.Create(c.Request.Context(), uid, name, fee)
 	if !response.ErrorFrom(c, err) {
 		response.Created(c, data)
 	}

@@ -6,7 +6,7 @@ const { api, app, auth } = await vi.hoisted(async () => {
   const { reactive } = await import('vue')
   return {
     api: {
-      list: vi.fn(), detail: vi.fn(), create: vi.fn(), brand: vi.fn(), domains: vi.fn(), addDomain: vi.fn(),
+      list: vi.fn(), detail: vi.fn(), openingConfig: vi.fn(), create: vi.fn(), brand: vi.fn(), domains: vi.fn(), addDomain: vi.fn(),
       verify: vi.fn(), groups: vi.fn(), saveGroup: vi.fn(), customers: vi.fn(), ledger: vi.fn(),
     },
     app: reactive({ fetchPublicSettings: vi.fn(), showSuccess: vi.fn(), cachedPublicSettings: { subsites_enabled: true } }),
@@ -31,6 +31,7 @@ beforeEach(() => {
   app.cachedPublicSettings.subsites_enabled = true
   app.fetchPublicSettings.mockResolvedValue({ subsites_enabled: true })
   api.list.mockResolvedValue([closed, active])
+  api.openingConfig.mockResolvedValue({ opening_fee: '0.00' })
   api.detail.mockImplementation(async id => ({ ...(id === 6 ? closed : active) }))
   api.domains.mockImplementation(async () => [])
   api.groups.mockImplementation(async () => [{ ...group }])
@@ -76,6 +77,99 @@ describe('site owner console', () => {
     expect(api.groups).toHaveBeenCalledWith(6)
   })
 
+  it('shows a paid quote without allowing this form to submit', async () => {
+    api.list.mockResolvedValue([])
+    api.openingConfig.mockResolvedValue({ opening_fee: '4.56' })
+    const { view, get, submit } = await render()
+    expect(get('opening-fee').exists()).toBe(true)
+    expect(view.text()).toContain('companySites.paidOpeningUnavailable')
+    await get('site-name').setValue('Current')
+    expect(get('apply').attributes('disabled')).toBeDefined()
+    await submit()
+    expect(api.create).not.toHaveBeenCalled()
+  })
+
+  it.each([{ status: 409, reason: 'SITE_OPENING_FEE_UNAVAILABLE' }, { status: 404 }, new Error('timeout')])(
+    'keeps closed-site history usable when the quote fails (%j)', async failure => {
+      api.list.mockResolvedValue([closed])
+      api.openingConfig.mockRejectedValue(failure)
+      api.ledger.mockResolvedValue({ totals: { commission: '5.00', pending: '0', settled: '0' }, entries: [] })
+      const { view, click } = await render()
+      expect(view.text()).toContain('companySites.openingFeeUnavailable')
+      expect(view.find('[data-testid=apply]').exists()).toBe(false)
+      await click('tab-ledger')
+      expect(api.ledger).toHaveBeenCalledWith(closed.id)
+      expect(view.text()).toContain('5.00')
+    },
+  )
+
+  it('does not block history on a pending quote or restore the old form after an access change', async () => {
+    let finish!: (value: unknown) => void
+    api.list.mockResolvedValue([closed])
+    api.openingConfig.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    api.ledger.mockResolvedValue({ totals: { commission: '5.00', pending: '0', settled: '0' }, entries: [] })
+    const { view, click } = await render()
+    await click('tab-ledger')
+    expect(api.ledger).toHaveBeenCalledWith(closed.id)
+    auth.user.id = 15
+    app.cachedPublicSettings.subsites_enabled = false
+    await flushPromises()
+    expect(api.openingConfig.mock.calls[0][0].aborted).toBe(true)
+    app.cachedPublicSettings.subsites_enabled = true
+    await flushPromises()
+    api.list.mockResolvedValue([])
+    api.openingConfig.mockResolvedValue({ opening_fee: '4.56' })
+    await click('refresh-sites')
+    finish({ opening_fee: '0.00' })
+    await flushPromises()
+    expect(view.text()).not.toContain('5.00')
+    expect(view.text()).toContain('companySites.paidOpeningUnavailable')
+  })
+
+  it('does not start a quote after unmount while waiting for closed-site detail', async () => {
+    let finish!: (value: unknown) => void
+    api.list.mockResolvedValue([closed])
+    api.detail.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const { view } = await render()
+    expect(api.detail).toHaveBeenCalledWith(closed.id)
+    view.unmount()
+    finish(closed)
+    await flushPromises()
+    expect(api.openingConfig).not.toHaveBeenCalled()
+  })
+
+  it('requires a refreshed quote after a zero-price submission conflicts', async () => {
+    api.list.mockResolvedValue([])
+    api.create.mockRejectedValueOnce({ status: 409, reason: 'SITE_OPENING_FEE_CHANGED' })
+    const { view, get, submit, click } = await render()
+    await get('site-name').setValue('Current')
+    await submit()
+    expect(view.get('[role=alert]').text()).toContain('companySites.openingFeeChanged')
+    expect(view.find('[data-testid=apply]').exists()).toBe(false)
+    api.openingConfig.mockResolvedValue({ opening_fee: '4.56' })
+    await click('refresh-sites')
+    expect(get('apply').attributes('disabled')).toBeDefined()
+    expect(api.create).toHaveBeenCalledTimes(1)
+    api.openingConfig.mockResolvedValue({ opening_fee: '0.00' })
+    await click('refresh-sites')
+    expect(get('apply').attributes('disabled')).toBeUndefined()
+    expect(api.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('submits only once while an application is in progress', async () => {
+    let finish!: (value: unknown) => void
+    api.list.mockResolvedValue([])
+    api.create.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const { view, get } = await render()
+    await get('site-name').setValue('Current')
+    const form = view.get('form')
+    await Promise.all([form.trigger('submit'), form.trigger('submit')])
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(api.create).toHaveBeenCalledWith('Current', 0)
+    finish({ ...active, status: 'pending' })
+    await flushPromises()
+  })
+
   it('allows reapplication only after closure, then reads the pending site and sanitized branding', async () => {
     const pending = { ...active, status: 'pending' }
     api.list.mockResolvedValueOnce([closed]).mockResolvedValue([closed, pending])
@@ -84,7 +178,7 @@ describe('site owner console', () => {
     api.detail.mockResolvedValue(pending)
     await get('site-name').setValue(' Current ')
     await submit()
-    expect(api.create).toHaveBeenCalledWith('Current')
+    expect(api.create).toHaveBeenCalledWith('Current', 0)
     expect(api.detail).toHaveBeenLastCalledWith(8)
     await get('site_name').setValue('Renamed')
     api.detail.mockResolvedValue({ ...pending, site_name: 'Updated' })

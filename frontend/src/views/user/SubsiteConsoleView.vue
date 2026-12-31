@@ -10,11 +10,16 @@
       </header>
       <p v-if="error" role="alert" class="card break-words p-4">{{ error }}</p>
       <p v-if="busy" role="status">{{ t('common.loading') }}</p>
+      <p v-if="openingFeeUnavailable" role="status" class="card p-4">{{ label('openingFeeUnavailable') }}</p>
       <form v-if="canApply" class="card flex flex-wrap items-end gap-3 p-5" @submit.prevent="create">
         <label class="min-w-0 flex-1">{{ label('site_name') }}
           <input v-model.trim="name" data-testid="site-name" required maxlength="100" class="input mt-2 w-full" :disabled="busy" />
         </label>
-        <button class="btn btn-primary" data-testid="apply" :disabled="busy || !name">{{ label('apply') }}</button>
+        <div>
+          <p class="mb-2 text-sm" data-testid="opening-fee">{{ t('companySites.openingFee', { amount: openingFee }) }}</p>
+          <button class="btn btn-primary" data-testid="apply" :disabled="busy || !name || openingFee !== '0.00'">{{ label('apply') }}</button>
+          <p v-if="openingFee && openingFee !== '0.00'" class="mt-2 text-sm">{{ label('paidOpeningUnavailable') }}</p>
+        </div>
       </form>
       <template v-if="site">
         <section class="card flex flex-wrap items-center justify-between gap-3 p-4">
@@ -101,7 +106,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AgentCommissionLedger from '@/components/common/AgentCommissionLedger.vue'
@@ -109,7 +114,7 @@ import { validAgentRate } from '@/api/ledger'
 import { customerPageSize, subsitesAPI as api, type Subsite, type SubsiteCustomer, type SubsiteDomain, type SubsiteGroup, type SubsiteLedger } from '@/api/subsites'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
 const label = (key: string) => t(`companySites.${key}`)
@@ -128,6 +133,8 @@ const tab = ref<Tab>('brand')
 const busy = ref(false)
 const error = ref('')
 const name = ref('')
+const openingFee = ref<string | null>(null)
+const openingFeeUnavailable = ref(false)
 const domain = ref('')
 const domains = ref<SubsiteDomain[]>([])
 const receipt = ref<Awaited<ReturnType<typeof api.addDomain>> | null>(null)
@@ -136,7 +143,8 @@ const page = ref(1)
 const customers = ref<SubsiteCustomer[]>([])
 const ledger = ref<SubsiteLedger | null>(null)
 let accessVersion = 0
-const canApply = computed(() => sites.value?.every(s => s.status === 'closed') === true)
+let quoteRequest: AbortController | undefined
+const canApply = computed(() => openingFee.value !== null && sites.value?.every(s => s.status === 'closed') === true)
 const editable = computed(() => !!site.value && ['pending', 'active', 'suspended'].includes(site.value.status))
 const canPrice = computed(() => !busy.value && site.value?.status === 'active')
 
@@ -153,6 +161,26 @@ function clearDetails() {
 function ensure(ok: boolean) {
   if (!ok) throw new Error(label('unconfirmed'))
 }
+function clearQuote() {
+  quoteRequest?.abort()
+  quoteRequest = undefined
+  openingFee.value = null
+  openingFeeUnavailable.value = false
+}
+async function loadQuote() {
+  const request = new AbortController()
+  quoteRequest = request
+  try {
+    const quote = await api.openingConfig(request.signal)
+    if (request.signal.aborted) return
+    ensure(typeof quote?.opening_fee === 'string' && /^(?:0|[1-9][0-9]{0,5})\.[0-9]{2}$/.test(quote.opening_fee))
+    openingFee.value = quote.opening_fee
+  } catch {
+    if (!request.signal.aborted) openingFeeUnavailable.value = true
+  } finally {
+    if (quoteRequest === request) quoteRequest = undefined
+  }
+}
 async function run(action: () => Promise<void>) {
   if (busy.value) return
   busy.value = true
@@ -161,11 +189,19 @@ async function run(action: () => Promise<void>) {
     await action()
   } catch (e) {
     const status = (e as { status?: number })?.status
-    if (status === 403 || status === 409 || status === 503 || !site.value) {
-      clearDetails()
-      sites.value = null
+    const reason = extractApiErrorCode(e)
+    if (reason === 'SITE_OPENING_FEE_CHANGED' || reason === 'SITE_OPENING_FEE_UNAVAILABLE' || reason === 'SITE_PAID_OPENING_UNAVAILABLE') {
+      clearQuote()
+      error.value = label(reason === 'SITE_OPENING_FEE_CHANGED' ? 'openingFeeChanged' :
+        reason === 'SITE_OPENING_FEE_UNAVAILABLE' ? 'openingFeeUnavailable' : 'paidOpeningUnavailable')
+    } else {
+      if (status === 401 || status === 403 || status === 409 || status === 503 || !site.value) {
+        clearQuote()
+        clearDetails()
+        sites.value = null
+      }
+      error.value = status === 409 ? label('conflict') : extractApiErrorMessage(e, label('failed'))
     }
-    error.value = status === 409 ? label('conflict') : extractApiErrorMessage(e, label('failed'))
   } finally {
     busy.value = false
   }
@@ -184,6 +220,7 @@ async function readSite(id: number, key: Tab) {
   site.value = { ...current }
 }
 async function reload(preferred?: number, key: Tab = 'brand') {
+  clearQuote()
   clearDetails()
   sites.value = null
   const version = accessVersion
@@ -196,6 +233,7 @@ async function reload(preferred?: number, key: Tab = 'brand') {
   sites.value = rows
   const item = rows.find(s => s.id === preferred) ?? rows.find(s => s.status !== 'closed') ?? rows[0]
   if (item) await readSite(item.id, item.id === preferred ? key : 'brand')
+  if (version === accessVersion && rows.every(s => s.status === 'closed')) void loadQuote()
 }
 function refresh() {
   void run(() => reload(site.value?.id, tab.value))
@@ -209,9 +247,9 @@ function openTab(key: Tab) {
   if (id && key !== tab.value) void run(() => readSite(id, key))
 }
 function create() {
-  if (!canApply.value || !name.value) return
+  if (!canApply.value || !name.value || openingFee.value !== '0.00') return
   void run(async () => {
-    const created = await api.create(name.value)
+    const created = await api.create(name.value, 0)
     ensure(created?.id > 0 && created.owner_user_id === auth.user?.id && created.status === 'pending')
     name.value = ''
     await reload(created.id)
@@ -271,8 +309,13 @@ watch([() => auth.user?.id, () => app.cachedPublicSettings?.subsites_enabled], (
   accessVersion++
   sites.value = null
   name.value = ''
+  clearQuote()
   clearDetails()
   error.value = label(enabled === true ? 'failed' : 'unavailable')
+})
+onBeforeUnmount(() => {
+  accessVersion++
+  clearQuote()
 })
 onMounted(refresh)
 </script>

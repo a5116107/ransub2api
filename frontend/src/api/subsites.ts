@@ -47,8 +47,11 @@ export const subsitesAPI = {
   async list() {
     return (await apiClient.get<Subsite[]>(root)).data
   },
-  async create(site_name: string) {
-    return (await apiClient.post<Subsite>(root, { site_name })).data
+  async openingConfig(signal: AbortSignal) {
+    return (await apiClient.get<{ opening_fee: string }>(`${root}/opening-config`, { signal })).data
+  },
+  async create(site_name: string, expected_fee: number) {
+    return (await apiClient.post<Subsite>(root, { site_name, expected_fee })).data
   },
   async detail(id: number) {
     return (await apiClient.get<Subsite>(`${root}/${id}`)).data

@@ -407,6 +407,27 @@ describe('API Client', () => {
       expect(localStorage.getItem('auth_token')).toBe('active-session')
     })
 
+    it('does not expire a replacement session on a cancelled opening quote’s late 401', async () => {
+      const { subsitesAPI } = await import('@/api/subsites')
+      localStorage.setItem('auth_token', 'previous-session')
+      let start!: () => void
+      const sent = new Promise<void>(resolve => { start = resolve })
+      let rejectResponse!: () => void
+      apiClient.defaults.adapter = config => new Promise((_resolve, reject) => {
+        rejectResponse = () => reject({ config, response: { status: 401, data: { code: 401 } } })
+        start()
+      })
+      const quote = new AbortController()
+      const result = subsitesAPI.openingConfig(quote.signal)
+      await sent
+      localStorage.setItem('auth_token', 'replacement-session')
+      quote.abort()
+      rejectResponse()
+      await expect(result).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+      expect(localStorage.getItem('auth_token')).toBe('replacement-session')
+      expect(sessionStorage.getItem('auth_expired')).toBeNull()
+    })
+
     it('无 refresh_token 时 401 清除 localStorage', async () => {
       localStorage.setItem('auth_token', 'expired-token')
       // 不设置 refresh_token

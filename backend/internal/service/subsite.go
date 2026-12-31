@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
+	"github.com/shopspring/decimal"
 )
 
 var (
@@ -15,10 +17,32 @@ var (
 	ErrSubsiteConflict                    = infraerrors.Conflict("SITE_CONFLICT", "Site, domain or price changed. Refresh and retry")
 	ErrSubsiteOpeningFeeSnapshotInvalid   = infraerrors.Conflict("SITE_OPENING_FEE_SNAPSHOT_INVALID", "The original charge needs manual reconciliation before the application can be closed.")
 	ErrSubsiteOpeningFeeWalletUnavailable = infraerrors.Conflict("SITE_OPENING_FEE_WALLET_UNAVAILABLE", "The original wallet needs manual reconciliation before the application can be closed.")
+	ErrSubsiteOpeningFeeChanged           = infraerrors.Conflict("SITE_OPENING_FEE_CHANGED", "Opening fee changed. Refresh and confirm the current amount.")
+	ErrSubsiteOpeningFeeUnavailable       = infraerrors.Conflict("SITE_OPENING_FEE_UNAVAILABLE", "The opening fee is not configured correctly.")
+	ErrSubsitePaidOpeningUnavailable      = infraerrors.Conflict("SITE_PAID_OPENING_UNAVAILABLE", "Paid site applications are not yet available.")
 	ErrSubsiteDNS                         = infraerrors.BadRequest("SITE_DNS_UNVERIFIED", "Domain verification record did not match")
 	ErrSubsiteForbidden                   = infraerrors.Forbidden("SITE_ACCESS_DENIED", "Site or group is unavailable for this operation")
 	ErrSubsiteInvalid                     = infraerrors.BadRequest("SITE_INVALID_INPUT", "Invalid site details or pricing")
 )
+
+type SubsiteOpeningConfig struct {
+	OpeningFee string `json:"opening_fee"`
+}
+
+// ParseSubsiteOpeningFee accepts only nonnegative fixed-point prices that
+// can be stored without rounding in the official two-decimal fee column.
+func ParseSubsiteOpeningFee(raw string) (decimal.Decimal, bool) {
+	if len(raw) == 0 || len(raw) > 48 || strings.HasPrefix(raw, ".") || strings.HasSuffix(raw, ".") {
+		return decimal.Zero, false
+	}
+	for _, c := range raw {
+		if c != '.' && (c < '0' || c > '9') {
+			return decimal.Zero, false
+		}
+	}
+	fee, err := decimal.NewFromString(raw)
+	return fee, err == nil && fee.Equal(fee.Truncate(2)) && fee.LessThanOrEqual(decimal.NewFromInt(100000))
+}
 
 type Subsite struct {
 	ID           int64     `json:"id"`
@@ -77,7 +101,8 @@ type SubsiteLedger struct {
 type SubsiteRepository interface {
 	// Owner operations take the authenticated user first, then the site ID.
 	ListOwned(context.Context, int64) ([]Subsite, error)
-	Create(context.Context, int64, string) (*Subsite, error)
+	OpeningConfig(context.Context, int64) (SubsiteOpeningConfig, error)
+	Create(context.Context, int64, string, json.Number) (*Subsite, error)
 	GetOwned(context.Context, int64, int64) (*Subsite, error)
 	UpdateBrand(context.Context, int64, int64, Subsite) error
 	Domains(context.Context, int64, int64) ([]SubsiteDomain, error)
