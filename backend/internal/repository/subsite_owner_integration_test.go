@@ -58,8 +58,8 @@ func TestSubsiteOpeningFeeQuote(t *testing.T) {
 	api.request(owner, "GET", path, "", 503)
 	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, service.CollaborationSettings{SubsitesEnabled: true}))
 	checkQuote := func(fee, expected string) {
-		got := siteResponse[map[string]string](t, api.request(owner, "GET", path, "", 200))
-		require.Equal(t, fee, got["opening_fee"])
+		got := siteResponse[service.SubsiteOpeningConfig](t, api.request(owner, "GET", path, "", 200))
+		require.Equal(t, fee, got.OpeningFee)
 		require.Contains(t, api.request(owner, "POST", mySitesPath, `{"site_name":"Shop","expected_fee":`+expected+`}`, 409), "SITE_OPENING_FEE_CHANGED")
 	}
 	checkQuote("0.00", "4.56")
@@ -71,8 +71,8 @@ func TestSubsiteOpeningFeeQuote(t *testing.T) {
 	}
 	api.request(owner, "POST", mySitesPath, `{"site_name":"Shop","expected_fee":0,"expected_fee":4.56}`, 400)
 	f.exec(`UPDATE settings SET value='100000.00' WHERE key='subsite_opening_fee'`)
-	maximum := siteResponse[map[string]string](t, api.request(owner, "GET", path, "", 200))
-	require.Equal(t, "100000.00", maximum["opening_fee"])
+	maximum := siteResponse[service.SubsiteOpeningConfig](t, api.request(owner, "GET", path, "", 200))
+	require.Equal(t, "100000.00", maximum.OpeningFee)
 	require.Contains(t, api.request(owner, "POST", mySitesPath, `{"site_name":"Shop","expected_fee":100000.00}`, 409), "SITE_PAID_OPENING_UNAVAILABLE")
 	for _, invalid := range []string{"NaN", "0.004", "4.561", "-1", "100000.01"} {
 		f.exec(`UPDATE settings SET value=$1 WHERE key='subsite_opening_fee'`, invalid)
@@ -96,7 +96,7 @@ func TestSubsiteOpeningFeeQuote(t *testing.T) {
 	for _, name := range []string{"Alpha", "Beta"} {
 		go func() {
 			<-start
-			_, err := sites.Create(ctx, parallelOwner, name, "0.00")
+			_, err := sites.Create(ctx, parallelOwner, name, "0.00", false)
 			done <- err
 		}()
 	}
@@ -109,6 +109,119 @@ func TestSubsiteOpeningFeeQuote(t *testing.T) {
 	require.NoError(t, second)
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=100 AND (SELECT count(*) FROM subsites WHERE owner_user_id=$1)=1 FROM users WHERE id=$1`, parallelOwner).Scan(&unchanged))
 	require.True(t, unchanged)
+}
+
+func TestSubsitePaidOpeningFundsAndRefund(t *testing.T) {
+	ctx := t.Context()
+	base := repository.NewTeamFundingHTTPFixture(t)
+	clients, _ := repository.SharedConcurrencyRedisClients(t, 2)
+	base.Redis = clients[0]
+	f := teamHTTPFixtureFor(t, base)
+	api := newCollaborationHTTP(t, f)
+	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, service.CollaborationSettings{SubsitesEnabled: true}))
+	owner := f.token(f.UserID)
+	f.exec(`UPDATE settings SET value='4.56' WHERE key='subsite_opening_fee'`)
+	const apply = `{"site_name":"Shop","expected_fee":4.56,"pay_opening_fee":true}`
+	quote := siteResponse[service.SubsiteOpeningConfig](t, api.request(owner, "GET", mySitesPath+"/opening-config", "", 200))
+	require.Equal(t, "4.56", quote.OpeningFee)
+	require.True(t, quote.PaidOpeningAvailable)
+	snapshot := func(want string) {
+		t.Helper()
+		var balance string
+		require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance::numeric(12,2)::text FROM users WHERE id=$1`, f.UserID).Scan(&balance))
+		require.Equal(t, want, balance)
+	}
+	api.request(owner, "POST", mySitesPath, `{"site_name":"Shop","pay_opening_fee":true}`, 400)
+	require.Contains(t, api.request(owner, "POST", mySitesPath, `{"site_name":"Shop","expected_fee":4.55,"pay_opening_fee":true}`, 409), "SITE_OPENING_FEE_CHANGED")
+	f.exec(`INSERT INTO billing_balance_pending(user_id,stripe,amount_usd,event_count) VALUES($1,0,91,1)`, f.UserID)
+	f.exec(`INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) VALUES('opening-bounded',$1,'bounded',5)`, f.UserID)
+	require.Contains(t, api.request(owner, "POST", mySitesPath, apply, 400), "INSUFFICIENT_BALANCE")
+	f.exec(`DELETE FROM personal_transfer_leases WHERE id='opening-bounded'`)
+	f.exec(`INSERT INTO personal_transfer_leases(id,user_id,funding_state) VALUES('opening-review',$1,'review')`, f.UserID)
+	require.Contains(t, api.request(owner, "POST", mySitesPath, apply, 503), "BILLING_SERVICE_ERROR")
+	f.exec(`DELETE FROM personal_transfer_leases WHERE id='opening-review'`)
+	snapshot("100.00")
+	var count int
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*) FROM subsites WHERE owner_user_id=$1`, f.UserID).Scan(&count))
+	require.Zero(t, count)
+	cache := repository.NewBillingCache(clients[1])
+	require.NoError(t, cache.SetUserBalance(ctx, f.UserID, 100))
+	f.exec(`ALTER TABLE subsites ADD CONSTRAINT reject_charge_fixture CHECK (opening_fee_status<>'charged')`)
+	api.request(owner, "POST", mySitesPath, apply, 503)
+	snapshot("100.00")
+	balance, err := cache.GetUserBalance(ctx, f.UserID)
+	require.NoError(t, err)
+	require.Equal(t, 100.0, balance)
+	f.exec(`ALTER TABLE subsites DROP CONSTRAINT reject_charge_fixture`)
+	permit, err := cache.StartBalanceRefill(ctx, f.UserID)
+	require.NoError(t, err)
+	require.NotEmpty(t, permit)
+	// Outlast the suite timeout so expiration cannot mask a missed revocation.
+	permitKey := fmt.Sprintf("billing:balance-refill:%d", f.UserID)
+	extended, err := clients[1].PExpire(ctx, permitKey, time.Hour).Result()
+	require.NoError(t, err)
+	require.True(t, extended)
+	storedPermit, err := clients[1].Get(ctx, permitKey).Result()
+	require.NoError(t, err)
+	require.Equal(t, permit, storedPermit)
+	site := siteResponse[service.Subsite](t, api.request(owner, "POST", mySitesPath, apply, 201))
+	_, err = clients[1].Get(ctx, permitKey).Result()
+	require.ErrorIs(t, err, redis.Nil, "a successful charge must revoke the still-live refill permit")
+	require.Equal(t, "pending", site.Status)
+	require.Equal(t, f.UserID, site.OwnerUserID)
+	_, err = cache.GetUserBalance(ctx, f.UserID)
+	require.ErrorIs(t, err, redis.Nil)
+	require.NoError(t, cache.RefillUserBalance(ctx, f.UserID, permit, 100))
+	_, err = cache.GetUserBalance(ctx, f.UserID)
+	require.ErrorIs(t, err, redis.Nil, "a pre-charge refill permit cannot restore the old balance")
+	users := repository.NewUserRepository(f.Client, f.DB)
+	node := service.NewBillingCacheService(cache, users, nil, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(node.Stop)
+	balance, err = node.GetUserBalance(ctx, f.UserID)
+	require.NoError(t, err)
+	require.Equal(t, 95.44, balance)
+	node.Stop()
+	var charged bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT opening_fee_amount=4.56 AND opening_fee_status='charged' AND opening_fee_charged_at IS NOT NULL FROM subsites WHERE id=$1`, site.ID).Scan(&charged))
+	require.True(t, charged)
+	api.request(owner, "POST", mySitesPath, apply, 409)
+	snapshot("95.44")
+	f.exec(`UPDATE settings SET value='7.89' WHERE key='subsite_opening_fee'`)
+	require.NoError(t, repository.NewSubsiteRepository(f.DB, cache).SetStatus(ctx, site.ID, "closed"))
+	snapshot("100.00")
+}
+
+func TestSubsitePaidOpeningConcurrent(t *testing.T) {
+	ctx := t.Context()
+	f := newTeamHTTPFixture(t)
+	api := newCollaborationHTTP(t, f)
+	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, service.CollaborationSettings{SubsitesEnabled: true}))
+	f.exec(`UPDATE settings SET value='4.56' WHERE key='subsite_opening_fee'`)
+	// The owner can only afford one opening. The second caller must observe
+	// the existing site after the first releases the wallet lock.
+	f.exec(`UPDATE users SET balance=4.56 WHERE id=$1`, f.UserID)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for _, name := range []string{"Alpha", "Beta"} {
+		go func() {
+			<-start
+			_, err := sites.Create(ctx, f.UserID, name, "4.56", true)
+			done <- err
+		}()
+	}
+	close(start)
+	first, second := <-done, <-done
+	if first == nil {
+		first, second = second, first
+	}
+	require.ErrorIs(t, first, service.ErrSubsiteConflict)
+	require.NoError(t, second)
+	var ok bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=0 AND
+		(SELECT count(*)=1 AND sum(opening_fee_amount)=4.56 AND bool_and(opening_fee_status='charged')
+		 FROM subsites WHERE owner_user_id=$1) FROM users WHERE id=$1`, f.UserID).Scan(&ok))
+	require.True(t, ok)
 }
 
 func TestSubsiteOpeningFeeQuoteWaitsForPriceChange(t *testing.T) {
@@ -130,7 +243,7 @@ func TestSubsiteOpeningFeeQuoteWaitsForPriceChange(t *testing.T) {
 	require.NoError(t, err)
 	result := make(chan error, 1)
 	go func() {
-		_, err := sites.Create(ctx, f.UserID, "Shop", json.Number(quote.OpeningFee))
+		_, err := sites.Create(ctx, f.UserID, "Shop", json.Number(quote.OpeningFee), false)
 		result <- err
 	}()
 	waitForCollaborationBlocker(t, f, pid)
@@ -538,10 +651,10 @@ func TestMySiteLedgerScopeHTTP(t *testing.T) {
 	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, service.CollaborationSettings{SubsitesEnabled: true}))
 	owner := f.newUser("ledger@sites.test.invalid")
 	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
-	old, err := sites.Create(ctx, owner, "Archive", "")
+	old, err := sites.Create(ctx, owner, "Archive", "", false)
 	require.NoError(t, err)
 	require.NoError(t, sites.SetStatus(ctx, old.ID, "closed"))
-	site, err := sites.Create(ctx, owner, "Shop", "")
+	site, err := sites.Create(ctx, owner, "Shop", "", false)
 	require.NoError(t, err)
 	token := f.token(owner)
 	ledger := func() service.SubsiteLedger {
@@ -586,7 +699,7 @@ func TestMySiteConcurrentUpdates(t *testing.T) {
 	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	owner := f.UserID
 	f.exec(`INSERT INTO settings(key,value) VALUES('subsites_enabled','true') ON CONFLICT(key) DO UPDATE SET value='true'`)
-	site, err := sites.Create(ctx, owner, "Shop", "")
+	site, err := sites.Create(ctx, owner, "Shop", "", false)
 	require.NoError(t, err)
 	require.NoError(t, sites.SetStatus(ctx, site.ID, "active"))
 	g := &service.Group{Name: "owner-pricing", Status: service.StatusActive, Platform: service.PlatformAnthropic, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}

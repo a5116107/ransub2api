@@ -26,7 +26,7 @@ func subsiteError(err error) error {
 
 // Keep authorization and data in one snapshot. Mutations instead wait for
 // concurrent switch, membership and site changes and inspect the locked rows.
-func (r *subsiteRepository) beginOwner(ctx context.Context, owner int64, write bool) (*sql.Tx, error) {
+func (r *subsiteRepository) beginOwner(ctx context.Context, owner int64, write, spend bool) (*sql.Tx, error) {
 	opts := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
 	lock := ""
 	if write {
@@ -44,6 +44,9 @@ func (r *subsiteRepository) beginOwner(ctx context.Context, owner int64, write b
 		return nil, service.ErrSubsiteDisabled
 	}
 	if err == nil {
+		if spend {
+			lock = " FOR UPDATE"
+		}
 		err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND subsite_id IS NULL AND status='active' AND deleted_at IS NULL`+lock, owner).Scan(&owner)
 	}
 	if err != nil {
@@ -54,7 +57,7 @@ func (r *subsiteRepository) beginOwner(ctx context.Context, owner int64, write b
 }
 
 func (r *subsiteRepository) ownedSite(ctx context.Context, owner, id int64, write bool) (*sql.Tx, *service.Subsite, error) {
-	tx, err := r.beginOwner(ctx, owner, write)
+	tx, err := r.beginOwner(ctx, owner, write, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -71,7 +74,7 @@ func (r *subsiteRepository) ownedSite(ctx context.Context, owner, id int64, writ
 }
 
 func (r *subsiteRepository) ListOwned(ctx context.Context, owner int64) ([]service.Subsite, error) {
-	tx, err := r.beginOwner(ctx, owner, false)
+	tx, err := r.beginOwner(ctx, owner, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +115,7 @@ func subsiteOpeningFee(ctx context.Context, tx *sql.Tx, lock bool) (decimal.Deci
 }
 
 func (r *subsiteRepository) OpeningConfig(ctx context.Context, owner int64) (service.SubsiteOpeningConfig, error) {
-	tx, err := r.beginOwner(ctx, owner, false)
+	tx, err := r.beginOwner(ctx, owner, false, false)
 	if err != nil {
 		return service.SubsiteOpeningConfig{}, err
 	}
@@ -121,10 +124,13 @@ func (r *subsiteRepository) OpeningConfig(ctx context.Context, owner int64) (ser
 	if err != nil {
 		return service.SubsiteOpeningConfig{}, err
 	}
-	return service.SubsiteOpeningConfig{OpeningFee: fee.StringFixed(2)}, nil
+	return service.SubsiteOpeningConfig{OpeningFee: fee.StringFixed(2), PaidOpeningAvailable: true}, nil
 }
 
-func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string, expectedFee json.Number) (*service.Subsite, error) {
+func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string, expectedFee json.Number, payOpeningFee bool) (*service.Subsite, error) {
+	if payOpeningFee && expectedFee == "" {
+		return nil, service.ErrSubsiteInvalid
+	}
 	confirmed := decimal.Zero
 	if expectedFee != "" {
 		var ok bool
@@ -137,7 +143,7 @@ func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string
 	if err := input.NormalizeBrand(); err != nil {
 		return nil, err
 	}
-	tx, err := r.beginOwner(ctx, owner, true)
+	tx, err := r.beginOwner(ctx, owner, true, payOpeningFee)
 	if err != nil {
 		return nil, err
 	}
@@ -152,16 +158,51 @@ func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string
 		}
 		return nil, service.ErrSubsiteOpeningFeeChanged
 	}
-	// The existing name-only form never initiates a paid application.
-	if !fee.IsZero() {
-		return nil, service.ErrSubsitePaidOpeningUnavailable
+	charge := !fee.IsZero()
+	amount := fee.StringFixed(2)
+	if charge {
+		if !payOpeningFee {
+			return nil, service.ErrSubsitePaidOpeningUnavailable
+		}
+		// Under the owner lock, report an existing application before checking
+		// whether the wallet could afford another one. The unique index still
+		// guards insertion against other writers.
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM subsites WHERE owner_user_id=$1 AND status<>'closed')`, owner).Scan(&exists); err != nil {
+			return nil, subsiteError(err)
+		}
+		if exists {
+			return nil, service.ErrSubsiteConflict
+		}
+		// Read funds in a separate statement after locking the wallet, so
+		// liabilities committed by the preceding holder are visible.
+		var blocked, covered bool
+		err = tx.QueryRowContext(ctx, personalSpendingFunds+`SELECT f.blocked,trunc(u.balance-f.pending,8)>=$2::numeric
+			FROM users u CROSS JOIN funds f WHERE u.id=$1`, owner, amount).Scan(&blocked, &covered)
+		if err != nil {
+			return nil, subsiteError(err)
+		}
+		if blocked {
+			return nil, service.ErrBillingServiceUnavailable
+		}
+		if !covered {
+			return nil, service.ErrInsufficientBalance
+		}
+		if err := subsiteAffected(tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2::numeric,updated_at=now() WHERE id=$1`, owner, amount)); err != nil {
+			return nil, err
+		}
 	}
-	site, err := scanSubsite(tx.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name) VALUES($1,$2) RETURNING `+subsiteColumns, owner, input.SiteName))
+	site, err := scanSubsite(tx.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name,opening_fee_amount,opening_fee_status,opening_fee_charged_at)
+		VALUES($1,$2,$3,CASE WHEN $4::boolean THEN 'charged' ELSE 'none' END,CASE WHEN $4 THEN now() END) RETURNING `+subsiteColumns,
+		owner, input.SiteName, amount, charge))
 	if err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, subsiteError(err)
+	}
+	if charge {
+		invalidateWalletBalance(r.cache, owner)
 	}
 	return site, nil
 }

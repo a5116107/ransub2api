@@ -48,10 +48,10 @@ export const subsitesAPI = {
     return (await apiClient.get<Subsite[]>(root)).data
   },
   async openingConfig(signal: AbortSignal) {
-    return (await apiClient.get<{ opening_fee: string }>(`${root}/opening-config`, { signal })).data
+    return (await apiClient.get<{ opening_fee: string; paid_opening_available?: boolean }>(`${root}/opening-config`, { signal })).data
   },
-  async create(site_name: string, expected_fee: number) {
-    return (await apiClient.post<Subsite>(root, { site_name, expected_fee })).data
+  async create(site_name: string, expected_fee: number, payOpeningFee = false) {
+    return (await apiClient.post<Subsite>(root, { site_name, expected_fee, ...(payOpeningFee ? { pay_opening_fee: true } : {}) })).data
   },
   async detail(id: number) {
     return (await apiClient.get<Subsite>(`${root}/${id}`)).data

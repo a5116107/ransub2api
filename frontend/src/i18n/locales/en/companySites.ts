@@ -17,6 +17,7 @@ export default {
   site: 'Selected site',
   apply: 'Apply for a site',
   openingFee: 'Opening fee: ${amount}',
+  confirmOpeningFee: 'I agree to pay ${amount} from my main site balance.',
   openingFeeChanged: 'The opening fee changed. Refresh to confirm the current amount.',
   openingFeeUnavailable: 'The opening fee is temporarily unavailable. Refresh to try again.',
   paidOpeningUnavailable: 'Paid applications are not yet available. You will not be charged.',

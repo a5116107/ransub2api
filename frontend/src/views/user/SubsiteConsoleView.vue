@@ -17,8 +17,12 @@
         </label>
         <div>
           <p class="mb-2 text-sm" data-testid="opening-fee">{{ t('companySites.openingFee', { amount: openingFee }) }}</p>
-          <button class="btn btn-primary" data-testid="apply" :disabled="busy || !name || openingFee !== '0.00'">{{ label('apply') }}</button>
-          <p v-if="openingFee && openingFee !== '0.00'" class="mt-2 text-sm">{{ label('paidOpeningUnavailable') }}</p>
+          <label v-if="paidQuote && paidOpeningAvailable" class="mb-2 flex items-start gap-2 text-sm">
+            <input v-model="paymentConfirmed" data-testid="confirm-opening-fee" type="checkbox" class="mt-1 shrink-0" :disabled="busy" required />
+            {{ t('companySites.confirmOpeningFee', { amount: openingFee }) }}
+          </label>
+          <button class="btn btn-primary" data-testid="apply" :disabled="busy || !name || !canPay">{{ label('apply') }}</button>
+          <p v-if="paidQuote && !paidOpeningAvailable" class="mt-2 text-sm">{{ label('paidOpeningUnavailable') }}</p>
         </div>
       </form>
       <template v-if="site">
@@ -135,6 +139,8 @@ const error = ref('')
 const name = ref('')
 const openingFee = ref<string | null>(null)
 const openingFeeUnavailable = ref(false)
+const paidOpeningAvailable = ref(false)
+const paymentConfirmed = ref(false)
 const domain = ref('')
 const domains = ref<SubsiteDomain[]>([])
 const receipt = ref<Awaited<ReturnType<typeof api.addDomain>> | null>(null)
@@ -145,6 +151,8 @@ const ledger = ref<SubsiteLedger | null>(null)
 let accessVersion = 0
 let quoteRequest: AbortController | undefined
 const canApply = computed(() => openingFee.value !== null && sites.value?.every(s => s.status === 'closed') === true)
+const paidQuote = computed(() => openingFee.value !== null && openingFee.value !== '0.00')
+const canPay = computed(() => !paidQuote.value || (paidOpeningAvailable.value && paymentConfirmed.value))
 const editable = computed(() => !!site.value && ['pending', 'active', 'suspended'].includes(site.value.status))
 const canPrice = computed(() => !busy.value && site.value?.status === 'active')
 
@@ -165,6 +173,8 @@ function clearQuote() {
   quoteRequest?.abort()
   quoteRequest = undefined
   openingFee.value = null
+  paidOpeningAvailable.value = false
+  paymentConfirmed.value = false
   openingFeeUnavailable.value = false
 }
 async function loadQuote() {
@@ -175,6 +185,7 @@ async function loadQuote() {
     if (request.signal.aborted) return
     ensure(typeof quote?.opening_fee === 'string' && /^(?:0|[1-9][0-9]{0,5})\.[0-9]{2}$/.test(quote.opening_fee))
     openingFee.value = quote.opening_fee
+    paidOpeningAvailable.value = quote.paid_opening_available === true
   } catch {
     if (!request.signal.aborted) openingFeeUnavailable.value = true
   } finally {
@@ -247,9 +258,11 @@ function openTab(key: Tab) {
   if (id && key !== tab.value) void run(() => readSite(id, key))
 }
 function create() {
-  if (!canApply.value || !name.value || openingFee.value !== '0.00') return
+  if (!canApply.value || !name.value || !canPay.value) return
+  const fee = openingFee.value
   void run(async () => {
-    const created = await api.create(name.value, 0)
+    paymentConfirmed.value = false
+    const created = fee === '0.00' ? await api.create(name.value, 0) : await api.create(name.value, Number(fee), true)
     ensure(created?.id > 0 && created.owner_user_id === auth.user?.id && created.status === 'pending')
     name.value = ''
     await reload(created.id)

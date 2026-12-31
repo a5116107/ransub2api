@@ -89,6 +89,25 @@ describe('site owner console', () => {
     expect(api.create).not.toHaveBeenCalled()
   })
 
+  it('requires explicit payment consent again after a paid quote changes', async () => {
+    api.list.mockResolvedValue([])
+    api.openingConfig.mockResolvedValue({ opening_fee: '4.56', paid_opening_available: true })
+    api.create.mockRejectedValueOnce({ status: 409, reason: 'SITE_OPENING_FEE_CHANGED' })
+    const { view, get, submit, click } = await render()
+    await get('site-name').setValue('Current')
+    await submit()
+    expect(api.create).not.toHaveBeenCalled()
+    await get('confirm-opening-fee').setValue(true)
+    await submit()
+    expect(api.create).toHaveBeenCalledWith('Current', 4.56, true)
+    expect(view.find('[data-testid=apply]').exists()).toBe(false)
+    api.openingConfig.mockResolvedValue({ opening_fee: '5.67', paid_opening_available: true })
+    await click('refresh-sites')
+    expect((get('confirm-opening-fee').element as HTMLInputElement).checked).toBe(false)
+    expect(get('apply').attributes('disabled')).toBeDefined()
+    expect(api.create).toHaveBeenCalledTimes(1)
+  })
+
   it.each([{ status: 409, reason: 'SITE_OPENING_FEE_UNAVAILABLE' }, { status: 404 }, new Error('timeout')])(
     'keeps closed-site history usable when the quote fails (%j)', async failure => {
       api.list.mockResolvedValue([closed])

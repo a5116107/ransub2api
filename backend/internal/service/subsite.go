@@ -26,7 +26,8 @@ var (
 )
 
 type SubsiteOpeningConfig struct {
-	OpeningFee string `json:"opening_fee"`
+	OpeningFee           string `json:"opening_fee"`
+	PaidOpeningAvailable bool   `json:"paid_opening_available"`
 }
 
 // ParseSubsiteOpeningFee accepts only nonnegative fixed-point prices that
@@ -102,7 +103,7 @@ type SubsiteRepository interface {
 	// Owner operations take the authenticated user first, then the site ID.
 	ListOwned(context.Context, int64) ([]Subsite, error)
 	OpeningConfig(context.Context, int64) (SubsiteOpeningConfig, error)
-	Create(context.Context, int64, string, json.Number) (*Subsite, error)
+	Create(ctx context.Context, owner int64, name string, expectedFee json.Number, payOpeningFee bool) (*Subsite, error)
 	GetOwned(context.Context, int64, int64) (*Subsite, error)
 	UpdateBrand(context.Context, int64, int64, Subsite) error
 	Domains(context.Context, int64, int64) ([]SubsiteDomain, error)

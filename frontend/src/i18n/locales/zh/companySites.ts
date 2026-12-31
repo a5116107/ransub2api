@@ -17,6 +17,7 @@ export default {
   site: '当前分站',
   apply: '申请分站',
   openingFee: '开通费用：${amount}',
+  confirmOpeningFee: '我同意从主站余额扣除 ${amount}。',
   openingFeeChanged: '开通费用已变化，请刷新后重新确认。',
   openingFeeUnavailable: '暂时看不到开通费用，请稍后刷新。',
   paidOpeningUnavailable: '付费申请暂未开放，不会扣款。',

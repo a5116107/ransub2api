@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-40项26完。直扣无人重放恢复经实库和生产接线验收；续实支及正式包。
+40项26完。付费实库12/12；续初始域名/鉴权、专项和独立审批。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务（65%）
@@ -82,7 +82,7 @@
 |PR19|done|162包双平台编译、PG/双Redis及托管4/4，已合|
 |PR21候选|done|调度69+4、菜单42、.14/.9双史、.17标准史过|
 |S32-01/02|done|固定基线、510冲突；398保留|
-|S32-03|in_progress|报价及零价确认/旧申请/退款过；付费/密码/域名/正式包/副本待验|
+|S32-03|in_progress|旧申请/报价/付费/退款过；密码/域名/包/副本待验|
 |441 账号仅流式|done|重选/会话/退避、HTTP、PG、Redis、UI过|
 |S32-04|in_progress|排空/提交/唯一席/Live/重选/时钟过；待资格/独占/失租/池写/结算|
 |S32-04 终检/池锁/清单|done|HTTP、暂停、百池/区域批读、删除恢复、歧义线路、普通误释放过；115/18/34|

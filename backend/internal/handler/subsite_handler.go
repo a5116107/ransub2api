@@ -73,11 +73,12 @@ func (h *SubsiteHandler) Create(c *gin.Context) {
 	}
 	var name string
 	var fee json.Number
-	if !httputil.DecodeFields(c, map[string]any{"site_name": &name, "expected_fee": &fee}, "expected_fee") {
-		response.BadRequest(c, "Expected site_name and optional numeric expected_fee")
+	var pay bool
+	if !httputil.DecodeFields(c, map[string]any{"site_name": &name, "expected_fee": &fee, "pay_opening_fee": &pay}, "expected_fee", "pay_opening_fee") || (pay && fee == "") {
+		response.BadRequest(c, "Expected site_name; confirming payment requires numeric expected_fee")
 		return
 	}
-	data, err := h.sites.Create(c.Request.Context(), uid, name, fee)
+	data, err := h.sites.Create(c.Request.Context(), uid, name, fee, pay)
 	if !response.ErrorFrom(c, err) {
 		response.Created(c, data)
 	}
