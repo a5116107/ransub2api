@@ -487,6 +487,13 @@ func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {
 		return err
 	}
 
+	removeUser := func(opCtx context.Context) error {
+		err := s.userRepo.Delete(opCtx, id)
+		if err != nil {
+			logger.LegacyPrintf("service.admin", "delete user failed: user_id=%d err=%v", id, err)
+		}
+		return err
+	}
 	if s.entClient != nil {
 		tx, err := s.entClient.Tx(ctx)
 		if err != nil {
@@ -495,14 +502,21 @@ func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {
 		defer func() { _ = tx.Rollback() }()
 
 		opCtx := dbent.NewTxContext(ctx, tx)
-		if err := s.deleteUserWithAPIKeys(opCtx, id, apiKeys); err != nil {
+		// Billing and refund operations lock the wallet before any dependent rows.
+		if err := removeUser(opCtx); err != nil {
+			return err
+		}
+		if err := s.deleteUserAPIKeys(opCtx, id, apiKeys); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}
 	} else {
-		if err := s.deleteUserWithAPIKeys(ctx, id, apiKeys); err != nil {
+		if err := s.deleteUserAPIKeys(ctx, id, apiKeys); err != nil {
+			return err
+		}
+		if err := removeUser(ctx); err != nil {
 			return err
 		}
 	}
@@ -543,7 +557,7 @@ func (s *adminServiceImpl) listUserAPIKeysForDeletion(ctx context.Context, userI
 	return keys, nil
 }
 
-func (s *adminServiceImpl) deleteUserWithAPIKeys(ctx context.Context, userID int64, apiKeys []APIKey) error {
+func (s *adminServiceImpl) deleteUserAPIKeys(ctx context.Context, userID int64, apiKeys []APIKey) error {
 	if s.apiKeyRepo != nil {
 		for _, key := range apiKeys {
 			if key.ID <= 0 {
@@ -556,10 +570,6 @@ func (s *adminServiceImpl) deleteUserWithAPIKeys(ctx context.Context, userID int
 		}
 	}
 
-	if err := s.userRepo.Delete(ctx, userID); err != nil {
-		logger.LegacyPrintf("service.admin", "delete user failed: user_id=%d err=%v", userID, err)
-		return err
-	}
 	return nil
 }
 

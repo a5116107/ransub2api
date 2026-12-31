@@ -394,7 +394,7 @@ func (r *teamRepository) transferWalletOnce(ctx context.Context, actor *service.
 	result.TeamBalance, result.UserBalance = e.TeamBalanceAfter, *e.UserBalanceAfter
 	// Evict synchronously before allowing the next personal reservation. A
 	// retry after an uncertain response also repairs a missed invalidation.
-	r.invalidateWalletBalance(uid)
+	invalidateWalletBalance(NewBillingCache(r.rdb), uid)
 	return &result, nil
 }
 
@@ -412,11 +412,11 @@ func writeTeamTransfer(ctx context.Context, tx *sql.Tx, e *service.TeamWalletLed
 	return err
 }
 
-func (r *teamRepository) invalidateWalletBalance(uid int64) {
+func invalidateWalletBalance(cache service.BillingCache, uid int64) {
 	cacheCtx, stop := context.WithTimeout(context.Background(), 2*time.Second)
 	defer stop()
-	if err := NewBillingCache(r.rdb).InvalidateUserBalance(cacheCtx, uid); err != nil {
-		slog.Error("invalidate team transfer balance", "user_id", uid, "error", err)
+	if err := cache.InvalidateUserBalance(cacheCtx, uid); err != nil {
+		slog.Error("invalidate wallet balance", "user_id", uid, "error", err)
 	}
 }
 
@@ -499,7 +499,7 @@ func (r *teamRepository) DissolveTeam(ctx context.Context, actor *service.User, 
 		return nil, err
 	}
 	if amount.IsPositive() {
-		r.invalidateWalletBalance(actor.ID)
+		invalidateWalletBalance(NewBillingCache(r.rdb), actor.ID)
 	}
 	return result, nil
 }

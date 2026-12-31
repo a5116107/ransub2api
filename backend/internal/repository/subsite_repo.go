@@ -8,10 +8,13 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-type subsiteRepository struct{ db *sql.DB }
+type subsiteRepository struct {
+	db    *sql.DB
+	cache service.BillingCache
+}
 
-func NewSubsiteRepository(db *sql.DB) service.SubsiteRepository {
-	return &subsiteRepository{db: db}
+func NewSubsiteRepository(db *sql.DB, cache service.BillingCache) service.SubsiteRepository {
+	return &subsiteRepository{db: db, cache: cache}
 }
 
 const subsiteColumns = `id,owner_user_id,status,site_name,site_subtitle,logo_url,contact_url,footer_text,created_at`
@@ -69,13 +72,49 @@ func (r *subsiteRepository) SetStatus(ctx context.Context, id int64, status stri
 	default:
 		return service.ErrSubsiteInvalid
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return service.ErrServiceUnavailable.WithCause(err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	var refundOwner int64
+	if status == "closed" {
+		// Match owner operations' user -> site lock order, then recheck the
+		// decision under the site lock. Never credit a different wallet.
+		var owner int64
+		var walletAvailable bool
+		err = tx.QueryRowContext(ctx, `SELECT u.id,u.deleted_at IS NULL AND u.subsite_id IS NULL FROM users u JOIN subsites s ON s.owner_user_id=u.id
+			WHERE s.id=$1 AND s.status<>'closed' FOR NO KEY UPDATE OF u`, id).Scan(&owner, &walletAvailable)
+		if err != nil {
+			return subsiteError(err)
+		}
+		var refund, valid bool
+		err = tx.QueryRowContext(ctx, `SELECT status='pending' AND opening_fee_status='charged',
+			opening_fee_amount>0 AND opening_fee_amount<=100000 AND opening_fee_charged_at IS NOT NULL AND opening_fee_refunded_at IS NULL
+			FROM subsites WHERE id=$1 AND owner_user_id=$2 AND status<>'closed' FOR UPDATE`, id, owner).Scan(&refund, &valid)
+		if err != nil {
+			return subsiteError(err)
+		}
+		if refund {
+			if !valid {
+				return service.ErrSubsiteOpeningFeeSnapshotInvalid
+			}
+			if !walletAvailable {
+				return service.ErrSubsiteOpeningFeeWalletUnavailable
+			}
+			// Add the original NUMERIC snapshot in PostgreSQL, not the live fee.
+			if err := subsiteAffected(tx.ExecContext(ctx, `UPDATE users u SET balance=u.balance+s.opening_fee_amount,updated_at=now()
+				FROM subsites s WHERE s.id=$1 AND u.id=$2`, id, owner)); err != nil {
+				return err
+			}
+			if err := subsiteAffected(tx.ExecContext(ctx, `UPDATE subsites SET opening_fee_status='refunded',opening_fee_refunded_at=now() WHERE id=$1`, id)); err != nil {
+				return err
+			}
+			refundOwner = owner
+		}
+	}
 	if err := subsiteAffected(tx.ExecContext(ctx, `UPDATE subsites SET status=$2,updated_at=now()
-        WHERE id=$1 AND status<>'closed'`, id, status)); err != nil {
+        WHERE id=$1 AND status<>'closed' AND NOT ($2='suspended' AND status='pending' AND opening_fee_status='charged')`, id, status)); err != nil {
 		return err
 	}
 	if status == "active" {
@@ -86,6 +125,9 @@ func (r *subsiteRepository) SetStatus(ctx context.Context, id int64, status stri
 	}
 	if err := tx.Commit(); err != nil {
 		return service.ErrServiceUnavailable.WithCause(err)
+	}
+	if refundOwner != 0 {
+		invalidateWalletBalance(r.cache, refundOwner)
 	}
 	return nil
 }

@@ -248,7 +248,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	userHandler := handler.NewUserHandler(userService, authService, emailService, emailCache, affiliateService, serviceUserPlatformQuotaRepository)
 	teamRepository := repository.NewTeamRepository(db, redisClient)
 	teamHandler := handler.NewTeamHandler(teamRepository, userService, totpService, apiKeyService, emailQueueService, settingService)
-	subsiteRepository := repository.NewSubsiteRepository(db)
+	subsiteRepository := repository.NewSubsiteRepository(db, billingCache)
 	subsiteHandler := handler.ProvideSubsiteHandler(subsiteRepository, configConfig)
 	apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
 	usageService := service.NewUsageService(usageLogRepository, userRepository, client, apiKeyAuthCacheInvalidator)

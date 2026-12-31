@@ -164,7 +164,7 @@ func TestAgentManagementHTTP(t *testing.T) {
 	replay := siteResponse[service.AgentSettlementBatch](t, settle(period, 200))
 	require.True(t, replay.Replayed)
 	require.Equal(t, batch.ID, replay.ID)
-	_, err = repository.NewSubsiteRepository(f.DB).Settle(ctx, site, adminID, service.SettlementPeriod{OperationID: "agent-period-01", Start: start.Truncate(time.Second), End: end.Truncate(time.Second)})
+	_, err = repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis)).Settle(ctx, site, adminID, service.SettlementPeriod{OperationID: "agent-period-01", Start: start.Truncate(time.Second), End: end.Truncate(time.Second)})
 	require.ErrorIs(t, err, service.ErrAgentSettlementConflict)
 	next := strings.Replace(period, "period-01", "period-02", 1)
 	settle(next, 400)

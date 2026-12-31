@@ -4,6 +4,7 @@ package repository_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,6 +27,151 @@ func siteResponse[T any](t *testing.T, body string) T {
 	}
 	require.NoError(t, json.Unmarshal([]byte(body), &got))
 	return got.Data
+}
+
+func TestSubsiteOpeningFeeGuard(t *testing.T) {
+	ctx := t.Context()
+	f := newTeamHTTPFixture(t)
+	api := newCollaborationHTTP(t, f)
+	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, service.CollaborationSettings{SubsitesEnabled: true}))
+	owner := f.token(f.UserID)
+	const create = `{"site_name":"Shop"}`
+	for _, fee := range []string{"4.56", "NaN", "-1"} {
+		f.exec(`UPDATE settings SET value=$1 WHERE key='subsite_opening_fee'`, fee)
+		api.request(owner, "POST", mySitesPath, create, 409)
+	}
+	var unchanged bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=100 AND NOT EXISTS(SELECT FROM subsites WHERE owner_user_id=$1) FROM users WHERE id=$1`, f.UserID).Scan(&unchanged))
+	require.True(t, unchanged)
+	f.exec(`UPDATE settings SET value='0.00' WHERE key='subsite_opening_fee'`)
+	api.request(owner, "POST", mySitesPath, create, 201)
+}
+
+func TestSubsiteOpeningFeeRefund(t *testing.T) {
+	ctx := t.Context()
+	f := newTeamHTTPFixture(t)
+	api := newCollaborationHTTP(t, f)
+	admin := f.newUser("review@sites.test.invalid")
+	f.exec(`UPDATE users SET role='admin' WHERE id=$1`, admin)
+	_, err := api.settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{AdminUserID: admin, Language: "en", Phrase: service.AdminComplianceAckPhraseEN})
+	require.NoError(t, err)
+	operator := f.token(admin)
+	owner := f.newUser("paid@sites.test.invalid")
+	f.exec(`UPDATE users SET balance=5.44 WHERE id=$1`, owner)
+	f.exec(`UPDATE settings SET value='19.99' WHERE key='subsite_opening_fee'`)
+	cache := repository.NewBillingCache(f.Redis)
+	require.NoError(t, cache.SetUserBalance(ctx, owner, 5.44))
+	var id int64
+	require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name,opening_fee_amount,opening_fee_status,opening_fee_charged_at) VALUES($1,'Shop',4.56,'charged',now()) RETURNING id`, owner).Scan(&id))
+	path := fmt.Sprintf("/api/v1/admin/subsites/%d/status", id)
+	const closeSite = `{"status":"closed"}`
+	api.request(f.token(owner), "PUT", path, closeSite, 403)
+	api.request(operator, "PUT", path, `{"status":"suspended"}`, 403)
+	f.exec(`ALTER TABLE subsites ADD CONSTRAINT reject_refund_fixture CHECK (opening_fee_status<>'refunded')`)
+	api.request(operator, "PUT", path, closeSite, 503)
+	var ok bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance=5.44 AND s.status='pending' AND s.opening_fee_status='charged' AND s.opening_fee_refunded_at IS NULL FROM subsites s JOIN users u ON u.id=s.owner_user_id WHERE s.id=$1`, id).Scan(&ok))
+	require.True(t, ok)
+	_, err = cache.GetUserBalance(ctx, owner)
+	require.NoError(t, err)
+	f.exec(`ALTER TABLE subsites DROP CONSTRAINT reject_refund_fixture`)
+	api.request(operator, "PUT", path, closeSite, 200)
+	api.request(operator, "PUT", path, closeSite, 403)
+	_, err = cache.GetUserBalance(ctx, owner)
+	require.ErrorIs(t, err, redis.Nil)
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance=10 AND s.status='closed' AND s.opening_fee_status='refunded' AND s.opening_fee_refunded_at IS NOT NULL FROM subsites s JOIN users u ON u.id=s.owner_user_id WHERE s.id=$1`, id).Scan(&ok))
+	require.True(t, ok)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
+	for _, status := range []string{"pending", "active", "suspended"} {
+		require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name,status,opening_fee_amount,opening_fee_status,opening_fee_charged_at) VALUES($1,'Shop',$2,1.23,'charged',now()) RETURNING id`, owner, status).Scan(&id))
+		done := make(chan error, 2)
+		for range 2 {
+			go func() { done <- sites.SetStatus(ctx, id, "closed") }()
+		}
+		first, second := <-done, <-done
+		if first != nil {
+			first, second = second, first
+		}
+		require.NoError(t, first)
+		require.ErrorIs(t, second, service.ErrSubsiteForbidden)
+		require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance=11.23 AND (s.opening_fee_status='refunded')=$2 FROM subsites s JOIN users u ON u.id=s.owner_user_id WHERE s.id=$1`, id, status == "pending").Scan(&ok))
+		require.True(t, ok, status)
+	}
+}
+
+func TestSubsiteOpeningFeeOwnerDeletionHTTP(t *testing.T) {
+	ctx := t.Context()
+	f := newTeamHTTPFixture(t)
+	api := newCollaborationHTTP(t, f)
+	operator := f.newUser("refund-admin@sites.test.invalid")
+	f.exec(`UPDATE users SET role='admin' WHERE id=$1`, operator)
+	_, err := api.settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{AdminUserID: operator, Language: "en", Phrase: service.AdminComplianceAckPhraseEN})
+	require.NoError(t, err)
+	actor := f.token(operator)
+	const email = "refund-owner@sites.test.invalid"
+	owner := f.newUser(email)
+	f.exec(`INSERT INTO api_keys(key,user_id,name) VALUES ('fixture-paid-owner',$1,'owner')`, owner)
+	f.exec(`UPDATE users SET balance=2 WHERE id=$1`, owner)
+	var site int64
+	require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name,opening_fee_status,opening_fee_amount,opening_fee_charged_at) VALUES ($1,'Paid','charged',4.56,now()) RETURNING id`, owner).Scan(&site))
+	userPath := fmt.Sprintf("/api/v1/admin/users/%d", owner)
+	sitePath := fmt.Sprintf("/api/v1/admin/subsites/%d/status", site)
+	const closeSite = `{"status":"closed"}`
+	assertUser := func(balance string, active bool) {
+		t.Helper()
+		var gotBalance string
+		var userActive, keyActive bool
+		require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance::text,u.deleted_at IS NULL,k.deleted_at IS NULL
+			FROM users u JOIN api_keys k ON k.user_id=u.id WHERE u.id=$1`, owner).Scan(&gotBalance, &userActive, &keyActive))
+		require.Equal(t, balance, strings.TrimRight(strings.TrimRight(gotBalance, "0"), "."))
+		require.Equal(t, active, userActive)
+		require.Equal(t, active, keyActive)
+	}
+	assertSite := func(status, feeStatus string, refunded bool) {
+		t.Helper()
+		var gotStatus, gotFeeStatus string
+		var refundedAt sql.NullTime
+		require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT status,opening_fee_status,opening_fee_refunded_at FROM subsites WHERE id=$1`, site).Scan(&gotStatus, &gotFeeStatus, &refundedAt))
+		require.Equal(t, status, gotStatus)
+		require.Equal(t, feeStatus, gotFeeStatus)
+		require.Equal(t, refunded, refundedAt.Valid)
+	}
+
+	require.Contains(t, api.request(actor, "DELETE", userPath, "", 409), `"reason":"USER_PENDING_SITE_OPENING_FEE"`)
+	assertUser("2", true)
+	assertSite("pending", "charged", false)
+	f.exec(`UPDATE subsites SET opening_fee_charged_at=NULL WHERE id=$1`, site)
+	require.Contains(t, api.request(actor, "DELETE", userPath, "", 409), `"reason":"USER_PENDING_SITE_OPENING_FEE"`)
+	require.Contains(t, api.request(actor, "PUT", sitePath, closeSite, 409), `"reason":"SITE_OPENING_FEE_SNAPSHOT_INVALID"`)
+	assertUser("2", true)
+	assertSite("pending", "charged", false)
+	f.exec(`UPDATE subsites SET opening_fee_charged_at=now() WHERE id=$1`, site)
+
+	// An older release could soft-delete the original wallet before review.
+	f.exec(`UPDATE users SET deleted_at=now() WHERE id=$1`, owner)
+	replacement := f.newUser(email)
+	require.Contains(t, api.request(actor, "PUT", sitePath, closeSite, 409), `"reason":"SITE_OPENING_FEE_WALLET_UNAVAILABLE"`)
+	var untouched bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=0 FROM users WHERE id=$1`, replacement).Scan(&untouched))
+	require.True(t, untouched)
+	assertSite("pending", "charged", false)
+	f.exec(`UPDATE users SET deleted_at=now() WHERE id=$1`, replacement)
+	f.exec(`UPDATE users SET deleted_at=NULL WHERE id=$1`, owner)
+	assertUser("2", true)
+
+	api.request(actor, "PUT", sitePath, closeSite, 200)
+	api.request(actor, "PUT", sitePath, closeSite, 403)
+	assertUser("6.56", true)
+	assertSite("closed", "refunded", true)
+
+	// A failure after the user update must still roll back both records.
+	f.exec(`ALTER TABLE api_keys ADD CONSTRAINT keep_owner_key_fixture CHECK (user_id<>` + fmt.Sprint(owner) + ` OR deleted_at IS NULL)`)
+	api.request(actor, "DELETE", userPath, "", 500)
+	assertUser("6.56", true)
+	f.exec(`ALTER TABLE api_keys DROP CONSTRAINT keep_owner_key_fixture`)
+	api.request(actor, "DELETE", userPath, "", 200)
+	assertUser("6.56", false)
+	assertSite("closed", "refunded", true)
 }
 
 func TestMySitesHTTP(t *testing.T) {
@@ -182,7 +329,7 @@ func TestMySiteDomainsHTTP(t *testing.T) {
 	setResponse(d.Domain, d.VerificationToken, nil)
 	verify(d, owner, 200)
 	require.Equal(t, "verified", list()[0].Status)
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	require.NoError(t, sites.SetStatus(ctx, site.ID, "active"))
 	require.Equal(t, "active", list()[0].Status)
 	second := add("another.example.org", 201)
@@ -218,7 +365,7 @@ func TestMySiteLedgerScopeHTTP(t *testing.T) {
 	api := newCollaborationHTTP(t, f)
 	require.NoError(t, api.settings.SaveCollaborationSettings(ctx, service.CollaborationSettings{SubsitesEnabled: true}))
 	owner := f.newUser("ledger@sites.test.invalid")
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	old, err := sites.Create(ctx, owner, "Archive")
 	require.NoError(t, err)
 	require.NoError(t, sites.SetStatus(ctx, old.ID, "closed"))
@@ -264,7 +411,7 @@ func TestMySiteLedgerScopeHTTP(t *testing.T) {
 func TestMySiteConcurrentUpdates(t *testing.T) {
 	ctx := t.Context()
 	f := newTeamHTTPFixture(t)
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	owner := f.UserID
 	f.exec(`INSERT INTO settings(key,value) VALUES('subsites_enabled','true') ON CONFLICT(key) DO UPDATE SET value='true'`)
 	site, err := sites.Create(ctx, owner, "Shop")

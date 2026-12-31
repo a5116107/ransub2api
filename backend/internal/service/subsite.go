@@ -11,11 +11,13 @@ import (
 )
 
 var (
-	ErrSubsiteDisabled  = infraerrors.ServiceUnavailable("SITE_UNAVAILABLE", "This site is unavailable")
-	ErrSubsiteConflict  = infraerrors.Conflict("SITE_CONFLICT", "Site, domain or price changed. Refresh and retry")
-	ErrSubsiteDNS       = infraerrors.BadRequest("SITE_DNS_UNVERIFIED", "Domain verification record did not match")
-	ErrSubsiteForbidden = infraerrors.Forbidden("SITE_ACCESS_DENIED", "Site or group is unavailable for this operation")
-	ErrSubsiteInvalid   = infraerrors.BadRequest("SITE_INVALID_INPUT", "Invalid site details or pricing")
+	ErrSubsiteDisabled                    = infraerrors.ServiceUnavailable("SITE_UNAVAILABLE", "This site is unavailable")
+	ErrSubsiteConflict                    = infraerrors.Conflict("SITE_CONFLICT", "Site, domain or price changed. Refresh and retry")
+	ErrSubsiteOpeningFeeSnapshotInvalid   = infraerrors.Conflict("SITE_OPENING_FEE_SNAPSHOT_INVALID", "The original charge needs manual reconciliation before the application can be closed.")
+	ErrSubsiteOpeningFeeWalletUnavailable = infraerrors.Conflict("SITE_OPENING_FEE_WALLET_UNAVAILABLE", "The original wallet needs manual reconciliation before the application can be closed.")
+	ErrSubsiteDNS                         = infraerrors.BadRequest("SITE_DNS_UNVERIFIED", "Domain verification record did not match")
+	ErrSubsiteForbidden                   = infraerrors.Forbidden("SITE_ACCESS_DENIED", "Site or group is unavailable for this operation")
+	ErrSubsiteInvalid                     = infraerrors.BadRequest("SITE_INVALID_INPUT", "Invalid site details or pricing")
 )
 
 type Subsite struct {

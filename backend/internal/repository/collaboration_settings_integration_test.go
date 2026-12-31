@@ -42,17 +42,21 @@ func collaborationWithDNS(t *testing.T, f teamHTTPFixture, lookup func(context.C
 	ctx := t.Context()
 	repo := repository.NewSettingRepository(f.Client)
 	settings := service.NewSettingService(repo, &config.Config{})
-	users := service.NewUserService(repository.NewUserRepository(f.Client, f.DB), repo, nil, nil)
+	userRepo := repository.NewUserRepository(f.Client, f.DB)
+	users := service.NewUserService(userRepo, repo, nil, nil)
+	keys := repository.NewAPIKeyRepository(f.Client, f.DB)
+	adminUsers := service.NewAdminService(nil, userRepo, nil, nil, nil, keys, nil, nil, nil, nil, nil, nil, nil, f.Client, settings, nil, nil, nil, nil, nil, nil, nil, nil)
 	audit := service.NewAuditLogService(repository.NewAuditLogRepository(f.DB), nil)
 	audit.StartWriter()
 	t.Cleanup(audit.Stop)
 	router := gin.New()
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	aff := service.NewAffiliateService(repository.NewAffiliateRepository(f.Client, f.DB), settings, nil, nil)
 	h := &handler.Handlers{User: handler.NewUserHandler(users, f.auth, nil, nil, aff, nil), MySites: handler.NewSubsiteHandler(sites, "https://main.example.org", lookup), Admin: &handler.AdminHandlers{
 		Affiliate: admin.NewAffiliateHandler(aff, nil),
 		Setting:   admin.NewSettingHandler(settings, nil, nil, nil, nil, nil, nil),
 		Subsite:   admin.NewSubsiteHandler(sites),
+		User:      admin.NewUserHandler(adminUsers, nil, nil, nil, nil, users, settings),
 	}}
 	h.Admin.Setting.SetStepUpDeps(f.factors, users)
 	routes.RegisterAdminRoutes(router.Group("/api/v1"), h, middleware.NewAdminAuthMiddleware(f.auth, users, settings, audit),
@@ -76,7 +80,7 @@ func collaborationWithDNS(t *testing.T, f teamHTTPFixture, lookup func(context.C
 		data, err := io.ReadAll(res.Body)
 		require.NoError(t, err)
 		require.Equal(t, want, res.StatusCode, string(data))
-		if (want == 200 || want == 201) && (strings.HasPrefix(path, "/api/v1/admin/") || strings.HasPrefix(path, "/api/v1/my-sites") || req.URL.Path == "/api/v1/user/aff" || strings.HasPrefix(path, "/api/v1/user/aff/")) {
+		if (want == 200 || want == 201) && ((strings.HasPrefix(path, "/api/v1/admin/") && !strings.HasPrefix(path, "/api/v1/admin/users/")) || strings.HasPrefix(path, "/api/v1/my-sites") || req.URL.Path == "/api/v1/user/aff" || strings.HasPrefix(path, "/api/v1/user/aff/")) {
 			require.Equal(t, "private, no-store", res.Header.Get("Cache-Control"))
 		}
 		return string(data)
@@ -374,7 +378,7 @@ func TestAdminSubsitePricingHTTP(t *testing.T) {
 func TestSubsiteSettlementConcurrency(t *testing.T) {
 	ctx := t.Context()
 	f := newTeamHTTPFixture(t)
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	owner := f.newUser("settlement-owner@test.invalid")
 	var id, other int64
 	addSite := func(status string, dst *int64) {
@@ -461,7 +465,7 @@ func waitForCollaborationBlocker(t *testing.T, f teamHTTPFixture, pid int) {
 func TestSubsitePriceWaitsForClosure(t *testing.T) {
 	ctx := t.Context()
 	f := newTeamHTTPFixture(t)
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	g := &service.Group{Name: "site-price", Platform: service.PlatformAnthropic, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}
 	require.NoError(t, repository.NewGroupRepository(f.Client, f.DB).Create(ctx, g))
 	var id int64
@@ -488,7 +492,7 @@ func TestSubsitePriceWaitsForClosure(t *testing.T) {
 func TestSubsiteSettlementLimit(t *testing.T) {
 	ctx := t.Context()
 	f := newTeamHTTPFixture(t)
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	var id int64
 	require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name) VALUES ($1,'fixture') RETURNING id`, f.UserID).Scan(&id))
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

@@ -519,13 +519,22 @@ func (r *userRepository) deleteUser(ctx context.Context, exec *dbent.Client, id 
 		if err := lockPersonalWallet(ctx, exec, id); err != nil {
 			return err
 		}
-		rows, err := exec.QueryContext(ctx, personalSpendingFunds+` SELECT 1 FROM funds WHERE blocked OR pending>0`, id)
+		rows, err := exec.QueryContext(ctx, personalSpendingFunds+` SELECT blocked OR pending>0,
+			EXISTS (SELECT FROM subsites WHERE owner_user_id=$1 AND status='pending' AND opening_fee_status='charged') FROM funds`, id)
 		if err != nil {
 			return err
 		}
-		pending := rows.Next()
-		if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		var pending, pendingOpeningFee bool
+		if rows.Next() {
+			err = rows.Scan(&pending, &pendingOpeningFee)
+		} else if rows.Err() == nil {
+			err = sql.ErrNoRows
+		}
+		if err = errors.Join(err, rows.Err(), rows.Close()); err != nil {
 			return err
+		}
+		if pendingOpeningFee {
+			return infraerrors.Conflict("USER_PENDING_SITE_OPENING_FEE", "Review the paid site application before deleting its owner.")
 		}
 		if pending {
 			return infraerrors.Conflict("USER_PENDING_BILLING", "User has pending balance settlements. Retry after settlement.")

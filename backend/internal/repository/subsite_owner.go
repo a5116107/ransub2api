@@ -95,6 +95,16 @@ func (r *subsiteRepository) Create(ctx context.Context, owner int64, name string
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// This name-only application has no fee confirmation. Serialize it with
+	// price changes and never open a paid site for free or silently debit it.
+	var free bool
+	err = tx.QueryRowContext(ctx, `SELECT btrim(value) ~ '^0+([.]0+)?$' OR btrim(value)='' FROM settings WHERE key='subsite_opening_fee' FOR SHARE`).Scan(&free)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !free) {
+		return nil, service.ErrSubsiteConflict
+	}
+	if err != nil {
+		return nil, subsiteError(err)
+	}
 	site, err := scanSubsite(tx.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name) VALUES($1,$2) RETURNING `+subsiteColumns, owner, input.SiteName))
 	if err != nil {
 		return nil, err
