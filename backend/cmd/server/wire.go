@@ -178,6 +178,14 @@ func provideCleanup(
 				return
 			}
 		}
+		// Recovery uses regional admission through the response close and
+		// may still have a mutation lease to return to the database.
+		if geminiCachedContent != nil {
+			if err := stopRegionalWorker(ctx, geminiCachedContent.Stop); err != nil {
+				log.Printf("[Cleanup] Gemini cache recovery join failed; dependencies retained: %v", err)
+				return
+			}
+		}
 		// Internal video requests dispatch back into application services.
 		// Join them before stopping the dependencies used by those handlers.
 		if concurrencyService != nil {
@@ -343,12 +351,6 @@ func provideCleanup(
 			{"IdempotencyCleanupService", func() error {
 				if idempotencyCleanup != nil {
 					idempotencyCleanup.Stop()
-				}
-				return nil
-			}},
-			{"GeminiCachedContentService", func() error {
-				if geminiCachedContent != nil {
-					geminiCachedContent.Stop()
 				}
 				return nil
 			}},

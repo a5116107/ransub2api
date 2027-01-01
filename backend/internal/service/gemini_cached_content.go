@@ -671,6 +671,7 @@ type GeminiCachedContentService struct {
 	startOnce sync.Once
 	stopOnce  sync.Once
 	stopCh    chan struct{}
+	recovery  sync.WaitGroup
 }
 
 func NewGeminiCachedContentService(repo GeminiCachedContentRepository, compat *GeminiMessagesCompatService, cfg *config.Config) *GeminiCachedContentService {
@@ -682,15 +683,18 @@ func (s *GeminiCachedContentService) Start() {
 	if s == nil || s.repo == nil {
 		return
 	}
-	s.startOnce.Do(func() { go s.runMutationRecovery() })
+	s.startOnce.Do(func() { s.recovery.Go(s.runMutationRecovery) })
 }
 
-// Stop 停止后台回滚恢复。
+// Stop 停止扫描并等待当前恢复退出；已发出的修改仍需按原租约收尾。
 func (s *GeminiCachedContentService) Stop() {
-	if s == nil {
+	if s == nil || s.stopCh == nil {
 		return
 	}
+	// Finish a concurrent Start or prevent a later one before waiting.
+	s.startOnce.Do(func() {})
 	s.stopOnce.Do(func() { close(s.stopCh) })
+	s.recovery.Wait()
 }
 
 func (s *GeminiCachedContentService) runMutationRecovery() {
@@ -963,6 +967,12 @@ func (s *GeminiCachedContentService) ReleaseMutation(ctx context.Context, m *Gem
 
 // RecoverStaleMutations 恢复一批租约已过期的修改意图，返回完成恢复的数量。
 func (s *GeminiCachedContentService) RecoverStaleMutations(ctx context.Context) (int, error) {
+	// The tick and the stop signal can become ready together.
+	select {
+	case <-s.stopCh:
+		return 0, nil
+	default:
+	}
 	listCtx, cancel := context.WithTimeout(ctx, geminiCachedContentMutationRecoveryTimeout)
 	ids, err := s.repo.ListStaleMutations(listCtx, geminiCachedContentMutationRecoveryBatch)
 	cancel()

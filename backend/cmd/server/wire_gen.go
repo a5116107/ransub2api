@@ -612,6 +612,13 @@ func provideCleanup(
 			}
 		}
 
+		if geminiCachedContent != nil {
+			if err := stopRegionalWorker(ctx, geminiCachedContent.Stop); err != nil {
+				log.Printf("[Cleanup] Gemini cache recovery join failed; dependencies retained: %v", err)
+				return
+			}
+		}
+
 		if concurrencyService != nil {
 			if err := stopRegionalWorker(ctx, concurrencyService.StopAPIKeyQueue); err != nil {
 				log.Printf("[Cleanup] Concurrency join failed; dependencies retained: %v", err)
@@ -774,12 +781,6 @@ func provideCleanup(
 			{"IdempotencyCleanupService", func() error {
 				if idempotencyCleanup != nil {
 					idempotencyCleanup.Stop()
-				}
-				return nil
-			}},
-			{"GeminiCachedContentService", func() error {
-				if geminiCachedContent != nil {
-					geminiCachedContent.Stop()
 				}
 				return nil
 			}},
