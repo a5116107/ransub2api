@@ -146,12 +146,18 @@ CREATE CONSTRAINT TRIGGER reject_review_schedulable AFTER UPDATE ON accounts DEF
 		}
 	})
 	t.Run("删除提交后立即清缓存且失败保留缓存", func(t *testing.T) {
-		_, err := db.Exec(`CREATE TABLE scheduled_test_plans(account_id BIGINT);
+		for _, filename := range []string{"334_scheduler_outbox_retries.sql", "439_upstream_pools.sql"} {
+			ddl, err := os.ReadFile(filepath.Join("..", "..", "migrations", filename))
+			require.NoError(t, err)
+			_, err = db.Exec(string(ddl))
+			require.NoError(t, err)
+		}
+		_, err := db.Exec(`CREATE TABLE scheduled_test_plans(id BIGSERIAL PRIMARY KEY,account_id BIGINT);
   CREATE FUNCTION reject_review_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '模拟提交失败'; RETURN NULL; END $$;
   CREATE CONSTRAINT TRIGGER reject_review_delete AFTER UPDATE ON accounts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.name='删除回滚' AND NEW.deleted_at IS NOT NULL) EXECUTE FUNCTION reject_review_delete();`)
 		require.NoError(t, err)
 		deleteCtx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.delete"}, GroupIDs: []int64{a.ID}, AccountTypes: []string{"apikey"}}}}})
-		for _, name := range []string{"删除回滚", "删除成功"} {
+		for _, name := range []string{"池绑定", "删除回滚", "删除成功"} {
 			created, err := admin.CreateAccount(context.Background(), &service.CreateAccountInput{Name: name, Platform: "openai", Type: "apikey", Credentials: map[string]any{"api_key": "test"}, GroupIDs: []int64{a.ID}, Concurrency: 1, Priority: 1})
 			require.NoError(t, err)
 			cache.accounts[created.ID] = created
@@ -159,6 +165,18 @@ CREATE CONSTRAINT TRIGGER reject_review_schedulable AFTER UPDATE ON accounts DEF
 				var deleted bool
 				require.NoError(t, db.QueryRow(`SELECT deleted_at IS NOT NULL FROM accounts WHERE id=$1`, id).Scan(&deleted))
 				require.True(t, deleted, "缓存只能在提交后删除")
+			}
+			if name == "池绑定" {
+				_, err = db.Exec(`UPDATE accounts SET extra='{"upstream_pool_id":1}' WHERE id=$1`, created.ID)
+				require.NoError(t, err)
+				_, err = scoped.ScopedAdminWrite(deleteCtx, created.ID, "accounts.delete", nil, nil)
+				require.ErrorIs(t, err, service.ErrUpstreamPoolAccountBound)
+				_, err = db.Exec(`UPDATE account_groups SET group_id=$2 WHERE account_id=$1`, created.ID, b.ID)
+				require.NoError(t, err)
+				_, err = scoped.ScopedAdminWrite(deleteCtx, created.ID, "accounts.delete", nil, nil)
+				require.Equal(t, "SCOPED_ACCOUNT_NOT_FOUND", infraerrors.Reason(err))
+				require.Contains(t, cache.accounts, created.ID)
+				continue
 			}
 			_, err = scoped.ScopedAdminWrite(deleteCtx, created.ID, "accounts.delete", nil, nil)
 			if name == "删除回滚" {

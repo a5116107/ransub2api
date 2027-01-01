@@ -10,6 +10,7 @@ import (
 )
 
 var (
+	ErrAccountDeleteBusy     = infraerrors.Conflict("ACCOUNT_DELETE_BUSY", "This account or its test plan is being updated. Try deleting again shortly.")
 	ErrAccountUpdateConflict = infraerrors.Conflict("ACCOUNT_UPDATE_CONFLICT", "account changed during group sync; retry the sync")
 	ErrAccountNotFound       = infraerrors.NotFound("ACCOUNT_NOT_FOUND", "account not found")
 	ErrAccountNilInput       = infraerrors.BadRequest("ACCOUNT_NIL_INPUT", "account input cannot be nil")
@@ -516,9 +517,7 @@ func (s *AccountService) Delete(ctx context.Context, id int64) error {
 		return ErrAccountNotFound
 	}
 
-	// 注意:此处不级联删除 spark 影子账号。当前唯一的后台删除入口走 AdminService.DeleteAccount
-	// (已 ListShadowsByParent 先删影子再删母)。本方法目前无删除调用方;若未来有调用方经此
-	// 删除母账号,需在此补级联,否则会留下孤儿影子(外审第6轮 P3:当前不可达,记为残留)。
+	// Single-account deletion rejects a live shadow; only the admin transaction cascades.
 	if err := s.accountRepo.Delete(ctx, id); err != nil {
 		return fmt.Errorf("delete account: %w", err)
 	}

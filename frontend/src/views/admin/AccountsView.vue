@@ -700,7 +700,7 @@ import { fetchAllAccountIds } from '@/utils/accountSelection'
 import { buildGrokUsageRefreshKey, buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { blockedUpstreamQuote, readBillingProbe } from '@/utils/upstreamBillingProbe'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
@@ -2363,26 +2363,40 @@ const toggleSelectAllVisible = (event: Event) => {
   const target = event.target as HTMLInputElement
   toggleVisible(target.checked)
 }
+const deleteReason = (error: unknown) => {
+  switch (extractApiErrorCode(error)) {
+    case 'UPSTREAM_POOL_ACCOUNT_BOUND': return t('admin.accounts.deletePoolBound')
+    case 'ACCOUNT_DELETE_BUSY': return t('admin.accounts.deleteBusy')
+    case 'OBSERVER_SCOPE_FORBIDDEN': return t('admin.accounts.deleteOutsideScope')
+    default: return ''
+  }
+}
+const reloadAfterDelete = async () => {
+  try {
+    await reload()
+  } catch {
+    appStore.showError(t('admin.accounts.deleteRefreshFailed'))
+  }
+}
 const handleBulkDelete = async () => {
   const accountIds = [...selIds.value]
   if (!confirm(t('admin.accounts.bulkActions.confirmDelete', { count: accountIds.length }))) return
   try {
     const result = await adminAPI.accounts.batchDelete(accountIds)
     if (result.failed > 0) {
-      appStore.showError(t('admin.accounts.bulkActions.partialSuccess', {
-        success: result.success,
-        failed: result.failed
-      }))
+      const summary = t('admin.accounts.bulkActions.partialSuccess', { success: result.success, failed: result.failed })
+      const reasons = new Set(result.errors?.map(deleteReason).filter(Boolean))
+      appStore.showError([summary, ...reasons].join(' '))
       setSelectedIds(result.failed_ids?.length ? result.failed_ids : accountIds)
     } else {
       appStore.showSuccess(t('admin.accounts.bulkActions.deleteSuccess', { count: result.success }))
       clearSelection()
     }
-    await reload()
   } catch (error) {
-    console.error('Failed to bulk delete accounts:', error)
-    appStore.showError(String(error))
+    appStore.showError(deleteReason(error) || t('admin.accounts.bulkDeleteFailed'))
+    return
   }
+  await reloadAfterDelete()
 }
 const handleBulkResetStatus = async () => {
   if (!confirm(t('common.confirm'))) return
@@ -3087,7 +3101,19 @@ const confirmCreateSparkShadow = async () => {
   }
 }
 const handleDelete = (a: Account) => { deletingAcc.value = a; showDeleteDialog.value = true }
-const confirmDelete = async () => { if(!deletingAcc.value) return; try { await adminAPI.accounts.delete(deletingAcc.value.id); showDeleteDialog.value = false; deletingAcc.value = null; reload() } catch (error) { console.error('Failed to delete account:', error) } }
+const confirmDelete = async () => {
+  const account = deletingAcc.value
+  if (!account) return
+  showDeleteDialog.value = false
+  deletingAcc.value = null
+  try {
+    await adminAPI.accounts.delete(account.id)
+  } catch (error) {
+    appStore.showError(deleteReason(error) || t('admin.accounts.deleteFailed'))
+    return
+  }
+  await reloadAfterDelete()
+}
 const handleToggleSchedulable = (a: Account) => checkSwitch([a.id], !a.schedulable, 'single')
 const handleShowTempUnsched = (a: Account) => { tempUnschedAcc.value = a; showTempUnsched.value = true }
 const handleTempUnschedReset = async (updated: Account) => {

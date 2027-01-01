@@ -140,11 +140,12 @@ type PoolSettings struct {
 }
 
 var (
-	ErrUpstreamPoolUnavailable = infraerrors.ServiceUnavailable("UPSTREAM_POOL_UNAVAILABLE", "Upstream pool storage or capacity authority unavailable")
-	ErrUpstreamPoolNotFound    = infraerrors.NotFound("UPSTREAM_POOL_NOT_FOUND", "Upstream pool not found")
-	ErrUpstreamPoolConflict    = infraerrors.Conflict("UPSTREAM_POOL_CONFLICT", "Pool settings or account bindings changed; reload the pool")
-	ErrUpstreamPoolNameExists  = infraerrors.Conflict("UPSTREAM_POOL_NAME_EXISTS", "Another pool already uses this name")
-	ErrUpstreamPoolBusy        = infraerrors.Conflict("UPSTREAM_POOL_BUSY", "Wait until the current requests finish before lowering the limit")
+	ErrUpstreamPoolUnavailable  = infraerrors.ServiceUnavailable("UPSTREAM_POOL_UNAVAILABLE", "Upstream pool storage or capacity authority unavailable")
+	ErrUpstreamPoolNotFound     = infraerrors.NotFound("UPSTREAM_POOL_NOT_FOUND", "Upstream pool not found")
+	ErrUpstreamPoolConflict     = infraerrors.Conflict("UPSTREAM_POOL_CONFLICT", "Pool settings or account bindings changed; reload the pool")
+	ErrUpstreamPoolNameExists   = infraerrors.Conflict("UPSTREAM_POOL_NAME_EXISTS", "Another pool already uses this name")
+	ErrUpstreamPoolAccountBound = infraerrors.Conflict("UPSTREAM_POOL_ACCOUNT_BOUND", "Remove the account or its linked Spark account from the upstream pool before deleting it")
+	ErrUpstreamPoolBusy         = infraerrors.Conflict("UPSTREAM_POOL_BUSY", "Wait until the current requests finish before lowering the limit")
 )
 
 func (s *UpstreamBillingProbeService) UpdatePoolSettings(ctx context.Context, slots *ConcurrencyService, id int64, in PoolSettings) (PoolSettings, error) {

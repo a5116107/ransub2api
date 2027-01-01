@@ -113,13 +113,13 @@ func (c *codexOrderedSchedulerCache) SetAccount(ctx context.Context, a *Account)
 }
 
 func (c *codexOrderedSchedulerCache) SetSnapshot(ctx context.Context, b SchedulerBucket, t SchedulerBucketWriteToken, accounts []Account) error {
-	return c.withLatestSnapshotAccounts(ctx, b, accounts, func(fresh []Account) error {
+	return c.withLatestSnapshotAccounts(ctx, b, schedulerMemberIDs(accounts), func(fresh []Account) error {
 		return c.SchedulerCache.SetSnapshot(ctx, b, t, fresh)
 	})
 }
 func (c *codexOrderedSchedulerCache) SetSnapshotAndReturnAccountIDs(ctx context.Context, b SchedulerBucket, t SchedulerBucketWriteToken, accounts []Account) ([]int64, error) {
 	var ids []int64
-	err := c.withLatestSnapshotAccounts(ctx, b, accounts, func(fresh []Account) error {
+	err := c.withLatestSnapshotAccounts(ctx, b, schedulerMemberIDs(accounts), func(fresh []Account) error {
 		if writer, ok := c.SchedulerCache.(schedulerSnapshotAccountIDWriter); ok {
 			var err error
 			ids, err = writer.SetSnapshotAndReturnAccountIDs(ctx, b, t, fresh)
@@ -128,31 +128,33 @@ func (c *codexOrderedSchedulerCache) SetSnapshotAndReturnAccountIDs(ctx context.
 		if err := c.SchedulerCache.SetSnapshot(ctx, b, t, fresh); err != nil {
 			return err
 		}
-		for _, a := range fresh {
-			ids = append(ids, a.ID)
-		}
+		ids = schedulerMemberIDs(fresh)
 		return nil
 	})
 	return ids, err
+}
+
+func schedulerMemberIDs(accounts []Account) []int64 {
+	ids := make([]int64, len(accounts))
+	for i := range accounts {
+		ids[i] = accounts[i].ID
+	}
+	return ids
 }
 
 // A rebuild's initial query can precede a committed disable, credential edit or
 // BPS/quality change. Unlike request feedback, it has no runtime fields to merge:
 // publish the complete row read under the shared account fence, in input order.
 // Keep this separate from SetAccount's request-feedback merge contract.
-func (c *codexOrderedSchedulerCache) withLatestSnapshotAccounts(ctx context.Context, b SchedulerBucket, accounts []Account, publish func([]Account) error) error {
-	ids := make([]int64, 0, len(accounts))
-	for _, account := range accounts {
-		ids = append(ids, account.ID)
-	}
+func (c *codexOrderedSchedulerCache) withLatestSnapshotAccounts(ctx context.Context, b SchedulerBucket, ids []int64, publish func([]Account) error) error {
 	return c.source.WithLatestSchedulerAccounts(ctx, ids, func(fresh []Account) error {
 		byID := make(map[int64]Account, len(fresh))
 		for _, account := range fresh {
 			byID[account.ID] = account
 		}
-		ordered := make([]Account, 0, len(accounts))
-		for _, account := range accounts {
-			if current, exists := byID[account.ID]; exists {
+		ordered := make([]Account, 0, len(ids))
+		for _, id := range ids {
+			if current, exists := byID[id]; exists {
 				ordered = append(ordered, current)
 			}
 		}
@@ -164,8 +166,12 @@ func (c *codexOrderedSchedulerCache) withLatestSnapshotAccounts(ctx context.Cont
 }
 
 func (c *codexOrderedSchedulerCache) SetSnapshotByAccountIDs(ctx context.Context, b SchedulerBucket, t SchedulerBucketWriteToken, ids []int64) error {
-	if writer, ok := c.SchedulerCache.(schedulerSnapshotAccountIDWriter); ok {
-		return writer.SetSnapshotByAccountIDs(ctx, b, t, ids)
-	}
-	return c.source.WithLatestSchedulerAccounts(ctx, ids, func(fresh []Account) error { return c.SchedulerCache.SetSnapshot(ctx, b, t, fresh) })
+	// A deletion may have completed between the first bucket and this one.
+	// Reuse the encoded metadata, not an unfenced list of old members.
+	return c.withLatestSnapshotAccounts(ctx, b, ids, func(fresh []Account) error {
+		if writer, ok := c.SchedulerCache.(schedulerSnapshotAccountIDWriter); ok {
+			return writer.SetSnapshotByAccountIDs(ctx, b, t, schedulerMemberIDs(fresh))
+		}
+		return c.SchedulerCache.SetSnapshot(ctx, b, t, fresh)
+	})
 }

@@ -52,7 +52,7 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 	}
 	accounts := make([]service.Account, 0, len(rows))
 	for _, row := range rows {
-		groups, e := r.loadAccountGroupIDs(ctx, row.ID)
+		groups, e := loadAccountGroupIDs(ctx, r.client, row.ID)
 		if e != nil {
 			return nil, 0, e
 		}
@@ -74,13 +74,10 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 	return accounts, int64(total), nil
 }
 
-// ScopedAdminCommitted 提交后按实际操作删除或更新缓存，避免对已删除账户读取快照。
-func (r *accountRepository) ScopedAdminCommitted(ctx context.Context, id int64, deleted bool) {
-	if deleted {
-		r.deleteSchedulerAccountSnapshot(ctx, id)
-		return
-	}
-	r.syncSchedulerAccountSnapshot(ctx, id)
+// ScopedAdminCommitted publishes the current row (or its removal) under the
+// same lock as late snapshots. The transaction has already committed.
+func (r *accountRepository) ScopedAdminCommitted(ctx context.Context, id int64) {
+	r.syncSchedulerAccountSnapshotDetached(ctx, id)
 }
 
 // scopedAdminAccountPredicates 保证读取和导入候选查询使用相同的范围语义。

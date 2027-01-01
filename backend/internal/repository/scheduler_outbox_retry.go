@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -84,7 +85,10 @@ func (r *schedulerOutboxRepository) ClaimOutboxRetry(ctx context.Context, lease 
 		retry.Event.GroupID = &groupID.Int64
 	}
 	if len(payloadRaw) > 0 {
-		if err := json.Unmarshal(payloadRaw, &retry.Event.Payload); err != nil {
+		// Group IDs in deletion events, like account IDs, can exceed 2^53.
+		decoder := json.NewDecoder(bytes.NewReader(payloadRaw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&retry.Event.Payload); err != nil {
 			return nil, fmt.Errorf("decode scheduler retry event %d: %w", retry.Event.ID, err)
 		}
 	}

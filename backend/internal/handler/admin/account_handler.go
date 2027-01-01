@@ -32,6 +32,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/sync/errgroup"
@@ -2088,6 +2089,7 @@ func (h *AccountHandler) BatchDelete(c *gin.Context) {
 	type deleteError struct {
 		AccountID int64  `json:"account_id"`
 		Error     string `json:"error"`
+		Reason    string `json:"reason,omitempty"`
 	}
 
 	requestedIDs := make(map[int64]struct{}, len(accountIDs))
@@ -2162,13 +2164,16 @@ func (h *AccountHandler) BatchDelete(c *gin.Context) {
 			defer mu.Unlock()
 			affectedIDs := append([]int64{accountID}, dependentIDs[accountID]...)
 			if err != nil {
-				for _, affectedID := range affectedIDs {
-					failedIDs = append(failedIDs, affectedID)
-					errorsByAccount = append(errorsByAccount, deleteError{
-						AccountID: affectedID,
-						Error:     err.Error(),
-					})
+				status, detail := infraerrors.ToHTTP(err)
+				message, reason := detail.Message, detail.Reason
+				if status >= http.StatusInternalServerError {
+					log.Printf("[ERROR] batch delete account %d: %s", accountID, logredact.RedactText(err.Error()))
+					message, reason = "delete failed", ""
 				}
+				for _, affectedID := range affectedIDs {
+					errorsByAccount = append(errorsByAccount, deleteError{AccountID: affectedID, Error: message, Reason: reason})
+				}
+				failedIDs = append(failedIDs, affectedIDs...)
 				return nil
 			}
 			successIDs = append(successIDs, affectedIDs...)

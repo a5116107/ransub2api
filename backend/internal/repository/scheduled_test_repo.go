@@ -62,12 +62,16 @@ func insertScheduledTestPlanRow(ctx context.Context, q *sql.Tx, plan *service.Sc
 	if err := validateQualityGroupReferences(ctx, q, plan.PelicanConfig); err != nil {
 		return nil, err
 	}
+	// The FK alone accepts a soft-deleted account. Recheck the live row on
+	// the same statement, waiting for any concurrent deletion to finish.
 	row := q.QueryRowContext(ctx, `
 		INSERT INTO scheduled_test_plans (account_id, model_id, cron_expression, enabled, max_results, auto_recover, next_run_at, created_at, updated_at, pelican_config)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW(), $8)
+		SELECT id, $2, $3, $4, $5, $6, $7, NOW(), NOW(), $8
+		FROM accounts WHERE id=$1 AND deleted_at IS NULL FOR KEY SHARE
 		RETURNING id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at, pelican_config, running_until
 	`, plan.AccountID, plan.ModelID, plan.CronExpression, plan.Enabled, plan.MaxResults, plan.AutoRecover, plan.NextRunAt, marshalPelicanConfig(plan.PelicanConfig))
-	return scanPlan(row)
+	created, err := scanPlan(row)
+	return created, translatePersistenceError(err, service.ErrAccountNotFound, nil)
 }
 
 func (r *scheduledTestPlanRepository) GetByID(ctx context.Context, id int64) (*service.ScheduledTestPlan, error) {

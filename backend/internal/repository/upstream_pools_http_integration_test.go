@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
@@ -268,13 +269,435 @@ func (r *poolSettingsReader) GetByID(ctx context.Context, id int64) (*service.Ac
 	return a, err
 }
 
+func poolAdminHTTP(t *testing.T, db *sql.DB, client *dbent.Client, scheduler service.SchedulerCache) (func(service.ConcurrencyCache) *gin.Engine, string) {
+	t.Helper()
+	ctx := t.Context()
+	var uid int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role) VALUES ('pool-settings@test.invalid','fixture','admin') RETURNING id`).Scan(&uid))
+	userRepo := repository.NewUserRepository(client, db)
+	user, err := userRepo.GetByID(ctx, uid)
+	require.NoError(t, err)
+	cfg := &config.Config{JWT: config.JWTConfig{Secret: "pool-settings-isolated-test", ExpireHour: 1}}
+	auth := service.NewAuthService(client, userRepo, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	token, err := auth.GenerateToken(ctx, user)
+	require.NoError(t, err)
+	repo := repository.NewAdminAccountRepository(client, db, scheduler)
+	management := service.NewAdminService(cfg, userRepo, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	probe := service.NewUpstreamBillingProbeService(repo, nil, nil)
+	probe.SetLeaderLock(nil, db)
+	t.Cleanup(probe.Stop)
+	newRouter := func(cache service.ConcurrencyCache) *gin.Engine {
+		concurrency := service.NewConcurrencyService(cache)
+		t.Cleanup(concurrency.StopAPIKeyQueue)
+		accounts := admin.NewAccountHandler(management, nil, nil, nil, nil, nil, nil, nil, nil, concurrency, nil, nil, nil, nil)
+		accounts.SetUpstreamBillingProbeService(probe)
+		router := gin.New()
+		routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: accounts}}, middleware.NewAdminAuthMiddleware(auth, service.NewUserService(userRepo, nil, nil, nil), nil, nil), middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), nil, nil, nil)
+		return router
+	}
+	return newRouter, token
+}
+
+func waitPoolLock(t *testing.T, ctx context.Context, db *sql.DB, blocker int, query string) int {
+	t.Helper()
+	var waiting int
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		err := db.QueryRowContext(ctx, `SELECT COALESCE(min(pid),0) FROM pg_stat_activity
+ WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE $2 AND $1=ANY(pg_blocking_pids(pid))`, blocker, query).Scan(&waiting)
+		assert.NoError(c, err)
+		assert.Positive(c, waiting)
+	}, 5*time.Second, 10*time.Millisecond)
+	return waiting
+}
+
+func TestUpstreamPoolAccountDeleteHTTP(t *testing.T) {
+	db, client := repository.UpstreamChannelsTestDatabase(t)
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	clients, _ := repository.SharedConcurrencyRedisClients(t, 1)
+	cache := repository.NewSchedulerCache(clients[0])
+	newRouter, token := poolAdminHTTP(t, db, client, cache)
+	router := newRouter(repository.NewConcurrencyCache(clients[0], 15, 30))
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, method, "/api/v1/admin/accounts/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	var group int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ('pool-delete','openai') RETURNING id`).Scan(&group))
+	create := func(name, extra string, parent *int64) int64 {
+		t.Helper()
+		var id int64
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,extra,parent_account_id,quota_dimension)
+ VALUES ($1,'openai','oauth',$2::jsonb,$3,CASE WHEN $3::bigint IS NULL THEN 'global' ELSE 'spark' END) RETURNING id`, name, extra, parent).Scan(&id))
+		_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id,priority,created_at) VALUES($1,$2,1,NOW())`, id, group)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled) VALUES($1,'delete-check','0 * * * *',false)`, id)
+		require.NoError(t, err)
+		require.NoError(t, cache.SetAccount(ctx, &service.Account{ID: id, Name: name}))
+		return id
+	}
+	check := func(id int64, deleted bool) {
+		t.Helper()
+		var gone, grouped, planned, published bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT deleted_at IS NOT NULL,
+ EXISTS(SELECT 1 FROM account_groups WHERE account_id=$1), EXISTS(SELECT 1 FROM scheduled_test_plans WHERE account_id=$1),
+ EXISTS(SELECT 1 FROM scheduler_outbox_retries WHERE account_id=$1 AND event_type='account_changed'
+ AND payload->'group_ids'=jsonb_build_array($2::bigint)) FROM accounts WHERE id=$1`, id, group).Scan(&gone, &grouped, &planned, &published))
+		require.Equal(t, []bool{deleted, !deleted, !deleted, deleted}, []bool{gone, grouped, planned, published}, "account %d", id)
+		a, err := cache.GetAccount(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, deleted, a == nil, "only committed deletions evict the snapshot for %d", id)
+	}
+	parent := create("parent", `{"upstream_pool_id":null}`, nil)
+	shadow := create("shadow", `{}`, &parent)
+	bound := create("bound", `{"upstream_pool_id":12,"upstream_pool_concurrency":2}`, nil)
+	partial := create("partial", `{"upstream_pool_concurrency":0}`, nil)
+	docOnly := create("document", `{}`, nil)
+	legacy := create("document-text-id", `{}`, nil)
+	independent := create("quote", `{"upstream_pool_quote":0.12}`, nil)
+	_, err := db.ExecContext(ctx, `INSERT INTO upstream_pools(id,name,config) VALUES (12,'linked',
+ jsonb_build_object('lines',jsonb_build_array(jsonb_build_object('account_id',$1::bigint),jsonb_build_object('account_id',$2::bigint),jsonb_build_object('account_id',$3::bigint::text))))`, bound, docOnly, legacy)
+	require.NoError(t, err)
+	for _, id := range []int64{parent, bound, partial, docOnly, legacy} {
+		w := request("DELETE", fmt.Sprint(id), "")
+		require.Equal(t, 409, w.Code, w.Body.String())
+		require.Contains(t, w.Body.String(), "UPSTREAM_POOL_ACCOUNT_BOUND")
+		check(id, false)
+	}
+	check(shadow, false)
+	// A quality operation locks its plan before the account. Neither a
+	// rejected family nor a currently busy plan may block the delete path.
+	db.SetMaxOpenConns(3)
+	plan, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = plan.Rollback() }()
+	_, err = plan.ExecContext(ctx, `SELECT id FROM scheduled_test_plans WHERE account_id IN ($1,$2) FOR UPDATE`, shadow, independent)
+	require.NoError(t, err)
+	for id, reason := range map[int64]string{parent: "UPSTREAM_POOL_ACCOUNT_BOUND", independent: "ACCOUNT_DELETE_BUSY"} {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- request("DELETE", fmt.Sprint(id), "") }()
+		select {
+		case w := <-done:
+			require.Equal(t, 409, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), reason)
+		case <-time.After(2 * time.Second):
+			_ = plan.Rollback()
+			<-done
+			t.Fatalf("account %d waited behind the quality plan", id)
+		}
+		check(id, false)
+	}
+	require.NoError(t, plan.Rollback())
+	db.SetMaxOpenConns(1)
+	w := request("POST", "batch-delete", fmt.Sprintf(`{"account_ids":[%d,%d,%d,%d]}`, shadow, parent, bound, independent))
+	require.Equal(t, 200, w.Code, w.Body.String())
+	var result struct {
+		Data struct {
+			Success []int64 `json:"success_ids"`
+			Failed  []int64 `json:"failed_ids"`
+			Errors  []struct {
+				AccountID int64  `json:"account_id"`
+				Reason    string `json:"reason"`
+				Error     string `json:"error"`
+			} `json:"errors"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+	require.Equal(t, []int64{independent}, result.Data.Success)
+	require.Equal(t, []int64{parent, shadow, bound}, result.Data.Failed)
+	require.Len(t, result.Data.Errors, 3)
+	for i, failure := range result.Data.Errors {
+		require.Equal(t, result.Data.Failed[i], failure.AccountID)
+		require.Equal(t, "UPSTREAM_POOL_ACCOUNT_BOUND", failure.Reason)
+		require.NotContains(t, failure.Error, "cascade delete")
+	}
+	check(independent, true)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=CASE WHEN id=$2 THEN '{"upstream_pool_id":12}'::jsonb ELSE '{}'::jsonb END WHERE id IN ($1,$2)`, parent, shadow)
+	require.NoError(t, err)
+	w = request("DELETE", fmt.Sprint(parent), "")
+	require.Equal(t, 409, w.Code, w.Body.String())
+	check(parent, false)
+	check(shadow, false)
+	repo := repository.NewAdminAccountRepository(client, db, cache)
+	// The low-level single-account method cannot orphan a live shadow.
+	require.Error(t, repo.Delete(ctx, parent))
+	check(parent, false)
+	check(shadow, false)
+	var other int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('other','openai') RETURNING id`).Scan(&other))
+	_, err = db.ExecContext(ctx, `UPDATE account_groups SET group_id=$2 WHERE account_id=$1`, shadow, other)
+	require.NoError(t, err)
+	management := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	scoped := service.WithObserverScope(ctx, []int64{group})
+	require.ErrorIs(t, management.DeleteAccount(scoped, parent), service.ErrObserverScope, "do not disclose another group's pool membership")
+	check(parent, false)
+	check(shadow, false)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET extra='{}' WHERE id=$1`, shadow)
+	require.NoError(t, err)
+	require.ErrorIs(t, management.DeleteAccount(scoped, parent), service.ErrObserverScope)
+	_, err = db.ExecContext(ctx, `UPDATE account_groups SET group_id=$2 WHERE account_id=$1`, shadow, group)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `CREATE FUNCTION abort_family() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'family commit rejected'; END $$;
+ CREATE CONSTRAINT TRIGGER abort_family AFTER UPDATE ON accounts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.name='parent' AND NEW.deleted_at IS NOT NULL) EXECUTE FUNCTION abort_family()`)
+	require.NoError(t, err)
+	require.ErrorContains(t, management.DeleteAccount(scoped, parent), "family commit rejected")
+	check(parent, false)
+	check(shadow, false)
+	failed := request("POST", "batch-delete", fmt.Sprintf(`{"account_ids":[%d,%d]}`, parent, shadow))
+	require.Equal(t, 200, failed.Code)
+	assert.NotContains(t, failed.Body.String(), "family commit rejected")
+	assert.Contains(t, failed.Body.String(), `"failed":2`)
+	_, err = db.ExecContext(ctx, `DROP TRIGGER abort_family ON accounts`)
+	require.NoError(t, err)
+	w = request("DELETE", fmt.Sprint(parent), "")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	check(parent, true)
+	check(shadow, true)
+	require.ErrorIs(t, repo.Create(ctx, &service.Account{Name: "late", Platform: "openai", Type: "oauth", ParentAccountID: &parent, QuotaDimension: service.QuotaDimensionSpark}), service.ErrAccountNotFound)
+
+	// An observer who lost the group while waiting for the account lock
+	// must not delete it using the authorization seen before the wait.
+	db.SetMaxOpenConns(4)
+	moved := create("moved", `{}`, nil)
+	gate, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = gate.Rollback() }()
+	var blocker int
+	require.NoError(t, gate.QueryRowContext(ctx, `SELECT pg_backend_pid() FROM accounts WHERE id=$1 FOR UPDATE`, moved).Scan(&blocker))
+	deleting := make(chan error, 1)
+	go func() { deleting <- management.DeleteAccount(scoped, moved) }()
+	waitPoolLock(t, ctx, db, blocker, "%FROM accounts%FOR UPDATE%")
+	_, err = gate.ExecContext(ctx, `UPDATE account_groups SET group_id=$2 WHERE account_id=$1`, moved, other)
+	require.NoError(t, err)
+	require.NoError(t, gate.Commit())
+	require.ErrorIs(t, <-deleting, service.ErrObserverScope)
+	check(moved, false)
+
+	t.Run("plan creation waiting behind deletion", func(t *testing.T) {
+		gate, err := client.Tx(ctx)
+		require.NoError(t, err)
+		defer func() { _ = gate.Rollback() }()
+		var blocker int
+		rows, err := gate.Client().QueryContext(ctx, `SELECT pg_backend_pid()`)
+		require.NoError(t, err)
+		require.True(t, rows.Next())
+		require.NoError(t, rows.Scan(&blocker))
+		require.NoError(t, rows.Close())
+		require.NoError(t, repo.Delete(dbent.NewTxContext(ctx, gate), moved))
+		created := make(chan error, 1)
+		go func() {
+			_, err := repository.NewScheduledTestPlanRepository(db).Create(ctx, &service.ScheduledTestPlan{AccountID: moved, ModelID: "stale", CronExpression: "0 * * * *", MaxResults: 1})
+			created <- err
+		}()
+		waitPoolLock(t, ctx, db, blocker, "%scheduled_test_plans%")
+		require.NoError(t, gate.Commit())
+		require.ErrorIs(t, <-created, service.ErrAccountNotFound)
+		var n int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM scheduled_test_plans WHERE account_id=$1`, moved).Scan(&n))
+		require.Zero(t, n)
+	})
+	t.Run("priority bulk edit locks lower shadow before parent", func(t *testing.T) {
+		// Insertion order differs from ID order for imported accounts. Hold
+		// the low ID as a family delete would and force a heap scan.
+		_, err := db.ExecContext(ctx, `INSERT INTO accounts(id,name,platform,type,parent_account_id,quota_dimension) VALUES
+ (202,'large-parent','openai','oauth',NULL,'global'),(201,'low-shadow','openai','oauth',202,'spark')`)
+		require.NoError(t, err)
+		hold, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = hold.Rollback() }()
+		var pid int
+		require.NoError(t, hold.QueryRowContext(ctx, `SELECT pg_backend_pid() FROM accounts WHERE id=201 FOR UPDATE`).Scan(&pid))
+		edit, err := client.Tx(ctx)
+		require.NoError(t, err)
+		defer func() { _ = edit.Rollback() }()
+		_, err = edit.Client().ExecContext(ctx, `SET LOCAL enable_indexscan=off; SET LOCAL enable_bitmapscan=off`)
+		require.NoError(t, err)
+		changed := make(chan error, 1)
+		go func() {
+			priority := 5
+			_, err := repo.BulkUpdate(dbent.NewTxContext(ctx, edit), []int64{202, 201}, service.AccountBulkUpdate{Priority: &priority})
+			changed <- err
+		}()
+		waitPoolLock(t, ctx, db, pid, "%accounts%")
+		_, err = hold.ExecContext(ctx, `SELECT id FROM accounts WHERE id=202 FOR UPDATE NOWAIT`)
+		assert.NoError(t, err, "bulk writer must not hold the higher ID")
+		require.NoError(t, hold.Rollback())
+		require.NoError(t, <-changed)
+		require.NoError(t, edit.Commit())
+	})
+
+}
+
+// Keep the real Redis ID reuse path while pausing one ordinary rebuild
+// between the single and forced buckets. A retry runs independently.
+type poolDeleteCache interface {
+	service.SchedulerCache
+	SetSnapshotAndReturnAccountIDs(context.Context, service.SchedulerBucket, service.SchedulerBucketWriteToken, []service.Account) ([]int64, error)
+	SetSnapshotByAccountIDs(context.Context, service.SchedulerBucket, service.SchedulerBucketWriteToken, []int64) error
+}
+
+type pausedPoolBucket struct {
+	poolDeleteCache
+	bucket               service.SchedulerBucket
+	arm, waiting, resume chan struct{}
+}
+
+func (c *pausedPoolBucket) TryLockBucket(ctx context.Context, b service.SchedulerBucket, ttl time.Duration) (bool, error) {
+	if b == c.bucket {
+		select {
+		case <-c.arm:
+			close(c.waiting)
+			select {
+			case <-c.resume:
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		default:
+		}
+	}
+	return c.poolDeleteCache.TryLockBucket(ctx, b, ttl)
+}
+
+// An outer transaction deliberately has no post-commit cache callback. Its
+// low event ID commits after a higher ordinary event passed the watermark.
+func TestUpstreamPoolAccountDeleteLateCommit(t *testing.T) {
+	db, client := repository.UpstreamChannelsTestDatabase(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	clients, _ := repository.SharedConcurrencyRedisClients(t, 1)
+	cache := repository.NewSchedulerCache(clients[0])
+	const removed int64 = 9007199254740993
+	const group int64 = 9007199254740995
+	const survivor int64 = 101
+	_, err := db.ExecContext(ctx, `INSERT INTO groups(id,name,platform) VALUES ($1,'delete-group','openai')`, group)
+	require.NoError(t, err)
+	for _, id := range []int64{removed, survivor} {
+		_, err = db.ExecContext(ctx, `INSERT INTO accounts(id,name,platform,type,concurrency) VALUES ($1,$2,'openai','apikey',2)`, id, fmt.Sprint("account-", id))
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id,priority,created_at) VALUES($1,$2,1,NOW())`, id, group)
+		require.NoError(t, err)
+	}
+	repo := repository.NewAccountRepository(client, db, cache)
+	stale, err := repo.GetByID(ctx, removed)
+	require.NoError(t, err)
+	paused := &pausedPoolBucket{poolDeleteCache: cache.(poolDeleteCache), bucket: service.SchedulerBucket{GroupID: group, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeForced}, arm: make(chan struct{}, 1), waiting: make(chan struct{}), resume: make(chan struct{}, 1)}
+	scheduler := service.NewSchedulerSnapshotService(paused, repository.NewSchedulerOutboxRepository(db), repo, repository.NewGroupRepository(client, db), &config.Config{RunMode: config.RunModeStandard})
+	scheduler.Start()
+	t.Cleanup(scheduler.Stop)
+	t.Cleanup(func() { close(paused.resume) })
+	assertGroup := func(want ...int64) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			for _, mode := range []string{service.SchedulerModeSingle, service.SchedulerModeForced} {
+				bucket := service.SchedulerBucket{GroupID: group, Platform: service.PlatformOpenAI, Mode: mode}
+				accounts, hit, err := cache.GetSnapshot(ctx, bucket)
+				assert.NoError(c, err)
+				assert.True(c, hit)
+				var ids []int64
+				for _, account := range accounts {
+					ids = append(ids, account.ID)
+				}
+				assert.ElementsMatch(c, want, ids)
+			}
+			account, err := cache.GetAccount(ctx, removed)
+			assert.NoError(c, err)
+			assert.Equal(c, len(want) == 2, account != nil)
+		}, 8*time.Second, 30*time.Millisecond)
+	}
+	assertGroup(removed, survivor)
+	tx, err := client.Tx(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	require.NoError(t, repo.Delete(dbent.NewTxContext(ctx, tx), removed))
+	var later int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO scheduler_outbox(event_type) VALUES('account_last_used') RETURNING id`).Scan(&later))
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		mark, err := cache.GetOutboxWatermark(ctx)
+		assert.NoError(c, err)
+		assert.Equal(c, later, mark)
+	}, 5*time.Second, 30*time.Millisecond)
+	assertGroup(removed, survivor)
+	paused.arm <- struct{}{}
+	var ordinary int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO scheduler_outbox(event_type,account_id) VALUES('account_changed',$1) RETURNING id`, survivor).Scan(&ordinary))
+	select {
+	case <-paused.waiting:
+	case <-ctx.Done():
+		t.Fatal("ordinary rebuild did not reach forced bucket")
+	}
+	require.NoError(t, tx.Commit())
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var pending int
+		assert.NoError(c, db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox_retries`).Scan(&pending))
+		assert.Zero(c, pending)
+	}, 8*time.Second, 30*time.Millisecond)
+	assertGroup(survivor)
+	paused.resume <- struct{}{}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		mark, err := cache.GetOutboxWatermark(ctx)
+		assert.NoError(c, err)
+		assert.Equal(c, ordinary, mark)
+	}, 5*time.Second, 30*time.Millisecond)
+	require.NoError(t, scheduler.UpdateAccountInCache(ctx, stale))
+	assertGroup(survivor)
+	// Hold a real pre-delete publisher. HTTP must return after its bounded
+	// cache attempt; the durable task runs after the stale writer releases.
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	defer close(resume)
+	published := make(chan error, 1)
+	go func() {
+		published <- repo.(service.LatestSchedulerAccountsRepository).WithLatestSchedulerAccounts(ctx, []int64{survivor}, func(a []service.Account) error {
+			close(started)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return cache.SetAccount(ctx, &a[0])
+		})
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("publisher did not start")
+	}
+	newRouter, token := poolAdminHTTP(t, db, client, cache)
+	router := newRouter(repository.NewConcurrencyCache(clients[0], 15, 30))
+	req := httptest.NewRequestWithContext(ctx, "DELETE", fmt.Sprint("/api/v1/admin/accounts/", survivor), nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	finished := make(chan struct{})
+	go func() { router.ServeHTTP(w, req); close(finished) }()
+	select {
+	case <-finished:
+		require.Equal(t, 200, w.Code, w.Body.String())
+	case <-time.After(4 * time.Second):
+		t.Fatal("post-commit publication blocked HTTP")
+	}
+	resume <- struct{}{}
+	require.NoError(t, <-published)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		account, err := cache.GetAccount(ctx, survivor)
+		assert.NoError(c, err)
+		assert.Nil(c, account)
+		var pending int
+		assert.NoError(c, db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox_retries`).Scan(&pending))
+		assert.Zero(c, pending)
+	}, 6*time.Second, 30*time.Millisecond)
+}
+
 func TestUpstreamPoolSettingsHTTP(t *testing.T) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	var uid, pid, first, second int64
-	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role) VALUES ('pool-settings@test.invalid','fixture','admin') RETURNING id`).Scan(&uid))
+	var pid, first, second int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO upstream_pools(id,name) VALUES (9007199254740993,'shared') RETURNING id`).Scan(&pid))
 	_, err := db.ExecContext(ctx, `INSERT INTO upstream_pools(name) VALUES ('reserved')`)
 	require.NoError(t, err)
@@ -292,13 +715,6 @@ func TestUpstreamPoolSettingsHTTP(t *testing.T) {
 	lines := fmt.Sprintf(`[{"account_id":%d,"model_costs":{"example":0.01234567890123456789},"legacy":9007199254740993},{"account_id":%d}]`, second, first)
 	_, err = db.ExecContext(ctx, `UPDATE upstream_pools SET config=jsonb_build_object('name',name,'concurrency',2,'lines',$1::jsonb) WHERE id=$2`, lines, pid)
 	require.NoError(t, err)
-	userRepo := repository.NewUserRepository(client, db)
-	user, err := userRepo.GetByID(ctx, uid)
-	require.NoError(t, err)
-	cfg := &config.Config{JWT: config.JWTConfig{Secret: "pool-settings-isolated-test", ExpireHour: 1}}
-	auth := service.NewAuthService(client, userRepo, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
-	token, err := auth.GenerateToken(ctx, user)
-	require.NoError(t, err)
 	clients, _ := repository.SharedConcurrencyRedisClients(t, 1)
 	base := repository.NewConcurrencyCache(clients[0], 15, 30)
 	primary := repository.NewRegionalSlotAuthority(db)
@@ -306,18 +722,7 @@ func TestUpstreamPoolSettingsHTTP(t *testing.T) {
 	require.NoError(t, err)
 	localCache, err := repository.NewRegionalConcurrencyCache(base, nil, &slots.Local{DB: db, Region: "pool-settings-test"})
 	require.NoError(t, err)
-	probe := service.NewUpstreamBillingProbeService(repository.NewAccountRepository(client, db, nil), nil, nil)
-	probe.SetLeaderLock(nil, db)
-	t.Cleanup(probe.Stop)
-	newRouter := func(cache service.ConcurrencyCache) *gin.Engine {
-		concurrency := service.NewConcurrencyService(cache)
-		t.Cleanup(concurrency.StopAPIKeyQueue)
-		accounts := admin.NewAccountHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, concurrency, nil, nil, nil, nil)
-		accounts.SetUpstreamBillingProbeService(probe)
-		router := gin.New()
-		routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: accounts}}, middleware.NewAdminAuthMiddleware(auth, service.NewUserService(userRepo, nil, nil, nil), nil, nil), middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), nil, nil, nil)
-		return router
-	}
+	newRouter, token := poolAdminHTTP(t, db, client, nil)
 	put := func(router *gin.Engine, pool int64, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(ctx, "PUT", fmt.Sprintf("/api/v1/admin/accounts/upstream-pools/%d", pool), strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -386,22 +791,11 @@ func TestUpstreamPoolSettingsHTTP(t *testing.T) {
 		held, err := primary.AcquirePooledAccount(ctx, second, pid, "pre-edit", 2)
 		admission <- admissionResult{held, err}
 	}()
-	assertWaiting := func(blocker int, query string) int {
-		t.Helper()
-		var waiting int
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			err := db.QueryRowContext(ctx, `SELECT COALESCE(min(pid),0) FROM pg_stat_activity
- WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE $2 AND $1=ANY(pg_blocking_pids(pid))`, blocker, query).Scan(&waiting)
-			assert.NoError(c, err)
-			assert.Positive(c, waiting)
-		}, 5*time.Second, 10*time.Millisecond)
-		return waiting
-	}
 	const budgetWait = "SELECT resource_id FROM regional_slot_budgets%"
-	admissionPID := assertWaiting(gatePID, budgetWait)
+	admissionPID := waitPoolLock(t, ctx, db, gatePID, budgetWait)
 	edit := make(chan *httptest.ResponseRecorder, 1)
 	go func() { edit <- put(router, pid, valid) }()
-	assertWaiting(admissionPID, budgetWait)
+	waitPoolLock(t, ctx, db, admissionPID, budgetWait)
 	require.NoError(t, gate.Commit())
 	result := <-admission
 	require.NoError(t, result.err)
@@ -493,7 +887,7 @@ FOR EACH ROW EXECUTE FUNCTION wait_for_pool_settings_commit()`)
 	_, err = commitGate.ExecContext(ctx, `SELECT pg_advisory_xact_lock(831021)`)
 	require.NoError(t, err)
 	go func() { edit <- put(router, pid, `{"revision":3,"name":"delayed","concurrency":3}`) }()
-	assertWaiting(gatePID, "UPDATE upstream_pools SET name=%")
+	waitPoolLock(t, ctx, db, gatePID, "UPDATE upstream_pools SET name=%")
 	var laterEvent int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO scheduler_outbox (event_type) VALUES ('account_last_used') RETURNING id`).Scan(&laterEvent))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {

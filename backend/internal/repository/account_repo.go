@@ -166,7 +166,7 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	}
 	client := r.client
 	var tx *dbent.Tx
-	if account != nil && (account.InitialQualityPlan != nil || account.InitialAdmissionPlan != nil || service.InitialUpstreamChannel(ctx) > 0) {
+	if account != nil && (account.IsShadow() || account.InitialQualityPlan != nil || account.InitialAdmissionPlan != nil || service.InitialUpstreamChannel(ctx) > 0) {
 		var err error
 		tx, err = r.client.Tx(ctx)
 		if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
@@ -267,6 +267,11 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 
 	builder.SetQuotaDimension(dbaccount.QuotaDimension(account.QuotaDimensionOrDefault()))
 	if account.ParentAccountID != nil {
+		// Serialize shadow creation with the parent's soft deletion. A stale
+		// preflight must not create a child after the cascade enumerated it.
+		if err := lockLiveAccountForGroupBindings(ctx, client, *account.ParentAccountID); err != nil {
+			return err
+		}
 		builder.SetParentAccountID(*account.ParentAccountID)
 	}
 
@@ -1467,38 +1472,108 @@ func (r *accountRepository) ApplyOpenAIOAuthReauth(
 	return true, nil
 }
 
+// LockAccountDeletion preflights the whole cascade on the caller's transaction.
+func (r *accountRepository) LockAccountDeletion(ctx context.Context, ids []int64) error {
+	tx := dbent.TxFromContext(ctx)
+	if tx == nil {
+		return errors.New("account deletion requires a transaction")
+	}
+	return lockAccountDeletion(ctx, tx.Client(), ids)
+}
+
+func lockAccountDeletion(ctx context.Context, client *dbent.Client, ids []int64) error {
+	// Lock before reading memberships or pool documents in a new statement.
+	// Pool writers lock documents first; never lock them in reverse order.
+	var count int
+	var bound bool
+	err := scanSingleRow(ctx, client, `SELECT count(*), COALESCE(bool_or(bound),false) FROM (
+ SELECT id, `+poolBindingSQL+` AS bound FROM accounts WHERE id=ANY($1) AND deleted_at IS NULL ORDER BY id FOR UPDATE
+ ) locked`, []any{pq.Array(ids)}, &count, &bound)
+	if err != nil {
+		return err
+	}
+	if count != len(ids) {
+		return service.ErrAccountNotFound
+	}
+	if _, err = client.ExecContext(ctx, `SELECT group_id FROM account_groups WHERE account_id=ANY($1) ORDER BY account_id,group_id FOR UPDATE`, pq.Array(ids)); err != nil {
+		return err
+	}
+	if _, scoped := service.ObserverGroupIDs(ctx); scoped {
+		for _, id := range ids {
+			groups, err := loadAccountGroupIDs(ctx, client, id)
+			if err != nil {
+				return err
+			}
+			if !service.ObserverCanManageAccount(ctx, &service.Account{GroupIDs: groups}) {
+				return service.ErrObserverScope
+			}
+		}
+	}
+	if !bound {
+		err = scanSingleRow(ctx, client, `SELECT EXISTS (SELECT 1 FROM upstream_pools CROSS JOIN unnest($1::bigint[]) AS member(id)
+ WHERE config->'lines' @> jsonb_build_array(jsonb_build_object('account_id',member.id))
+ OR config->'lines' @> jsonb_build_array(jsonb_build_object('account_id',member.id::text)))`, []any{pq.Array(ids)}, &bound)
+		if err != nil {
+			return err
+		}
+	}
+	if bound {
+		return service.ErrUpstreamPoolAccountBound
+	}
+	// Quality ownership takes a plan lock before its account lock. Never wait
+	// for that plan while holding the account; abort the entire family instead.
+	_, err = client.ExecContext(ctx, `SELECT id FROM scheduled_test_plans WHERE account_id=ANY($1) ORDER BY id FOR UPDATE NOWAIT`, pq.Array(ids))
+	if isPostgresLockNotAvailable(err) {
+		return service.ErrAccountDeleteBusy
+	}
+	return err
+}
+
 func (r *accountRepository) Delete(ctx context.Context, id int64) error {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.Delete(ctx, id)
 	}
-	groupIDs, err := r.loadAccountGroupIDs(ctx, id)
-	if err != nil {
-		return err
-	}
-	// 使用事务保证账号与关联分组的删除原子性
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
 		return err
 	}
-
-	var txClient *dbent.Client
-	if err == nil {
+	client := r.client
+	if tx != nil {
 		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
-	} else {
-		// 已处于外部事务中（ErrTxStarted），复用当前 client
-		txClient = r.client
+		client = tx.Client()
 	}
-	// Account.Delete is a soft delete. Keep explicit analytics ownership for
-	// retained usage; only the FK handles a true physical account deletion.
-
-	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(id)).Exec(ctx); err != nil {
+	if err := lockAccountDeletion(ctx, client, []int64{id}); err != nil {
+		if errors.Is(err, service.ErrAccountNotFound) {
+			return nil
+		}
 		return err
 	}
-	if _, err := txClient.ExecContext(ctx, "DELETE FROM scheduled_test_plans WHERE account_id = $1", id); err != nil {
+	// A direct repository call must never orphan an active child. Shadow
+	// creation also locks the live parent, so this check survives to commit.
+	hasChild, err := client.Account.Query().Where(dbaccount.ParentAccountIDEQ(id)).Exist(ctx)
+	if err != nil {
 		return err
 	}
-	if _, err := txClient.Account.Delete().Where(dbaccount.IDEQ(id)).Exec(ctx); err != nil {
+	if hasChild {
+		return service.ErrAccountDeleteBusy
+	}
+	// Keep the old groups with a typed account ID in the durable retry queue.
+	// An ordinary outbox cursor may already have passed this transaction's ID.
+	_, err = client.ExecContext(ctx, `INSERT INTO scheduler_outbox_retries
+ (event_id,event_type,account_id,payload,created_at,next_retry_at)
+ SELECT nextval('scheduler_outbox_id_seq'),$1,$2,jsonb_build_object('group_ids',array_agg(group_id ORDER BY group_id)),NOW(),statement_timestamp()
+ FROM account_groups WHERE account_id=$2`, service.SchedulerOutboxEventAccountChanged, id)
+	if err != nil {
+		return err
+	}
+	// Soft deletion retains explicit analytics ownership for historical usage.
+	if _, err := client.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(id)).Exec(ctx); err != nil {
+		return err
+	}
+	if _, err := client.ExecContext(ctx, "DELETE FROM scheduled_test_plans WHERE account_id = $1", id); err != nil {
+		return err
+	}
+	if _, err := client.Account.Delete().Where(dbaccount.IDEQ(id)).Exec(ctx); err != nil {
 		return err
 	}
 	if tx != nil {
@@ -1506,10 +1581,7 @@ func (r *accountRepository) Delete(ctx context.Context, id int64) error {
 			return err
 		}
 	}
-	r.deleteSchedulerAccountSnapshot(ctx, id)
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, buildSchedulerGroupPayload(groupIDs)); err != nil {
-		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue account delete failed: account=%d err=%v", id, err)
-	}
+	r.syncSchedulerAccountSnapshotDetached(ctx, id)
 	return nil
 }
 
@@ -2428,15 +2500,6 @@ func (r *accountRepository) syncSchedulerAccountSnapshotDetached(ctx context.Con
 	propagationCtx, cancel := context.WithTimeout(base, 2*time.Second)
 	defer cancel()
 	r.syncSchedulerAccountSnapshot(propagationCtx, accountID)
-}
-
-func (r *accountRepository) deleteSchedulerAccountSnapshot(ctx context.Context, accountID int64) {
-	if r == nil || r.schedulerCache == nil || accountID <= 0 {
-		return
-	}
-	if err := r.schedulerCache.DeleteAccount(ctx, accountID); err != nil {
-		logger.LegacyPrintf("repository.account", "[Scheduler] delete account snapshot failed: id=%d err=%v", accountID, err)
-	}
 }
 
 func (r *accountRepository) syncSchedulerAccountSnapshots(ctx context.Context, accountIDs []int64) {
@@ -3928,8 +3991,6 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		whereClause += " AND type = $" + itoa(idx)
 		args = append(args, service.AccountTypeAPIKey)
 	}
-	query := "UPDATE accounts SET " + joinClauses(setClauses, ", ") + whereClause
-
 	baseCtx := ctx
 	contextTx := dbent.TxFromContext(ctx)
 	exec := r.sql
@@ -3976,7 +4037,12 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				return 0, err
 			}
 		}
+	} else if len(ids) > 1 && (contextTx != nil || r.client != nil) {
+		// Transactional bulk writes lock in the same ID order as pool edits
+		// and family deletion. Keep the SQL-only executor's standalone UPDATE.
+		whereClause = " WHERE id IN (SELECT id FROM accounts" + whereClause + " ORDER BY id FOR UPDATE)"
 	}
+	query := "UPDATE accounts SET " + joinClauses(setClauses, ", ") + whereClause
 	result, err := exec.ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
@@ -4290,8 +4356,8 @@ func uniquePositiveInt64s(ids []int64) []int64 {
 	return out
 }
 
-func (r *accountRepository) loadAccountGroupIDs(ctx context.Context, accountID int64) ([]int64, error) {
-	entries, err := r.client.AccountGroup.
+func loadAccountGroupIDs(ctx context.Context, client *dbent.Client, accountID int64) ([]int64, error) {
+	entries, err := client.AccountGroup.
 		Query().
 		Where(dbaccountgroup.AccountIDEQ(accountID)).
 		All(ctx)
