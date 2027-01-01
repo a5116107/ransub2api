@@ -1124,6 +1124,7 @@ func writeGeminiModelsError(c *gin.Context, err error) {
 // Local account admission is temporary, not an upstream or credential error.
 // Keep the general Google error mapping unchanged for unrelated endpoints.
 func writeGeminiAuxiliaryUnavailable(c *gin.Context) {
+	markOpsRoutingCapacityLimited(c)
 	c.JSON(http.StatusServiceUnavailable, googleapi.ErrorResponse{Error: googleapi.ErrorDetail{
 		Code: http.StatusServiceUnavailable, Status: "UNAVAILABLE", Message: "Account temporarily unavailable, please retry later",
 	}})

@@ -429,18 +429,24 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 	const (
 		codexCatalog = "/v1/models"
 		geminiList   = "/v1beta/models"
+		geminiCache  = "/v1beta/cachedContents/drain"
 	)
 	remote := func(t *testing.T, path, body string) {
 		platform := service.PlatformOpenAI
-		if path == geminiList {
+		if path == geminiList || path == geminiCache {
 			platform = service.PlatformGemini
 		}
 		var sends atomic.Int32
 		started, finish := make(chan struct{}), make(chan struct{})
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, path, r.URL.Path)
-			if path == geminiList {
-				assert.Equal(t, http.MethodGet, r.Method)
+			if platform == service.PlatformGemini {
+				if path == geminiCache {
+					assert.Equal(t, http.MethodPatch, r.Method)
+					assert.Equal(t, "ttl", r.URL.Query().Get("updateMask"))
+				} else {
+					assert.Equal(t, http.MethodGet, r.Method)
+				}
 				assert.Equal(t, "supplier-fixture", r.Header.Get("X-Goog-Api-Key"))
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -456,7 +462,7 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		}))
 		defer upstream.Close()
 		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET platform=$3,type='apikey',concurrency=1,extra='{}',
- credentials=jsonb_build_object('api_key','supplier-fixture','base_url',$2::text) WHERE id=$1`, a, upstream.URL, platform)
+ credentials=jsonb_build_object('api_key','supplier-fixture','base_url',$2::text,'explicit_cache_upstream',$4::boolean) WHERE id=$1`, a, upstream.URL, platform, path == geminiCache)
 		require.NoError(t, err)
 		selected, err := f.repo[0].GetByID(ctx, a)
 		require.NoError(t, err)
@@ -500,11 +506,19 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		done := make(chan struct{})
 		var result error
 		var list *service.UpstreamHTTPResult
+		var cached *service.GeminiCachedContentService
+		var record *service.GeminiCachedContent
+		if path == geminiCache {
+			cached = service.NewGeminiCachedContentService(nil, gemini, cfg)
+			record = &service.GeminiCachedContent{AccountID: a, RouteFingerprint: service.GeminiCachedContentRouteFingerprint(selected), UpstreamName: "cachedContents/drain"}
+		}
 		call, disconnect := context.WithCancel(ctx)
 		defer disconnect()
 		go func() {
 			defer close(done)
 			switch path {
+			case geminiCache:
+				_, result = cached.PatchUpstream(call, selected, record, time.Hour)
 			case geminiList:
 				list, result = gemini.ForwardListModels(call, selected)
 			case codexCatalog:
@@ -536,8 +550,10 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-		if path == codexCatalog {
+		if path == geminiCache || path == codexCatalog {
 			disconnect()
+		}
+		if path == codexCatalog {
 			select {
 			case <-done:
 				require.ErrorIs(t, result, context.Canceled)
@@ -552,6 +568,8 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		tryPool(t, a, false)
 		respond()
 		switch path {
+		case geminiCache:
+			require.NoError(t, result)
 		case geminiList:
 			require.NoError(t, result)
 			require.Equal(t, http.StatusOK, list.StatusCode)
@@ -569,6 +587,10 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		tryPool(t, a, true)
 		// The same stale account must not open another connection after binding.
 		switch path {
+		case geminiCache:
+			err = cached.DeleteUpstream(ctx, selected, record)
+			require.ErrorIs(t, err, service.ErrGeminiCachedContentRequestNotSent)
+			require.ErrorIs(t, err, service.ErrGeminiAuxiliaryUnavailable)
 		case geminiList:
 			_, err = gemini.ForwardGetModel(ctx, selected, "gemini-2.5-flash")
 			require.ErrorIs(t, err, service.ErrGeminiAuxiliaryUnavailable)
@@ -594,6 +616,9 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 	})
 	t.Run("gemini model query drains before pool admission", func(t *testing.T) {
 		remote(t, geminiList, `{"models":[{"name":"models/gemini-2.5-flash"}]}`)
+	})
+	t.Run("gemini cache mutation drains after the client disconnects", func(t *testing.T) {
+		remote(t, geminiCache, `{}`)
 	})
 	t.Run("catalog refresh drains after the client disconnects", func(t *testing.T) {
 		remote(t, codexCatalog, `{"models":[{"slug":"test-catalog"}]}`)

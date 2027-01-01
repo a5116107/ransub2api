@@ -9392,3 +9392,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - [查询合同](monitor-driven-scheduling-design.md#upstream-v2323)：AI Studio 列表与详情、Vertex 服务账号凭据和所有分页共用一次 451 辅助登记，读完并关闭才归还。声明映射和内置结果不登记。真实 Wire 注入同一并发服务。拒绝返回局部 503/UNAVAILABLE，保留通用 Google 映射、权限与已知模型 404 兜底。截断、空正文指针与传输错误不作成功。
 - 修前同库收到响应头时辅助在途为 0、拒绝仍返回模型；修后满生成席查询时在途与上游 Key 各 1，归还生成席仍挡住同库新池，关闭后放行。旧账号详情拒绝、无第二次连接、零账。Sol/Astra 技术复审通过，非托管审批；按反馈补验非法路径、地址和缺凭据的本地错误零登记、零出站。
 - 本地 PG18.1／双 Redis8.4 `go test -race`：unit 91（205），仓储 integration 11（56，135.342s），Issue711 19（64，30.023s），补验 service 4（9），均零跳过。unit 三包、integration 四包 vet 过；无新配置和迁移，[回退先停旧核清](../regional-runtime-budget.md)。缓存变更及跨区停旧待验，不开放改绑。免 CI；40 项仍 26 完成、13 在办、1 待开始。
+
+## 2027-01-01 · S32-04 Gemini 显式缓存变更与占款（子验收完成）
+- [合同](monitor-driven-scheduling-design.md#upstream-v2323)：独立修改、删除和旧意图接管按原账号在凭据前登记 451 至正文关闭，补偿仍用创建席。禁止写入跟随跳转，3xx 不认定为未发出。旧线路恢复前不清未知占款；无新配置和迁移，[先停旧核清再回退](../regional-runtime-budget.md)。
+- 修前真 HTTP 拒绝仍改了有效期，断连时缺辅助登记；修后旧账号 503，无账无残留。已发出后写账失败冻结 4.5，恢复受阻 409 保留，放行后三次出站只扣 4.5 一次。满席仍能修改，正文关闭前辅助与 Key 各 1，旧生成席归还仍拒新池。复审另复现 307/308 三次重发、登记超时返回 502；修后四种写入均无重发，超时 503/UNAVAILABLE，创建停新后同步删除成功而普通删除被拒。
+- 本地专库 PG18.1／双 Redis8.4 `go test -race`：unit 113（344）、仓储 integration 12（57，177.015s）、Issue711 19（65，21.248s），无跳过，unit 与 integration 各四包 vet 过。Sol/Astra 技术复审通过，非托管审批。免 CI；40 项仍 26 完成、13 在办、1 待开始。后台恢复停机、批图出站与跨区回执另验，不开放改绑。

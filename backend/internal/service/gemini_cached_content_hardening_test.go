@@ -25,6 +25,40 @@ const geminiCacheHardeningPricing = `{
 	"gemini-2.5-pro":{"litellm_provider":"gemini","input_cost_per_token":0.00000125,"output_cost_per_token":0.00001,
 		"cache_storage_cost_per_token_per_hour":0.0000045}}`
 
+func TestGeminiCachedContentRegionalCredentialAdmission(t *testing.T) {
+	svc, upstream := newGeminiCachedContentServiceForTest(t, http.StatusOK, `{}`)
+	tokens := &vertexModelsTokenCacheStub{token: "access"}
+	svc.compat.tokenProvider = NewGeminiTokenProvider(nil, tokens, nil)
+	cache := &auxiliaryRequestTestCache{deny: true}
+	svc.compat.concurrencyService = NewConcurrencyService(cache)
+	t.Cleanup(svc.compat.concurrencyService.StopAPIKeyQueue)
+	account := vertexModelSyncTestAccount(nil)
+	record := &GeminiCachedContent{AccountID: account.ID, UpstreamName: "projects/proj/locations/global/cachedContents/up1"}
+	require.ErrorIs(t, svc.DeleteUpstream(t.Context(), account, record), ErrGeminiCachedContentRouteMismatch)
+	require.Zero(t, cache.claims)
+	record.RouteFingerprint = GeminiCachedContentRouteFingerprint(account)
+	_, patchErr := svc.PatchUpstream(t.Context(), account, record, time.Hour)
+	for _, err := range []error{patchErr, svc.DeleteUpstream(t.Context(), account, record)} {
+		require.ErrorIs(t, err, ErrGeminiAuxiliaryUnavailable)
+		require.ErrorIs(t, err, ErrGeminiCachedContentRequestNotSent)
+		require.False(t, IsUpstreamKeyAdmissionFailure(err))
+	}
+	require.Equal(t, 2, cache.claims)
+	require.Zero(t, cache.releases)
+	require.Zero(t, tokens.calls)
+	require.Zero(t, upstream.calls)
+}
+
+func TestGeminiCachedContentRegionalResponseLifetime(t *testing.T) {
+	testGeminiRegionalResponseLifetime(t, http.MethodDelete, func(t *testing.T, compat *GeminiMessagesCompatService, account *Account) error {
+		svc := NewGeminiCachedContentService(nil, compat, compat.cfg)
+		record := &GeminiCachedContent{AccountID: account.ID, RouteFingerprint: GeminiCachedContentRouteFingerprint(account), UpstreamName: "cachedContents/up1"}
+		err := svc.DeleteUpstream(t.Context(), account, record)
+		require.NotErrorIs(t, err, ErrGeminiCachedContentRequestNotSent)
+		return err
+	})
+}
+
 func TestGeminiCachedContentPreSendKeyAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

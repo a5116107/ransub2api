@@ -117,8 +117,12 @@ var ErrGeminiAuxiliaryUnavailable = errors.New("gemini account temporarily unava
 func (s *GeminiMessagesCompatService) beginAuxiliaryRequest(ctx context.Context, account *Account) (func(), error) {
 	release, err := s.concurrencyService.beginAuxiliaryAccountRequest(ctx, account)
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() == context.Canceled {
 			return nil, ctx.Err()
+		}
+		// A local admission deadline is not an upstream transport failure.
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, errors.Join(ErrGeminiAuxiliaryUnavailable, ctx.Err())
 		}
 		return nil, ErrGeminiAuxiliaryUnavailable
 	}

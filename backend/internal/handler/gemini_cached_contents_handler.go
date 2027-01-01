@@ -653,6 +653,8 @@ func (h *GatewayHandler) writeGeminiMutationError(c *gin.Context, reqLog *zap.Lo
 	case errors.Is(err, service.ErrGeminiCachedContentRouteMismatch):
 		markOpsRoutingCapacityLimited(c)
 		googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
+	case errors.Is(err, service.ErrGeminiAuxiliaryUnavailable):
+		writeGeminiAuxiliaryUnavailable(c)
 	case service.IsUpstreamKeyAdmissionFailure(err):
 		writeGeminiCachedContentKeyAdmissionError(c)
 	case hasResponse:
@@ -824,7 +826,7 @@ func geminiCachedContentPersistContext(c *gin.Context) (context.Context, context
 func (h *GatewayHandler) cleanupGeminiCachedContentUpstream(reqLog *zap.Logger, account *service.Account, upstreamName, routeFingerprint string) {
 	ctx, cancel := context.WithTimeout(context.Background(), geminiCachedContentPersistTimeout)
 	defer cancel()
-	if err := h.geminiCachedContentService.DeleteUpstream(ctx, account, &service.GeminiCachedContent{AccountID: account.ID, UpstreamName: upstreamName, RouteFingerprint: routeFingerprint}); err != nil {
+	if err := h.geminiCachedContentService.CleanupCreatedUpstream(ctx, account, upstreamName, routeFingerprint); err != nil {
 		reqLog.Error("gemini.cached_content.orphan_cleanup_failed", zap.Int64("account_id", account.ID), zap.String("upstream_name", upstreamName), zap.Error(err))
 	}
 }

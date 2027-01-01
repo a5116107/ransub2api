@@ -89,6 +89,44 @@ func TestHTTPUpstreamDoCanDisableRedirectsPerRequest(t *testing.T) {
 	}
 }
 
+func TestGeminiCacheMutationsDoNotFollowRedirects(t *testing.T) {
+	var sends, replays atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rerouted" {
+			replays.Add(1)
+			return
+		}
+		sends.Add(1)
+		w.Header().Set("Location", "/rerouted")
+		if r.Method == http.MethodPatch {
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		} else {
+			w.WriteHeader(http.StatusPermanentRedirect)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.AllowPrivateHosts = true
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	compat := service.NewGeminiMessagesCompatService(nil, nil, nil, nil, nil, nil, NewHTTPUpstream(cfg), nil, nil, cfg)
+	svc := service.NewGeminiCachedContentService(nil, compat, cfg)
+	account := &service.Account{ID: 9, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "fixture", "base_url": upstream.URL, "explicit_cache_upstream": true}}
+	record := &service.GeminiCachedContent{AccountID: account.ID, UpstreamName: "cachedContents/test", RouteFingerprint: service.GeminiCachedContentRouteFingerprint(account)}
+	ctx := t.Context()
+	_, createErr := svc.CreateUpstream(ctx, account, &service.GeminiCachedContentCreateRequest{}, "gemini-2.5-pro", "test", time.Hour)
+	_, patchErr := svc.PatchUpstream(ctx, account, record, time.Hour)
+	deleteErr := svc.DeleteUpstream(ctx, account, record)
+	cleanupErr := svc.CleanupCreatedUpstream(ctx, account, record.UpstreamName, record.RouteFingerprint)
+	require.EqualValues(t, 4, sends.Load())
+	require.Zero(t, replays.Load())
+	for _, err := range []error{createErr, patchErr, deleteErr, cleanupErr} {
+		var malformed *service.GeminiCachedContentMalformedResponseError
+		require.ErrorAs(t, err, &malformed)
+		require.NotErrorIs(t, err, service.ErrGeminiCachedContentRequestNotSent)
+	}
+}
+
 func TestHTTPUpstreamDoWithTLSPlainHTTPUsesConfiguredHTTPProxy(t *testing.T) {
 	var upstreamCalls atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

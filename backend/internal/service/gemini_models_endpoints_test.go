@@ -123,12 +123,25 @@ func TestForwardModels_LocalErrorsBeforeRegionalAdmission(t *testing.T) {
 }
 
 func TestForwardModels_RegionalResponseLifetime(t *testing.T) {
+	testGeminiRegionalResponseLifetime(t, http.MethodGet, func(t *testing.T, svc *GeminiMessagesCompatService, account *Account) error {
+		res, err := svc.ForwardGetModel(t.Context(), account, "gemini-2.5-flash")
+		if err != nil {
+			require.Nil(t, res)
+		} else {
+			require.Equal(t, http.StatusOK, res.StatusCode)
+		}
+		return err
+	})
+}
+
+func testGeminiRegionalResponseLifetime(t *testing.T, method string, call func(*testing.T, *GeminiMessagesCompatService, *Account) error) {
 	for _, scenario := range []string{"success", "truncated", "transport error with body", "no response", "no body"} {
 		t.Run(scenario, func(t *testing.T) {
 			account := &Account{ID: 71, Concurrency: 3, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture"}}
 			cache := &auxiliaryRequestTestCache{}
 			closed := 0
 			upstream := &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, id int64, _ int) (*http.Response, error) {
+				require.Equal(t, method, req.Method)
 				require.Equal(t, id, cache.accountID)
 				require.True(t, cache.finite)
 				require.True(t, strings.HasPrefix(cache.active, AuxiliaryAccountRequestPrefix))
@@ -154,13 +167,11 @@ func TestForwardModels_RegionalResponseLifetime(t *testing.T) {
 			svc := newGeminiModelsEndpointsTestService(nil, upstream)
 			svc.concurrencyService = NewConcurrencyService(cache)
 			t.Cleanup(svc.concurrencyService.StopAPIKeyQueue)
-			res, err := svc.ForwardGetModel(t.Context(), account, "gemini-2.5-flash")
+			err := call(t, svc, account)
 			if scenario == "success" {
 				require.NoError(t, err)
-				require.Equal(t, http.StatusOK, res.StatusCode)
 			} else {
 				require.Error(t, err)
-				require.Nil(t, res)
 			}
 			if scenario != "no response" && scenario != "no body" {
 				require.Equal(t, 1, closed)
