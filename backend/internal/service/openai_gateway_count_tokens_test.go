@@ -26,6 +26,7 @@ import (
 type auxiliaryRequestTestCache struct {
 	ConcurrencyCache // Any attempt to take a generation seat fails this test.
 	deny, finite     bool
+	trackErr         error
 	accountID        int64
 	active           string
 	claims, releases int
@@ -37,7 +38,7 @@ func (s *auxiliaryRequestTestCache) TrackAccountRequest(_ context.Context, id in
 		return false, nil
 	}
 	s.active, s.accountID, s.finite = request, id, finite
-	return true, nil
+	return true, s.trackErr
 }
 
 func (s *auxiliaryRequestTestCache) ReleaseAccountSlot(ctx context.Context, id int64, request string) error {

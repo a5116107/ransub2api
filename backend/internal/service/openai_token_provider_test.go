@@ -134,6 +134,56 @@ func (s *openAIOAuthServiceStub) BuildAccountCredentials(info *OpenAITokenInfo) 
 	}
 }
 
+func TestOpenAITokenProvider_ModelDiscoveryRefreshAdmission(t *testing.T) {
+	tracker := &auxiliaryRequestTestCache{deny: true}
+	gateway := &OpenAIGatewayService{concurrencyService: &ConcurrencyService{cache: tracker}}
+	ctx := gateway.withModelCredentialAdmission(t.Context(), &Account{ID: 52, Concurrency: 2})
+	account := &Account{ID: 51, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+		Credentials: map[string]any{"access_token": "current", "refresh_token": "saved"}}
+	repo := &refreshAPIAccountRepo{account: account}
+	cache := &refreshAPICacheStub{lockResult: true}
+	provider := NewOpenAITokenProvider(repo, nil, nil)
+	api := NewOAuthRefreshAPI(repo, cache)
+	provider.SetRefreshAPI(api, NewOpenAITokenRefresher(nil, repo))
+
+	token, err := provider.GetAccessToken(ctx, account)
+	require.NoError(t, err, "missing expiry without a rate limit needs no refresh")
+	require.Equal(t, "current", token)
+	stale := *account
+	stale.Credentials = shallowCopyMap(account.Credentials)
+	stale.Credentials["expires_at"] = time.Now().Add(-time.Hour).Format(time.RFC3339)
+	account.Credentials["expires_at"] = time.Now().Add(time.Hour).Format(time.RFC3339)
+	account.Credentials["access_token"] = "updated"
+	token, err = provider.GetAccessToken(ctx, &stale)
+	require.NoError(t, err, "another worker already refreshed")
+	require.Equal(t, "updated", token)
+	cache.lockResult = false
+	provider.refreshPolicy.OnLockHeld = ProviderLockHeldUseExistingToken
+	token, err = provider.GetAccessToken(ctx, &stale)
+	require.NoError(t, err)
+	require.Equal(t, "current", token)
+	require.Zero(t, tracker.claims)
+
+	cache.lockResult = true
+	executor := &refreshAPIExecutorStub{needsRefresh: true, onRefresh: func() {
+		require.NotEmpty(t, tracker.active)
+		require.EqualValues(t, 52, tracker.accountID)
+	}}
+	provider.SetRefreshAPI(api, executor)
+	token, err = provider.GetAccessToken(ctx, &stale)
+	require.True(t, IsRetryableCodexModelsManifestError(err), "admission denial must not fall back to the old token")
+	require.Empty(t, token)
+	require.Zero(t, executor.refreshCalls)
+	require.Zero(t, tracker.releases)
+	tracker.deny = false
+	_, err = provider.GetAccessToken(ctx, &stale)
+	require.NoError(t, err)
+	require.Equal(t, 1, executor.refreshCalls)
+	require.Equal(t, 2, tracker.claims)
+	require.Equal(t, 1, tracker.releases)
+	require.Empty(t, tracker.active)
+}
+
 func TestOpenAITokenProvider_CacheHit(t *testing.T) {
 	cache := newOpenAITokenCacheStub()
 	account := &Account{

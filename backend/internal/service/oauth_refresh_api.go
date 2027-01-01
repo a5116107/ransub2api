@@ -288,6 +288,15 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	if ctxErr := refreshContextErr(ctx); ctxErr != nil {
 		return nil, ctxErr
 	}
+	// Only the lock owner that still needs a provider call owns an outbound
+	// refresh. A lock loser or a fresh DB credential needs no admission.
+	if freshAccount.Platform == PlatformOpenAI {
+		release, err := beginModelCredentialRefresh(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	attemptedAccount := snapshotOAuthRefreshAccount(freshAccount)
 	newCredentials, refreshErr := executor.Refresh(ctx, freshAccount)
 	if refreshErr == nil && hasOpenAIRefreshCredentials(attemptedAccount, newCredentials) {

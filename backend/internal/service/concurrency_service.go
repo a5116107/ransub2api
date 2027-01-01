@@ -425,6 +425,8 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 	return s.acquireAccountRequest(ctx, accountID, maxConcurrency, false)
 }
 
+var errAuxiliaryAccountUnavailable = errors.New("account unavailable for auxiliary request")
+
 // beginAuxiliaryAccountRequest protects the entire outbound operation, not
 // just receipt of HTTP headers. It never queues or takes a generation seat.
 func (s *ConcurrencyService) beginAuxiliaryAccountRequest(ctx context.Context, account *Account) (func(), error) {
@@ -439,7 +441,7 @@ func (s *ConcurrencyService) beginAuxiliaryAccountRequest(ctx context.Context, a
 		return nil, err
 	}
 	if !got.Acquired {
-		return nil, errors.New("account unavailable for auxiliary request")
+		return nil, errAuxiliaryAccountUnavailable
 	}
 	return got.ReleaseFunc, nil
 }

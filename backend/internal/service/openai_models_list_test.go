@@ -318,11 +318,17 @@ func TestFetchOpenAIModelsListResolvesShadowOAuthCredentials(t *testing.T) {
 	_, calls := newCodexModelsOAuthCacheServer(t, `{"models":[{"slug":"parent-model"}]}`)
 	parent := newCodexModelsTestAccount()
 	shadow := &Account{ID: 9, Platform: PlatformOpenAI, Type: AccountTypeOAuth, ParentAccountID: &parent.ID}
-	s := &OpenAIGatewayService{accountRepo: newStubCredRepo(parent)}
+	tracker := &auxiliaryRequestTestCache{}
+	shadow.Concurrency = 2
+	s := &OpenAIGatewayService{accountRepo: newStubCredRepo(parent), concurrencyService: &ConcurrencyService{cache: tracker}}
 	response, err := s.FetchOpenAIModelsList(context.Background(), shadow)
 	require.NoError(t, err)
 	require.Contains(t, string(response.Body), `"id":"parent-model"`)
 	require.EqualValues(t, 1, calls.Load())
+	require.Equal(t, shadow.ID, tracker.accountID)
+	require.True(t, tracker.finite)
+	require.Equal(t, 1, tracker.releases)
+	require.Empty(t, tracker.active)
 }
 
 func TestProjectAccountModelsCannotExposeCodexMediaThroughAlias(t *testing.T) {
@@ -380,6 +386,89 @@ func TestApplyCodexModelsMappingPreservesUnchangedBodyAndETag(t *testing.T) {
 			require.NoError(t, ApplyPinnedCodexModelsMapping(response, account, group))
 			require.Equal(t, body, response.Body)
 			require.Equal(t, `W/"upstream-validator"`, response.ETag)
+		})
+	}
+}
+
+func TestOpenAIModelsRegionalDiscovery(t *testing.T) {
+	for _, route := range []string{"standard", "codex", "bps"} {
+		t.Run(route, func(t *testing.T) {
+			ctx, cancel := WithAPIKeyAdmissionOwner(t.Context())
+			defer cancel()
+			tracker := &auxiliaryRequestTestCache{deny: true}
+			account := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+			body := `{"data":[{"id":"standard"}]}`
+			if route == "codex" {
+				body = `{"models":[{"slug":"codex"}]}`
+			} else if route == "bps" {
+				account, body = excelAccount(), bpsAccessFixture
+			}
+			calls, closed := 0, 0
+			s := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, id int64, _ int) (*http.Response, error) {
+				calls++
+				require.Equal(t, account.ID, id)
+				require.Equal(t, id, tracker.accountID)
+				require.True(t, tracker.finite)
+				resp := ordinaryModelsUpstreamResponse(body)
+				resp.Body = &cacheProbeRouteCloseBody{ReadCloser: resp.Body, change: func() {
+					closed++
+					assert.True(t, strings.HasPrefix(tracker.active, AuxiliaryAccountRequestPrefix))
+				}}
+				if calls == 1 {
+					return resp, io.ErrUnexpectedEOF
+				}
+				return resp, nil
+			}})
+			s.concurrencyService = &ConcurrencyService{cache: tracker}
+			fetch := func() (*OpenAIModelsResponse, error) {
+				switch route {
+				case "codex":
+					return s.FetchCodexModelsManifest(ctx, account, "", "")
+				case "bps":
+					return s.FetchExcelBPSModelsList(ctx, account)
+				default:
+					return s.FetchOpenAIModelsList(ctx, account)
+				}
+			}
+			_, err := fetch()
+			require.Equal(t, http.StatusServiceUnavailable, infraerrors.Code(err))
+			require.True(t, IsRetryableCodexModelsManifestError(err))
+			require.Zero(t, tracker.releases)
+			tracker.deny, tracker.trackErr = false, fmt.Errorf("ambiguous claim")
+			_, err = fetch()
+			require.Equal(t, http.StatusServiceUnavailable, infraerrors.Code(err))
+			require.False(t, IsRetryableCodexModelsManifestError(err))
+			require.NotContains(t, err.Error(), "ambiguous claim")
+			require.Equal(t, 1, tracker.releases)
+			require.Empty(t, tracker.active)
+			require.Zero(t, calls)
+			tracker.trackErr = nil
+			_, err = fetch()
+			require.Error(t, err)
+			require.Equal(t, 1, closed, "response returned together with an error must close")
+			require.Empty(t, tracker.active)
+			fresh, err := fetch()
+			require.NoError(t, err)
+			require.NotEmpty(t, fresh.Body)
+			tracker.deny = true
+			hit, err := fetch()
+			require.NoError(t, err)
+			require.Equal(t, fresh, hit)
+			require.Equal(t, 4, tracker.claims)
+			require.Equal(t, 3, tracker.releases)
+			require.Equal(t, 2, closed)
+			require.Equal(t, 2, calls)
+			require.Empty(t, tracker.active)
+			if route != "bps" {
+				expireCodexModelsManifestCache(s, 2*time.Minute)
+				for range 2 {
+					stale, err := fetch()
+					require.NoError(t, err)
+					require.Equal(t, fresh, stale)
+				}
+				require.Equal(t, 6, tracker.claims, "denial must not renew cached data")
+				require.Equal(t, 2, calls)
+			}
 		})
 	}
 }

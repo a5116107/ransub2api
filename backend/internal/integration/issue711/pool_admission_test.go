@@ -426,11 +426,15 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		require.NoError(t, west.Close(ctx, g.Region, receipt))
 		tryPool(t, c, true)
 	})
-	t.Run("remote token count drains without a generation seat or bill", func(t *testing.T) {
+	remote := func(t *testing.T, catalog bool) {
+		path, body := "/v1/responses/input_tokens", `{"input_tokens":42}`
+		if catalog {
+			path, body = "/v1/models", `{"models":[{"slug":"test-catalog"}]}`
+		}
 		var sends atomic.Int32
 		started, finish := make(chan struct{}), make(chan struct{})
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/v1/responses/input_tokens", r.URL.Path)
+			assert.Equal(t, path, r.URL.Path)
 			w.Header().Set("Content-Type", "application/json")
 			w.(http.Flusher).Flush()
 			if sends.Add(1) == 1 {
@@ -438,7 +442,7 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 			}
 			select {
 			case <-finish:
-				_, _ = w.Write([]byte(`{"input_tokens":42}`))
+				_, _ = w.Write([]byte(body))
 			case <-r.Context().Done():
 			}
 		}))
@@ -474,7 +478,7 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
  (SELECT primary_used FROM regional_slot_budgets WHERE kind='account' AND resource_id=$1),
  (SELECT count(*) FROM regional_primary_slots WHERE kind='upstream_key' AND NOT released),
  (SELECT count(*) FROM usage_logs WHERE account_id=$1)+(SELECT count(*) FROM usage_billing_dedup)`, a).Scan(&aux, &generation, &keys, &bills))
-			require.Equal(t, active, aux, "count ownership")
+			require.Equal(t, active, aux, "auxiliary ownership")
 			require.Equal(t, seats, generation)
 			require.Equal(t, active, keys, "shared supplier key")
 			require.Zero(t, bills)
@@ -485,15 +489,47 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		rec := httptest.NewRecorder()
 		done := make(chan struct{})
 		var result error
-		go func() { defer close(done); result = count(rec) }()
-		respond := sync.OnceFunc(func() { close(finish); <-done })
+		call, disconnect := context.WithCancel(ctx)
+		defer disconnect()
+		go func() {
+			defer close(done)
+			if catalog {
+				_, result = gw.FetchCodexModelsManifest(call, selected, "0.137.0", "")
+			} else {
+				result = count(rec)
+			}
+		}()
+		respond := sync.OnceFunc(func() {
+			close(finish)
+			<-done
+			if catalog {
+				// Even on a failed assertion, wait for the detached owner before
+				// the fixture or its database is torn down. The waiter left early.
+				assert.Eventually(t, func() bool {
+					var drained bool
+					err := eastDB.QueryRowContext(ctx, `SELECT
+ NOT EXISTS (SELECT 1 FROM regional_unlimited_account_requests WHERE account_id=$1 AND request_id LIKE 'aux:%')
+ AND NOT EXISTS (SELECT 1 FROM regional_primary_slots WHERE kind='upstream_key' AND NOT released)`, a).Scan(&drained)
+					return err == nil && drained
+				}, 5*time.Second, 10*time.Millisecond)
+			}
+		})
 		defer respond()
 		select {
 		case <-started:
 		case <-done:
-			t.Fatalf("expected outbound count, got %d: %v", rec.Code, result)
+			t.Fatalf("expected outbound request, got %d: %v", rec.Code, result)
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
+		}
+		if catalog {
+			disconnect()
+			select {
+			case <-done:
+				require.ErrorIs(t, result, context.Canceled)
+			case <-ctx.Done():
+				t.Fatal("cancelled waiter did not detach")
+			}
 		}
 		check(1, 1)
 		seat.ReleaseFunc()
@@ -501,22 +537,37 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		check(1, 0)
 		tryPool(t, a, false)
 		respond()
-		require.NoError(t, result)
-		require.JSONEq(t, `{"input_tokens":42}`, rec.Body.String())
+		if catalog {
+			// The disconnected caller did not cancel or duplicate this refresh.
+			manifest, err := gw.FetchCodexModelsManifest(ctx, selected, "0.137.0", "")
+			require.NoError(t, err)
+			require.Contains(t, string(manifest.Body), "test-catalog")
+		} else {
+			require.NoError(t, result)
+			require.JSONEq(t, body, rec.Body.String())
+		}
 		check(0, 0)
 		tryPool(t, a, true)
 		// The same stale account must not open another connection after binding.
-		rec = httptest.NewRecorder()
-		require.Error(t, count(rec))
-		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
-		rec = httptest.NewRecorder()
-		local, _ := gin.CreateTestContext(rec)
-		local.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses/input_tokens", nil)
-		require.NoError(t, gw.ForwardResponsesInputTokens(ctx, local, selected, []byte(`{"model":"gpt-5.4","input":"hi"}`)))
-		require.Equal(t, http.StatusOK, rec.Code)
+		if catalog {
+			_, err = gw.FetchCodexModelsManifest(ctx, selected, "0.138.0", "")
+			require.Error(t, err)
+			require.True(t, service.IsRetryableCodexModelsManifestError(err))
+		} else {
+			rec = httptest.NewRecorder()
+			require.Error(t, count(rec))
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			rec = httptest.NewRecorder()
+			local, _ := gin.CreateTestContext(rec)
+			local.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses/input_tokens", nil)
+			require.NoError(t, gw.ForwardResponsesInputTokens(ctx, local, selected, []byte(`{"model":"gpt-5.4","input":"hi"}`)))
+			require.Equal(t, http.StatusOK, rec.Code)
+		}
 		require.Equal(t, int32(1), sends.Load())
 		check(0, 0)
-	})
+	}
+	t.Run("remote token count drains without a generation seat or bill", func(t *testing.T) { remote(t, false) })
+	t.Run("catalog refresh drains after the client disconnects", func(t *testing.T) { remote(t, true) })
 	t.Run("client disconnect cannot open a new pool before HTTP forwarding returns", func(t *testing.T) {
 		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET schedulable=(id=$1)`, a)
 		require.NoError(t, err)

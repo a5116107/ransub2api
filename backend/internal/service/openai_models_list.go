@@ -17,6 +17,9 @@ type openAIModelsReadPolicy uint8
 
 const (
 	openAIModelsReadDefault openAIModelsReadPolicy = iota
+	// Management sync owns a complete live read, never a shared display hit.
+	// Unlike whitelist-only edits, normal sync retains credential maintenance.
+	openAIModelsReadSync
 	// A replacement whitelist needs this request's complete upstream response.
 	// It must not refresh credentials, recover tasks or change account health.
 	openAIModelsReadWhitelist
@@ -27,7 +30,7 @@ const (
 // Codex source. Account mappings and group policy are applied after this cache.
 func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, account *Account) (*OpenAIModelsResponse, error) {
 	if account != nil && account.IsExcelBPSEnabled() {
-		return s.fetchExcelBPSAccountModels(ctx, account)
+		return s.fetchExcelBPSAccountModelsWithPolicy(ctx, account, openAIModelsReadDefault)
 	}
 	return s.fetchNativeOpenAIModelsList(ctx, account)
 }
@@ -90,7 +93,7 @@ func (s *OpenAIGatewayService) fetchNativeOpenAIModelsListWithPolicy(ctx context
 		return response, nil
 	}
 	var response *OpenAIModelsResponse
-	if policy == openAIModelsReadWhitelist {
+	if policy != openAIModelsReadDefault {
 		request.headers.Del("If-None-Match")
 		request.headers.Set("Cache-Control", "no-cache")
 		response, err = fetch(ctx, "")

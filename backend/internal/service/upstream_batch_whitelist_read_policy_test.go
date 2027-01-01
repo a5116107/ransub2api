@@ -186,11 +186,14 @@ func TestBatchWhitelistBPSNativeFreshCompleteSuccess(t *testing.T) {
 	require.NoError(t, err)
 	f.nativeBody.Store(`{"models":[{"slug":"gpt-native-a"},{"slug":"gpt-native-b"}]}`)
 	f.bpsBody.Store(`{"allowed":true,"model_catalog":{"models":[{"id":"gpt-7-new"}]}}`)
+	tracker := &auxiliaryRequestTestCache{deny: true}
+	f.gateway.concurrencyService = &ConcurrencyService{cache: tracker}
 	before, err := json.Marshal(f.repo.account)
 	require.NoError(t, err)
 	catalog, err := f.service.SyncUpstreamModelCatalogWithOptions(context.Background(), f.repo.account, whitelistOnlyOptions(t))
 	require.NoError(t, err)
 	require.True(t, catalog.Applied)
+	require.Zero(t, tracker.claims)
 	assert.EqualValues(t, 2, f.nativeCalls.Load(), "native fresh cache must also be bypassed")
 	assert.EqualValues(t, 2, f.bpsCalls.Load(), "BPS fresh cache must also be bypassed")
 	require.Equal(t, map[string]string{
@@ -268,4 +271,37 @@ func TestBatchWhitelistBPSExpiredLegacyTokenDoesNotDisable(t *testing.T) {
 	require.Zero(t, f.nativeCalls.Load())
 	require.Zero(t, f.repo.applyCalls)
 	f.assertNoAccountSideEffects(t, before)
+}
+
+func TestOpenAIModelsManagementSyncRequiresBothLiveSources(t *testing.T) {
+	for _, failing := range []string{"native", "bps"} {
+		t.Run(failing, func(t *testing.T) {
+			f := newBatchWhitelistReadFixture(t)
+			f.service.modelMetadataRegistry = map[string]modelsDevProvider{"test": {API: "https://provider.example/v1"}}
+			f.service.modelMetadataRegistryAt = time.Now()
+			ctx := t.Context()
+			// A display hit must not authorize overwriting a complete mapping.
+			_, err := f.gateway.FetchOpenAIModelsList(ctx, f.repo.account)
+			require.NoError(t, err)
+			tracker := &auxiliaryRequestTestCache{deny: true}
+			f.gateway.concurrencyService = &ConcurrencyService{cache: tracker}
+			status := &f.nativeStatus
+			if failing == "bps" {
+				status = &f.bpsStatus
+			}
+			status.Store(http.StatusServiceUnavailable)
+			opts := UpstreamModelSyncOptions{Apply: true}
+			_, err = f.service.SyncUpstreamModelCatalogWithOptions(ctx, f.repo.account, opts)
+			require.Error(t, err)
+			require.Zero(t, f.repo.applyCalls)
+			status.Store(http.StatusOK)
+			catalog, err := f.service.SyncUpstreamModelCatalogWithOptions(ctx, f.repo.account, opts)
+			require.NoError(t, err)
+			require.True(t, catalog.Applied)
+			require.Equal(t, 1, f.repo.applyCalls)
+			require.Equal(t, "gpt-7-new", f.repo.mapping["gpt-7-new"])
+			require.Equal(t, "gpt-native-b", f.repo.mapping["native-alias"])
+			require.Zero(t, tracker.claims, "management sync has its own policy")
+		})
+	}
 }

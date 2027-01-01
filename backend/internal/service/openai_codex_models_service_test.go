@@ -1902,15 +1902,29 @@ func TestFetchCodexModelsManifestAgentIdentityRecoversInvalidTaskOnce(t *testing
 	openAIAgentIdentityAuthAPIBaseURL = server.URL
 	t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = originalAuthBase })
 
-	s := &OpenAIGatewayService{accountRepo: repo}
+	tracker := &auxiliaryRequestTestCache{}
+	s := &OpenAIGatewayService{accountRepo: repo, concurrencyService: &ConcurrencyService{cache: tracker}}
 	manifest, err := s.FetchCodexModelsManifest(context.Background(), account, "0.137.0", "")
 	require.NoError(t, err)
 	require.Equal(t, `{"models":[]}`, string(manifest.Body))
 	require.Equal(t, 2, modelsCalls)
 	require.Equal(t, 1, registerCalls)
+	require.Equal(t, 1, tracker.claims, "401, registration and retry share one owner")
+	require.Equal(t, 1, tracker.releases)
+	require.Empty(t, tracker.active)
 	require.Len(t, assertions, 2)
 	require.Equal(t, "task-models-old", decodeAgentAssertionTask(t, assertions[0]))
 	require.Equal(t, "task-models-new", decodeAgentAssertionTask(t, assertions[1]))
+
+	delete(account.Credentials, "task_id")
+	tracker.deny = true
+	_, err = s.FetchCodexModelsManifest(t.Context(), account, "0.138.0", "")
+	require.Equal(t, http.StatusServiceUnavailable, infraerrors.Code(err))
+	require.True(t, IsRetryableCodexModelsManifestError(err))
+	require.Equal(t, 2, tracker.claims)
+	require.Equal(t, 1, tracker.releases)
+	require.Equal(t, 1, registerCalls, "denial precedes initial task creation")
+	require.Equal(t, 2, modelsCalls)
 }
 
 func TestFetchCodexModelsManifestAgentIdentityRedactsUpstreamErrors(t *testing.T) {

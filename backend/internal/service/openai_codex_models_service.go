@@ -1776,7 +1776,7 @@ func (s *OpenAIGatewayService) fetchNativeCodexModelsManifest(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) fetchNativeCodexModelsManifestWithPolicy(ctx context.Context, account *Account, clientVersion, ifNoneMatch string, policy openAIModelsReadPolicy) (*OpenAIModelsResponse, error) {
-	useCache := policy != openAIModelsReadWhitelist && !isFreshOpenAICredentialProbe(ctx)
+	useCache := policy == openAIModelsReadDefault && !isFreshOpenAICredentialProbe(ctx)
 	if account == nil {
 		return nil, infraerrors.New(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_ACCOUNT_REQUIRED", "account is required")
 	}
@@ -1839,8 +1839,20 @@ func (s *OpenAIGatewayService) fetchNativeCodexModelsManifestWithPolicy(ctx cont
 		// 清单按请求头分桶缓存并跨用户共享：不携带用户身份。
 		credAccount.ApplyHeaderOverridesWithContext(withoutHeaderOverrideRequestScope(ctx), headers)
 	} else {
-		authHeaders, authErr := s.buildOpenAIAuthenticationHeaders(ctx, credAccount, authToken)
+		// Registration may precede the cache lookup. A later task recovery
+		// already belongs to the manifest refresh and needs no second claim.
+		authCtx := ctx
+		if useCache && credAccount.IsOpenAIAgentIdentity() {
+			authCtx = s.withModelCredentialAdmission(ctx, account)
+		}
+		authHeaders, authErr := s.buildOpenAIAuthenticationHeaders(authCtx, credAccount, authToken)
 		if authErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if infraerrors.Reason(authErr) == modelDiscoveryUnavailable {
+				return nil, authErr
+			}
 			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_CODEX_MODELS_AUTH_FAILED", "build Codex models authentication: %v", authErr)
 		}
 		for key, values := range authHeaders {
@@ -1932,7 +1944,7 @@ func (s *OpenAIGatewayService) fetchNativeCodexModelsManifestWithPolicy(ctx cont
 		return s.fetchCodexModelsManifestUpstream(fetchCtx, request, ifNoneMatch)
 	}
 	if !useCache {
-		// Credential inspection must observe this request's upstream response.
+		// Management sync and credential inspection need this request's response.
 		// Neither cached success, stale fallback nor an independent background
 		// refresh can verify the current token or the current inspection lease.
 		return oauthFetch(ctx, "")
@@ -1977,6 +1989,56 @@ func (s *OpenAIGatewayService) handleCodexModelsManifestAccountAuthError(ctx con
 	s.handleOpenAIAccountUpstreamError(ctx, account, upstreamErr.statusCode, headers, upstreamErr.body)
 }
 
+const modelDiscoveryUnavailable = "OPENAI_MODELS_ACCOUNT_UNAVAILABLE"
+
+type modelDiscoveryAdmission struct {
+	concurrency *ConcurrencyService
+	account     *Account
+}
+
+func (a modelDiscoveryAdmission) begin(ctx context.Context) (func(), error) {
+	release, err := a.concurrency.beginAuxiliaryAccountRequest(ctx, a.account)
+	if err == nil {
+		return release, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	// A local refusal is not a credential error. Only a confirmed account
+	// refusal can benefit from reselection, not a database outage.
+	return nil, &codexModelsManifestUpstreamError{
+		err:       infraerrors.New(http.StatusServiceUnavailable, modelDiscoveryUnavailable, "模型列表暂时不可用，请稍后重试"),
+		retryable: errors.Is(err, errAuxiliaryAccountUnavailable),
+	}
+}
+
+// Return ownership after the response, retries and any proxy lease have
+// closed, before making the completed result visible to new callers.
+func (a modelDiscoveryAdmission) fetch(ctx context.Context, run func(context.Context) (*OpenAIModelsResponse, error)) (*OpenAIModelsResponse, error) {
+	release, err := a.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return run(ctx)
+}
+
+type modelCredentialAdmissionKey struct{}
+
+// Only the pre-cache credential lookup carries this scope. A saved grant or
+// task never needs admission; the actual refresh registers the selected account.
+func (s *OpenAIGatewayService) withModelCredentialAdmission(ctx context.Context, account *Account) context.Context {
+	if !s.concurrencyService.TracksAccountRequests() {
+		return ctx
+	}
+	return context.WithValue(ctx, modelCredentialAdmissionKey{}, modelDiscoveryAdmission{s.concurrencyService, account})
+}
+
+func beginModelCredentialRefresh(ctx context.Context) (func(), error) {
+	admission, _ := ctx.Value(modelCredentialAdmissionKey{}).(modelDiscoveryAdmission)
+	return admission.begin(ctx)
+}
+
 func (s *OpenAIGatewayService) fetchCachedOpenAIModels(ctx context.Context, request openAIModelsRequest, fetch func(ctx context.Context, ifNoneMatch string) (*OpenAIModelsResponse, error), ifNoneMatch string) (*OpenAIModelsResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1992,7 +2054,7 @@ func (s *OpenAIGatewayService) fetchCachedOpenAIModels(ctx context.Context, requ
 		// independently so cancellation cannot strand work or cancel a peer.
 		refreshCtx, cancel := context.WithTimeout(ctx, codexModelsManifestRequestTimeout)
 		defer cancel()
-		refreshed, err := s.fetchAndCacheOpenAIModels(refreshCtx, cacheKey, fetch)
+		refreshed, err := s.fetchAndCacheOpenAIModels(refreshCtx, cacheKey, request, fetch)
 		if err != nil {
 			if refreshCtx.Err() == nil && state == openAIModelsCacheStale {
 				return openAIModelsResponseForClient(manifest, ifNoneMatch), nil
@@ -2029,17 +2091,22 @@ func (s *OpenAIGatewayService) refreshCachedOpenAIModels(cacheKey string, reques
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), codexModelsManifestRequestTimeout)
 		defer cancel()
-		return s.fetchAndCacheOpenAIModels(ctx, cacheKey, fetch)
+		return s.fetchAndCacheOpenAIModels(ctx, cacheKey, request, fetch)
 	})
 }
 
-func (s *OpenAIGatewayService) fetchAndCacheOpenAIModels(ctx context.Context, cacheKey string, fetch func(context.Context, string) (*OpenAIModelsResponse, error)) (*OpenAIModelsResponse, error) {
+func (s *OpenAIGatewayService) fetchAndCacheOpenAIModels(ctx context.Context, cacheKey string, request openAIModelsRequest, fetch func(context.Context, string) (*OpenAIModelsResponse, error)) (*OpenAIModelsResponse, error) {
 	cached, _ := s.openAIModelsCache.get(cacheKey, time.Now())
 	ifNoneMatch := ""
 	if cached != nil {
 		ifNoneMatch = cached.upstreamETag
 	}
-	manifest, err := fetch(ctx, ifNoneMatch)
+	// The refresh owns the outgoing request, not the caller that started it.
+	// Keep the selected identity even if a shadow uses its parent's credentials.
+	admission := modelDiscoveryAdmission{s.concurrencyService, &Account{ID: request.accountID, Concurrency: request.accountConcurrency}}
+	manifest, err := admission.fetch(ctx, func(ctx context.Context) (*OpenAIModelsResponse, error) {
+		return fetch(ctx, ifNoneMatch)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -2106,6 +2173,9 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 		}
 	}
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		if IsUpstreamKeyAdmissionFailure(err) || errors.Is(err, ErrUpstreamKeyLease) {
 			return nil, &codexModelsManifestUpstreamError{err: err, retryable: false}
 		}
@@ -2113,6 +2183,9 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 			err:       infraerrors.New(http.StatusBadGateway, "OPENAI_CODEX_MODELS_UPSTREAM_FAILED", "模型列表请求失败，请稍后重试"),
 			retryable: isRetryableCodexModelsManifestTransportError(err),
 		}
+	}
+	if resp == nil || resp.Body == nil {
+		return nil, invalidOpenAIModelsList(errors.New("upstream returned no model catalog response"))
 	}
 	defer func() { _ = resp.Body.Close() }()
 

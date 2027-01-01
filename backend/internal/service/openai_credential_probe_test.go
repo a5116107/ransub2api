@@ -67,9 +67,12 @@ func TestAccountTokenGuardV2FreshProbeBypassesWarmAndStaleSuccess(t *testing.T) 
 			if test.age != 0 {
 				expireCodexModelsManifestCache(gateway, test.age)
 			}
+			tracker := &auxiliaryRequestTestCache{deny: true}
+			gateway.concurrencyService = &ConcurrencyService{cache: tracker}
 			upstream.status.Store(http.StatusUnauthorized)
 			response, err := gateway.FetchOpenAIModelsListFresh(context.Background(), account)
 			require.Nil(t, response)
+			require.Zero(t, tracker.claims)
 			var rejected *codexModelsManifestUpstreamError
 			require.ErrorAs(t, err, &rejected)
 			require.Equal(t, http.StatusUnauthorized, rejected.statusCode)

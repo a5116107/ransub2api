@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -97,15 +98,25 @@ func (s *OpenAIGatewayService) fetchExcelBPSModelsListWithPolicy(ctx context.Con
 	if s == nil || s.httpUpstream == nil || account == nil || !account.IsOpenAI() || !account.IsExcelBPSEnabled() {
 		return nil, fmt.Errorf("excel BPS model discovery is unavailable")
 	}
+	shared := policy == openAIModelsReadDefault
 	var token string
 	var err error
+	var admission modelDiscoveryAdmission
 	if policy == openAIModelsReadWhitelist {
 		token, err = s.getExcelBPSAccessTokenReadOnly(ctx, account)
 	} else {
-		token, err = s.getExcelBPSAccessToken(ctx, account)
+		authCtx := ctx
+		if shared {
+			admission = modelDiscoveryAdmission{s.concurrencyService, account}
+			authCtx = s.withModelCredentialAdmission(ctx, account)
+		}
+		token, err = s.getExcelBPSAccessToken(authCtx, account)
 	}
 	if err != nil {
-		if IsExcelAuthorizationError(err) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if IsExcelAuthorizationError(err) || infraerrors.Reason(err) == modelDiscoveryUnavailable {
 			return nil, err
 		}
 		return nil, infraerrors.New(502, "EXCEL_BPS_MODELS_AUTH_UNAVAILABLE", "Excel BPS credentials are unavailable")
@@ -122,38 +133,32 @@ func (s *OpenAIGatewayService) fetchExcelBPSModelsListWithPolicy(ctx context.Con
 	request.Body = nil
 	request.ContentLength = 0
 	request.Header.Set("Accept", "application/json")
-	if policy == openAIModelsReadWhitelist {
+	if !shared {
 		request.Header.Set("Cache-Control", "no-cache")
 		request.Header.Del("If-None-Match")
 	}
 	request.URL.Path = "/basispoints/api/responses/access"
 	request.URL.RawQuery = "include_models=true"
-	proxy := upstreamModelsProxyURL(account)
-	identity := openAIModelsRequest{url: request.URL.String(), headers: request.Header, proxyURL: fmt.Sprintf("%s|bps_pool:%s|managed:%t", proxy, account.ExcelBPSProxySource(), account.IsExcelBPSMihomoEnabled()), accountID: account.ID, credentialAccountID: account.ID, standardModelsList: true}
+	baseProxy := upstreamModelsProxyURL(account)
+	identity := openAIModelsRequest{url: request.URL.String(), headers: request.Header, proxyURL: fmt.Sprintf("%s|bps_pool:%s|managed:%t", baseProxy, account.ExcelBPSProxySource(), account.IsExcelBPSMihomoEnabled()), accountID: account.ID, credentialAccountID: account.ID, standardModelsList: true}
 	key := buildOpenAIModelsCacheKey(identity)
-	if policy != openAIModelsReadWhitelist {
+	if shared {
 		if cached, state := s.excelBPSModelsCache.get(key, time.Now()); state == openAIModelsCacheFresh {
 			return openAIModelsResponseForClient(cached, ""), nil
 		}
 	}
-	fetch := func(fetchCtx context.Context) (*OpenAIModelsResponse, error) {
-		if policy != openAIModelsReadWhitelist {
-			if cached, state := s.excelBPSModelsCache.get(key, time.Now()); state == openAIModelsCacheFresh {
-				return cached, nil
-			}
-		}
-		fetchCtx, cancel := context.WithTimeout(fetchCtx, 5*time.Second)
-		defer cancel()
-		var lease excelBPSLease
+	fetchUpstream := func(fetchCtx context.Context) (*OpenAIModelsResponse, error) {
+		proxy := baseProxy
 		if account.IsExcelBPSMihomoEnabled() || account.ExcelBPSRequestProxyEnabled() {
-			proxy, lease, err = s.excelBPSAcquireFor(account)(fetchCtx, fmt.Sprintf("transient:bps-models:%d", account.ID))
+			selectedProxy, lease, err := s.excelBPSAcquireFor(account)(fetchCtx, fmt.Sprintf("transient:bps-models:%d", account.ID))
 			if err != nil {
 				return nil, fmt.Errorf("excel BPS discovery proxy is unavailable")
 			}
 			defer lease.Release()
+			proxy = selectedProxy
 		}
 		req := request.Clone(WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamProfile(fetchCtx, HTTPUpstreamProfileExcelBPS)))
-		if err = s.fenceAuthConnectionEgress(fetchCtx, req, account); err != nil {
+		if err := s.fenceAuthConnectionEgress(fetchCtx, req, account); err != nil {
 			return nil, err
 		}
 		response, err := s.httpUpstream.Do(req, proxy, account.ID, account.Concurrency)
@@ -166,8 +171,9 @@ func (s *OpenAIGatewayService) fetchExcelBPSModelsListWithPolicy(ctx context.Con
 		if response == nil || response.Body == nil {
 			return nil, fmt.Errorf("excel BPS model discovery returned no response")
 		}
-		defer func() { _ = response.Body.Close() }()
-		stop := context.AfterFunc(fetchCtx, func() { _ = response.Body.Close() })
+		closeBody := sync.OnceFunc(func() { _ = response.Body.Close() })
+		defer closeBody()
+		stop := context.AfterFunc(fetchCtx, closeBody)
 		defer stop()
 		if response.StatusCode != http.StatusOK {
 			return nil, infraerrors.New(502, "EXCEL_BPS_MODELS_UPSTREAM_REJECTED", fmt.Sprintf("Excel BPS model discovery returned HTTP %d", response.StatusCode))
@@ -180,16 +186,29 @@ func (s *OpenAIGatewayService) fetchExcelBPSModelsListWithPolicy(ctx context.Con
 		if err != nil {
 			return nil, err
 		}
+		return &OpenAIModelsResponse{Body: body, ETag: codexModelsManifestBodyETag(body)}, nil
+	}
+	fetch := func(fetchCtx context.Context) (*OpenAIModelsResponse, error) {
+		if shared {
+			if cached, state := s.excelBPSModelsCache.get(key, time.Now()); state == openAIModelsCacheFresh {
+				return cached, nil
+			}
+		}
+		fetchCtx, cancel := context.WithTimeout(fetchCtx, 5*time.Second)
+		defer cancel()
+		manifest, err := admission.fetch(fetchCtx, fetchUpstream)
+		if err != nil {
+			return nil, err
+		}
 		if err := fetchCtx.Err(); err != nil {
 			return nil, err
 		}
-		manifest := &OpenAIModelsResponse{Body: body, ETag: codexModelsManifestBodyETag(body)}
-		if policy != openAIModelsReadWhitelist {
+		if shared {
 			s.excelBPSModelsCache.set(key, manifest, time.Now())
 		}
 		return manifest, nil
 	}
-	if policy == openAIModelsReadWhitelist {
+	if !shared {
 		// No shared cache, detached singleflight or background work can verify
 		// the current destructive edit. Cancellation belongs to this caller.
 		return fetch(ctx)
@@ -305,15 +324,8 @@ func applyExcelBPSEffortsToManifest(body, access []byte, account *Account) ([]by
 
 // Independent BPS discovery applies to the actual selected model route. Native
 // models keep their own source; a native source failure cannot invent BPS access.
-func (s *OpenAIGatewayService) fetchExcelBPSAccountModels(ctx context.Context, account *Account) (*OpenAIModelsResponse, error) {
-	return s.fetchExcelBPSAccountModelsWithPolicy(ctx, account, false)
-}
-
-func (s *OpenAIGatewayService) fetchExcelBPSAccountModelsWithPolicy(ctx context.Context, account *Account, requireComplete bool) (*OpenAIModelsResponse, error) {
-	policy := openAIModelsReadDefault
-	if requireComplete {
-		policy = openAIModelsReadWhitelist
-	}
+func (s *OpenAIGatewayService) fetchExcelBPSAccountModelsWithPolicy(ctx context.Context, account *Account, policy openAIModelsReadPolicy) (*OpenAIModelsResponse, error) {
+	requireComplete := policy != openAIModelsReadDefault
 	access, accessErr := s.fetchExcelBPSModelsListWithPolicy(ctx, account, policy)
 	if accessErr != nil {
 		if ctx.Err() != nil {

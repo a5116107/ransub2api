@@ -164,7 +164,7 @@ func (s *AccountTestService) fetchWhitelistCatalog(ctx context.Context, account 
 	if account.IsExcelBPSEnabled() && s.openaiGatewayService != nil {
 		// The display catalog tolerates one source failing. A replacement
 		// whitelist needs both native and BPS sources when both routes apply.
-		response, fetchErr := s.openaiGatewayService.fetchExcelBPSAccountModelsWithPolicy(ctx, account, true)
+		response, fetchErr := s.openaiGatewayService.fetchExcelBPSAccountModelsWithPolicy(ctx, account, openAIModelsReadWhitelist)
 		if fetchErr != nil {
 			return nil, newUpstreamModelSyncUpstreamError("Excel BPS model discovery failed", fetchErr)
 		}

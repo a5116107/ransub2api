@@ -334,6 +334,11 @@ func ensureAgentIdentityTaskForAccount(ctx context.Context, repo AccountReposito
 	if currentTaskID != "" && (expectedTaskID == "" || currentTaskID != expectedTaskID) {
 		return nil
 	}
+	release, err := beginModelCredentialRefresh(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	newTaskID, err := registerAgentIdentityTask(ctx, credAccount)
 	if err != nil {
 		return err
