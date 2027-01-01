@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-S32-04批图SQL集成race/vet过，Astra无发现；待提交。
+S32-04批图SQL集成race/vet过；0110620d18已推集成，Astra无发现。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务（65%）
