@@ -858,41 +858,27 @@ func (s *ConcurrencyService) CleanupExpiredAccountSlots(ctx context.Context, acc
 
 // StartSlotCleanupWorker starts a background cleanup worker for expired account slots.
 func (s *ConcurrencyService) StartSlotCleanupWorker(_ AccountRepository, interval time.Duration) {
-	if s == nil || s.cache == nil || interval <= 0 {
+	if s == nil || s.cache == nil || s.apiKeyQueueStop == nil || interval <= 0 {
 		return
 	}
 
-	stopCtx := s.apiKeyQueueStopContext()
-	if stopCtx == nil {
-		stopCtx = context.Background()
-	}
-	runCleanup := func() {
-		if stopCtx.Err() != nil {
-			return
-		}
-		cleanupCtx, cancel := context.WithTimeout(stopCtx, 5*time.Second)
-		err := s.cache.CleanupExpiredAccountSlotKeys(cleanupCtx)
-		cancel()
-		if err != nil && stopCtx.Err() == nil {
-			logger.LegacyPrintf("service.concurrency", "Warning: cleanup expired account slots failed: %v", err)
-			return
-		}
-	}
-
-	go func() {
+	s.apiKeyQueueStop.startWorker(func(stopCtx context.Context) {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-
-		runCleanup()
-		for {
+		for stopCtx.Err() == nil {
+			cleanupCtx, cancel := context.WithTimeout(stopCtx, 5*time.Second)
+			err := s.cache.CleanupExpiredAccountSlotKeys(cleanupCtx)
+			cancel()
+			if err != nil && stopCtx.Err() == nil {
+				logger.LegacyPrintf("service.concurrency", "Warning: cleanup expired account slots failed: %v", err)
+			}
 			select {
 			case <-stopCtx.Done():
 				return
 			case <-ticker.C:
-				runCleanup()
 			}
 		}
-	}()
+	})
 }
 
 // GetAccountConcurrencyBatch gets current concurrency counts for multiple accounts.

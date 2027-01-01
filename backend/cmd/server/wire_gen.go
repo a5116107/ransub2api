@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/mihomo"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/qqbot"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -610,6 +611,13 @@ func provideCleanup(
 				return
 			}
 		}
+
+		if concurrencyService != nil {
+			if err := stopRegionalWorker(ctx, concurrencyService.StopAPIKeyQueue); err != nil {
+				log.Printf("[Cleanup] Concurrency join failed; dependencies retained: %v", err)
+				return
+			}
+		}
 		if err := cyberModeration.Stop(ctx); err != nil {
 			log.Printf("[Cleanup] ContentModerationService failed; dependencies retained: %v", err)
 			return
@@ -681,12 +689,6 @@ func provideCleanup(
 			{"OpsRuntimeSettingsRefresh", func() error {
 				if opsService != nil {
 					opsService.StopRuntimeSettingsRefresh()
-				}
-				return nil
-			}},
-			{"APIKeyQueueWaiters", func() error {
-				if concurrencyService != nil {
-					concurrencyService.StopAPIKeyQueue()
 				}
 				return nil
 			}},
@@ -967,6 +969,7 @@ func provideCleanup(
 		}
 
 		infraSteps := []cleanupStep{
+			{"Mihomo", func() error { mihomo.CloseAll(); return nil }},
 			{"Redis", func() error {
 				if rdb == nil {
 					return nil

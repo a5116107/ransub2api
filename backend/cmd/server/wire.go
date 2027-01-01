@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	"github.com/Wei-Shaw/sub2api/internal/mihomo"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/qqbot"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -177,6 +178,14 @@ func provideCleanup(
 				return
 			}
 		}
+		// Internal video requests dispatch back into application services.
+		// Join them before stopping the dependencies used by those handlers.
+		if concurrencyService != nil {
+			if err := stopRegionalWorker(ctx, concurrencyService.StopAPIKeyQueue); err != nil {
+				log.Printf("[Cleanup] Concurrency join failed; dependencies retained: %v", err)
+				return
+			}
+		}
 		if err := cyberModeration.Stop(ctx); err != nil {
 			log.Printf("[Cleanup] ContentModerationService failed; dependencies retained: %v", err)
 			return
@@ -188,7 +197,7 @@ func provideCleanup(
 			fn   func() error
 		}
 
-		// 应用层清理步骤可并行执行，基础设施资源（Redis/Ent）最后按顺序关闭。
+		// 应用层清理步骤可并行执行，基础设施资源（Mihomo/Redis/Ent）最后按顺序关闭。
 		parallelSteps := []cleanupStep{
 			{"AsyncVideoKeyReleaseRecovery", func() error {
 				if openAIGateway != nil {
@@ -249,12 +258,6 @@ func provideCleanup(
 			{"OpsRuntimeSettingsRefresh", func() error {
 				if opsService != nil {
 					opsService.StopRuntimeSettingsRefresh()
-				}
-				return nil
-			}},
-			{"APIKeyQueueWaiters", func() error {
-				if concurrencyService != nil {
-					concurrencyService.StopAPIKeyQueue()
 				}
 				return nil
 			}},
@@ -535,6 +538,7 @@ func provideCleanup(
 		}
 
 		infraSteps := []cleanupStep{
+			{"Mihomo", func() error { mihomo.CloseAll(); return nil }},
 			{"Redis", func() error {
 				if rdb == nil {
 					return nil

@@ -569,7 +569,7 @@ func ProvideConcurrencyService(cache ConcurrencyCache, accountRepo AccountReposi
 		svc.performancePauses = localPerformancePauseReader{reader: snapshot.localSnapshotReader}
 	}
 	if runtime, ok := cache.(interface{ RunRegionalRuntime(context.Context) }); ok {
-		go runtime.RunRegionalRuntime(svc.apiKeyQueueStopContext())
+		svc.apiKeyQueueStop.startWorker(runtime.RunRegionalRuntime)
 	}
 	// This scans shared expired-slot indexes, not this process's live requests.
 	// Keep request leases and regional runtime active on every role; let full

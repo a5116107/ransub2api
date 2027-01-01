@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -201,6 +203,58 @@ func TestRegionalControlVideoDirectoryValidatesConfirmation(t *testing.T) {
 				require.Error(t, err)
 			}
 		})
+	}
+}
+
+type directoryRollbackConn struct {
+	timingFakeConn
+	timingFakeTx
+	rollingBack chan struct{}
+	release     chan struct{}
+}
+
+func (c *directoryRollbackConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	return c, nil
+}
+func (c *directoryRollbackConn) Rollback() error {
+	close(c.rollingBack)
+	<-c.release
+	return nil
+}
+
+func TestRegionalAsyncVideoDirectoryJoinsCanceledRollback(t *testing.T) {
+	conn := &directoryRollbackConn{rollingBack: make(chan struct{}), release: make(chan struct{})}
+	db := sql.OpenDB(timingFakeConnector{conn: conn})
+	defer db.Close()
+	release := sync.OnceFunc(func() { close(conn.release) })
+	defer release()
+	db.SetMaxOpenConns(1)
+	cache := &regionalConcurrencyCache{primary: NewRegionalSlotAuthority(db)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	tx, finish, err := cache.beginRuntimeTx(ctx, nil)
+	require.NoError(t, err)
+	cancel()
+	select {
+	case <-conn.rollingBack:
+	case <-time.After(2 * time.Second):
+		t.Fatal("database/sql did not start rollback")
+	}
+	// ErrTxDone alone is not a barrier for the in-flight driver rollback.
+	require.ErrorIs(t, tx.Rollback(), sql.ErrTxDone)
+	joined := make(chan struct{})
+	go func() { finish(); close(joined) }()
+	select {
+	case <-joined:
+		t.Error("worker returned while the driver was rolling back")
+	case <-time.After(30 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-joined:
+		require.Zero(t, db.Stats().InUse)
+	case <-time.After(2 * time.Second):
+		t.Fatal("database connection was not released")
 	}
 }
 

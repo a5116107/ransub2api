@@ -344,15 +344,25 @@ const (
 // The context lets an in-flight Redis operation be canceled at stop, not only
 // the backoff select.
 type apiKeyQueueStopState struct {
-	once   atomic.Bool
-	ch     chan struct{}
-	ctx    context.Context
-	cancel context.CancelFunc
+	mu      sync.Mutex
+	workers sync.WaitGroup
+	ctx     context.Context
+	cancel  context.CancelFunc
 }
 
 func newAPIKeyQueueStopState() *apiKeyQueueStopState {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &apiKeyQueueStopState{ch: make(chan struct{}), ctx: ctx, cancel: cancel}
+	return &apiKeyQueueStopState{ctx: ctx, cancel: cancel}
+}
+
+// Register before starting the worker. Stop excludes new registrations before
+// it waits, including a cleanup scan requested concurrently with shutdown.
+func (s *apiKeyQueueStopState) startWorker(run func(context.Context)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() == nil {
+		s.workers.Go(func() { run(s.ctx) })
+	}
 }
 
 // APIKeySlotReservation is an owned regular key slot that can be released, or
@@ -495,16 +505,18 @@ func (s *ConcurrencyService) GetAPIKeyQueueStatsBatch(ctx context.Context, apiKe
 	return cache.GetAPIKeyQueueStatsBatch(redisCtx, apiKeyIDs)
 }
 
-// StopAPIKeyQueue cancels wait loops and in-flight admission operations.
+// StopAPIKeyQueue cancels wait loops and in-flight admission operations, then
+// joins the regional runtime and cleanup scans before their dependencies close.
 // Running slots are owned by their forwarding owners and are not released here.
 func (s *ConcurrencyService) StopAPIKeyQueue() {
 	if s == nil || s.apiKeyQueueStop == nil {
 		return
 	}
-	if s.apiKeyQueueStop.once.CompareAndSwap(false, true) {
-		s.apiKeyQueueStop.cancel()
-		close(s.apiKeyQueueStop.ch)
-	}
+	stop := s.apiKeyQueueStop
+	stop.mu.Lock()
+	stop.cancel()
+	stop.mu.Unlock()
+	stop.workers.Wait()
 }
 
 func (s *ConcurrencyService) apiKeyQueueStopped() bool {
@@ -863,7 +875,7 @@ func (s *ConcurrencyService) apiKeyQueueStopChannel() <-chan struct{} {
 	if s == nil || s.apiKeyQueueStop == nil {
 		return nil
 	}
-	return s.apiKeyQueueStop.ch
+	return s.apiKeyQueueStop.ctx.Done()
 }
 
 // apiKeyQueueContextCause returns the typed cancellation cause (e.g. a WS

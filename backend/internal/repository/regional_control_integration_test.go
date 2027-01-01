@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -147,11 +148,17 @@ func TestRegionalControlAccountReceiptWaitsForMedia(t *testing.T) {
 	require.Zero(t, used)
 }
 
-func startSlotControl(t *testing.T, authority *slots.Primary, peer [2]mtls.Identity, accounts []int64, wrap func(http.Handler) http.Handler) string {
+func prepareSlotControl(t *testing.T, authority *slots.Primary, peer [2]mtls.Identity, accounts []int64) *regionalConcurrencyCache {
 	t.Helper()
 	primary := &regionalConcurrencyCache{primary: authority, runtimeConfig: &RegionalConcurrencyRuntimeConfig{Mode: "primary", Listen: "127.0.0.1:0", CAFile: peer[0].CAFile, CertFile: peer[0].CertFile, KeyFile: peer[0].KeyFile,
 		Scope: control.Scope{Region: "us", CertificateSHA256: peer[1].Pin, AccountIDs: accounts, MaximumSlots: 10, MaximumGrant: 1_000_000_000, MaximumLifetime: time.Hour}}}
 	require.NoError(t, primary.prepareControl())
+	return primary
+}
+
+func startSlotControl(t *testing.T, authority *slots.Primary, peer [2]mtls.Identity, accounts []int64, wrap func(http.Handler) http.Handler) string {
+	t.Helper()
+	primary := prepareSlotControl(t, authority, peer, accounts)
 	if wrap != nil {
 		primary.controlServer.Handler = wrap(primary.controlServer.Handler)
 	}
@@ -192,6 +199,81 @@ func startSlotSubscriber(t *testing.T, localDB *sql.DB, schedule, auth service.R
 	c := value.(*regionalConcurrencyCache)
 	t.Cleanup(c.brokerClient.Close)
 	return c, nil
+}
+
+func TestRegionalControlShutdownWaitsForHandler(t *testing.T) {
+	db, _ := UpstreamChannelsTestDatabase(t)
+	authority := NewRegionalSlotAuthority(db)
+	authority.GrantGuard = regionalGrantGuard(testRedis(t), RegionalConcurrencyRuntimeConfig{})
+	require.NoError(t, authority.PublishUpstreamPolicy(t.Context(), config.UpstreamKeyConcurrencyConfig{Revision: 1}))
+	peer := mtls.Pair(t)
+	for _, failure := range []bool{false, true} {
+		t.Run(map[bool]string{false: "normal", true: "listener-error"}[failure], func(t *testing.T) {
+			primary := prepareSlotControl(t, authority, peer, nil)
+			identity, err := tls.LoadX509KeyPair(peer[1].CertFile, peer[1].KeyFile)
+			require.NoError(t, err)
+			client, err := control.NewClient("https://"+primary.controlListener.Addr().String(), primary.controlServer.TLSConfig.ClientCAs, identity, peer[0].Pin)
+			require.NoError(t, err)
+			t.Cleanup(client.Close)
+			entered := make(chan context.Context, 1)
+			release := make(chan struct{})
+			finished := make(chan error, 1)
+			handler := primary.controlServer.Handler
+			primary.controlServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handler.ServeHTTP(w, r)
+				entered <- r.Context()
+				<-release
+				finished <- db.PingContext(t.Context())
+			})
+			svc := service.ProvideConcurrencyService(primary, nil, &config.Config{}, nil)
+			t.Cleanup(svc.StopAPIKeyQueue)
+			finish := sync.OnceFunc(func() { close(release) })
+			defer finish()
+			reply := make(chan error, 1)
+			go func() { _, err := client.UpstreamPolicy(t.Context()); reply <- err }()
+			var request context.Context
+			select {
+			case request = <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("control request not received")
+			}
+			done := make(chan struct{})
+			if failure {
+				require.NoError(t, primary.controlListener.Close())
+			} else {
+				go func() { svc.StopAPIKeyQueue(); close(done) }()
+			}
+			select {
+			case <-request.Done():
+				require.ErrorIs(t, request.Err(), context.Canceled)
+			case <-time.After(2 * time.Second):
+				t.Fatal("control request did not observe shutdown")
+			}
+			if failure {
+				require.True(t, primary.runtimeFailed.Load(), "stop admission before waiting for a slow handler")
+				allowed, err := primary.AcquireAccountSlot(t.Context(), 1, 1, "after-failure")
+				require.ErrorContains(t, err, "regional runtime unavailable")
+				require.False(t, allowed)
+				go func() { svc.StopAPIKeyQueue(); close(done) }()
+			}
+			select {
+			case <-done:
+				t.Fatal("service returned while control handler still owned SQL")
+			case <-time.After(30 * time.Millisecond):
+			}
+			finish()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("control server not joined")
+			}
+			require.NoError(t, <-finished)
+			require.NoError(t, <-reply, "a completed operation must flush within grace")
+			require.Equal(t, failure, primary.runtimeFailed.Load())
+			_, err = client.UpstreamPolicy(t.Context())
+			require.Error(t, err, "the control listener must be closed")
+		})
+	}
 }
 
 func TestRegionalControlTargetRestart(t *testing.T) {
@@ -622,16 +704,17 @@ func TestRegionalControlWithdrawnAccountDrain(t *testing.T) {
 	// must still reach the other operations after restarting the worker.
 	resumed, err := startSlotSubscriber(t, localDB, stream, auth, nil, "not-sent", "second", "first")
 	require.NoError(t, err)
-	run, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() { defer close(done); resumed.RunRegionalRuntime(run) }()
-	t.Cleanup(func() { cancel(); <-done })
+	cfg := &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}
+	svc := service.ProvideConcurrencyService(resumed, nil, cfg, nil)
+	t.Cleanup(svc.StopAPIKeyQueue)
 	require.Eventually(t, func() bool { n, err := primary.Count(ctx, r); return err == nil && n == 0 }, 18*time.Second, 25*time.Millisecond)
-	cancel()
-	<-done
+	svc.StopAPIKeyQueue()
+	require.Zero(t, localDB.Stats().InUse)
 	check(t, "after-confirmation", 0)
+	restarted, err := startSlotSubscriber(t, localDB, stream, auth, nil, "first", "second")
+	require.NoError(t, err)
 	for _, id := range []string{"first", "second"} {
-		require.NoError(t, resumed.reconcileAccountDrain(ctx, id), "a lost remote close reply must be replayable")
+		require.NoError(t, restarted.reconcileAccountDrain(ctx, id), "a lost remote close reply must be replayable")
 	}
 	check(t, "duplicate", 0)
 	var n int

@@ -1,12 +1,19 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"net"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/mihomo"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,7 +27,7 @@ func TestProvideServiceBuildInfo(t *testing.T) {
 	require.Equal(t, in.BuildType, out.BuildType)
 }
 
-func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
+func minimalCleanup(concurrency *service.ConcurrencyService, rdb *redis.Client) func() {
 	cfg := &config.Config{}
 
 	oauthSvc := service.NewOAuthService(nil, nil)
@@ -52,7 +59,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 	opsSystemLogSinkSvc := service.NewOpsSystemLogSink(nil)
 	accountPerformanceSvc := service.NewAccountPerformanceService(nil)
 
-	cleanup := provideCleanup(
+	return provideCleanup(
 		service.NewBalanceNotifyService(nil, nil, nil),
 		nil, // provider refresh worker
 		nil, // QQ community worker
@@ -60,7 +67,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // default/full runtime configuration
 		nil, // request capture manager
 		nil, // entClient
-		nil, // redis
+		rdb,
 		&service.OpsMetricsCollector{},
 		&service.OpsAggregationService{},
 		&service.OpsAlertEvaluatorService{},
@@ -70,7 +77,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // opsService
 		nil, // opsIngressRejectAggregator
 		nil, // apiKeyService
-		nil, // concurrencyService
+		concurrency,
 		nil, // authCacheInvalidationWorker
 		schedulerSnapshotSvc,
 		tokenRefreshSvc,
@@ -119,8 +126,66 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // pluginManager
 		nil, // cyberModeration
 	)
+}
 
-	require.NotPanics(t, func() {
+func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
+	require.NotPanics(t, minimalCleanup(nil, nil))
+}
+
+type cleanupRuntime struct {
+	service.ConcurrencyCache
+	stopping chan struct{}
+	release  chan struct{}
+}
+
+func (c *cleanupRuntime) RunRegionalRuntime(ctx context.Context) {
+	<-ctx.Done()
+	close(c.stopping)
+	<-c.release
+}
+
+func TestProvideCleanupJoinsRegionalRuntimeBeforeDependencies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		runtime := &cleanupRuntime{stopping: make(chan struct{}), release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(runtime.release) })
+		defer release()
+		cfg := &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}
+		svc := service.ProvideConcurrencyService(runtime, nil, cfg, nil)
+		dial := errors.New("cleanup test dial")
+		rdb := redis.NewClient(&redis.Options{
+			Addr:       "127.0.0.1:6379", // no platform DNS inside synctest
+			MaxRetries: -1,
+			Dialer: func(context.Context, string, string) (net.Conn, error) {
+				return nil, dial
+			},
+		})
+		manager := mihomo.New(t.TempDir())
+		defer mihomo.CloseAll()
+		cleanup := minimalCleanup(svc, rdb)
+		done := make(chan struct{})
+		go func() { cleanup(); close(done) }()
+		<-runtime.stopping
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("cleanup returned before the join deadline")
+		default:
+		}
+		require.ErrorIs(t, rdb.Ping(t.Context()).Err(), dial)
+		// Let the real application timeout expire on the fake clock. No
+		// dependent worker or client should have been stopped on this path.
+		time.Sleep(11 * time.Second)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("cleanup failed to respect its total budget")
+		}
+		require.ErrorIs(t, rdb.Ping(t.Context()).Err(), dial)
+		require.NoError(t, manager.SetSubscriptionDownloadMode(t.Context(), mihomo.SubscriptionDownloadDirect))
+		release()
 		cleanup()
+		require.ErrorContains(t, manager.SetSubscriptionDownloadMode(t.Context(), mihomo.SubscriptionDownloadAuto), "service is stopping")
+		require.ErrorIs(t, rdb.Ping(t.Context()).Err(), redis.ErrClosed)
 	})
 }

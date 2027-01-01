@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+
+	"github.com/Wei-Shaw/sub2api/internal/regional"
 )
 
 const ForwardPrefix = "/internal/regional/video"
@@ -241,22 +243,9 @@ func (f *Forwarder) SetDispatch(dispatch Dispatch) {
 	f.dispatch.Store(&dispatch)
 }
 
-func (f *Forwarder) Run(ctx context.Context) error {
+func (f *Forwarder) Run(ctx context.Context, onFailure func()) error {
 	defer f.closeClients()
-	done := make(chan error, 1)
-	go func() { done <- f.server.Serve(tls.NewListener(f.listener, f.server.TLSConfig)) }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		err := f.server.Shutdown(shutdown)
-		if err != nil {
-			_ = f.server.Close()
-		}
-		return err
-	}
+	return regional.ServeTLS(ctx, f.server, f.listener, 5*time.Second, onFailure)
 }
 
 func (f *Forwarder) serve(w http.ResponseWriter, r *http.Request) {

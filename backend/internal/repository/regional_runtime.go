@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/regional"
 	"github.com/Wei-Shaw/sub2api/internal/regional/control"
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/regional/video"
@@ -275,6 +277,49 @@ func (c *regionalConcurrencyCache) readAccountDrain(ctx context.Context, q sqlQu
 	return g, state == "pending", nil
 }
 
+// The database/sql cancellation goroutine may win the race to Rollback.
+// Use a dedicated connection so closing it joins the driver rollback even
+// when a second Rollback already reports ErrTxDone. Never span a peer RPC.
+func (c *regionalConcurrencyCache) beginRuntimeTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, func(), error) {
+	conn, err := c.database().Conn(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	tx, err := conn.BeginTx(ctx, opts)
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return tx, func() {
+		_ = tx.Rollback()
+		_ = conn.Close()
+	}, nil
+}
+
+func (c *regionalConcurrencyCache) recordAccountDrain(ctx context.Context, id string, g slots.Grant) error {
+	tx, finish, err := c.beginRuntimeTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	locked, pending, err := c.readAccountDrain(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if !g.SameVersion(locked) {
+		return slots.ErrConflict
+	}
+	if err = c.local.RecordAccountDrainTx(ctx, tx, g, pending); err != nil {
+		return err
+	}
+	if pending {
+		if _, err = tx.ExecContext(ctx, `UPDATE regional_broker_operations SET state='installed' WHERE operation_id=$1`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // A successful drain acknowledgement is not a return receipt: persist the
 // exact version first, then let Local.Close recheck holders and Live media.
 func (c *regionalConcurrencyCache) reconcileAccountDrain(ctx context.Context, id string) error {
@@ -295,29 +340,10 @@ func (c *regionalConcurrencyCache) reconcileAccountDrain(ctx context.Context, id
 	if err != nil {
 		return err
 	}
-	finish, stop := context.WithTimeout(ctx, phase)
-	defer stop()
-	tx, err := c.local.DB.BeginTx(finish, nil)
+	record, recorded := context.WithTimeout(ctx, phase)
+	err = c.recordAccountDrain(record, id, g)
+	recorded()
 	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	locked, pending, err := c.readAccountDrain(finish, tx, id)
-	if err != nil {
-		return err
-	}
-	if !g.SameVersion(locked) {
-		return slots.ErrConflict
-	}
-	if err = c.local.RecordAccountDrainTx(finish, tx, g, pending); err != nil {
-		return err
-	}
-	if pending {
-		if _, err = tx.ExecContext(finish, `UPDATE regional_broker_operations SET state='installed' WHERE operation_id=$1`, id); err != nil {
-			return err
-		}
-	}
-	if err = tx.Commit(); err != nil {
 		return err
 	}
 	check, checked := context.WithTimeout(ctx, phase)
@@ -338,62 +364,47 @@ func (c *regionalConcurrencyCache) RunRegionalRuntime(ctx context.Context) {
 	if c.runtimeConfig == nil {
 		return
 	}
-	if c.videoForwarder != nil {
-		forwardCtx, stopForward := context.WithCancel(ctx)
-		forwardDone := make(chan struct{})
-		go func() {
-			defer close(forwardDone)
-			err := c.videoForwarder.Run(forwardCtx)
-			if err != nil && !errors.Is(err, http.ErrServerClosed) {
-				c.runtimeFailed.Store(true)
-				slog.Error("regional video forwarding listener stopped")
-			}
-		}()
-		defer func() {
-			stopForward()
-			select {
-			case <-forwardDone:
-			case <-time.After(6 * time.Second):
-				_ = c.videoForwarder.Close()
-			}
-		}()
-	}
-	if c.controlServer != nil {
-		go func() {
-			err := c.controlServer.Serve(tls.NewListener(c.controlListener, c.controlServer.TLSConfig))
-			if err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("regional control listener stopped")
-				c.runtimeFailed.Store(true)
-			}
-		}()
-	}
+	ctx, stop := context.WithCancel(ctx)
+	var workers sync.WaitGroup
 	defer func() {
-		if c.controlServer != nil {
-			shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_ = c.controlServer.Shutdown(shutdown)
-		}
+		stop()
+		workers.Wait()
 		if c.brokerClient != nil {
 			c.brokerClient.Close()
 		}
 	}()
+	fail := func() {
+		c.runtimeFailed.Store(true)
+		stop()
+	}
+	if c.videoForwarder != nil {
+		workers.Go(func() {
+			if err := c.videoForwarder.Run(ctx, fail); err != nil {
+				slog.Error("regional video forwarding listener stopped", "grace_expired", errors.Is(err, context.DeadlineExceeded))
+			}
+		})
+	}
+	if c.controlServer != nil {
+		workers.Go(func() {
+			if err := regional.ServeTLS(ctx, c.controlServer, c.controlListener, 10*time.Second, fail); err != nil {
+				slog.Error("regional control listener stopped", "grace_expired", errors.Is(err, context.DeadlineExceeded))
+			}
+		})
+	}
 	// A slow return must not delay grant renewal, media recovery or the
 	// heartbeat. Stop the one optional worker before closing its client.
 	if len(c.runtimeConfig.DrainAccountOperations) > 0 {
-		drainCtx, stop := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
+		workers.Go(func() {
 			drains := append([]string(nil), c.runtimeConfig.DrainAccountOperations...)
 			tick := time.NewTicker(5 * time.Second)
 			defer tick.Stop()
-			for drainCtx.Err() == nil && !c.runtimeFailed.Load() {
+			for ctx.Err() == nil && !c.runtimeFailed.Load() {
 				id := drains[0]
-				if err := c.reconcileAccountDrain(drainCtx, id); err != nil {
+				if err := c.reconcileAccountDrain(ctx, id); err != nil {
 					// A missing authority record must not starve other returns.
 					copy(drains, drains[1:])
 					drains[len(drains)-1] = id
-					if drainCtx.Err() == nil {
+					if ctx.Err() == nil {
 						slog.Warn("regional account drain awaiting confirmation", "remaining", len(drains))
 					}
 				} else {
@@ -403,17 +414,16 @@ func (c *regionalConcurrencyCache) RunRegionalRuntime(ctx context.Context) {
 					}
 				}
 				select {
-				case <-drainCtx.Done():
+				case <-ctx.Done():
 					return
 				case <-tick.C:
 				}
 			}
-		}()
-		defer func() { stop(); <-done }()
+		})
 	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-	for {
+	for ctx.Err() == nil {
 		cycle, cancel := context.WithTimeout(ctx, 20*time.Second)
 		if c.hasAsyncVideoDirectory() {
 			if err := c.pruneCompletedAsyncVideoTasks(cycle); err != nil {
@@ -455,11 +465,11 @@ func (c *regionalConcurrencyCache) RunRegionalRuntime(ctx context.Context) {
 		cancel()
 		// Both authorities can own media. Do not spend the broker/heartbeat
 		// budget or keep one blocked receipt at the head of every batch.
-		recovery, stop := context.WithTimeout(ctx, 2*time.Second)
+		recovery, stopRecovery := context.WithTimeout(ctx, 2*time.Second)
 		if err := c.recoverLiveMedia(recovery); err != nil && ctx.Err() == nil {
 			slog.Warn("regional live media confirmation pending")
 		}
-		stop()
+		stopRecovery()
 		select {
 		case <-ctx.Done():
 			return
