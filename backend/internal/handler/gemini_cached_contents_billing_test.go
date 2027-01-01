@@ -387,7 +387,7 @@ func newCachedBillingEnvWithConcurrency(t *testing.T, balance float64, concurren
 	gw := service.NewGatewayService(nil, groupRepo, usage, nil, userRepo, nil, nil, nil, cfg, snapshot, concurrency,
 		billing, nil, &service.BillingCacheService{}, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	upstream := &cachedBillingUpstream{}
-	compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: accounts}, nil, nil, nil, nil, nil, upstream, nil, cfg)
+	compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: accounts}, nil, nil, nil, nil, nil, upstream, nil, concurrency, cfg)
 	repo := &cachedBillingRepo{records: map[string]*service.GeminiCachedContent{}, mutations: map[int64]cachedBillingMutation{}}
 	h := &GatewayHandler{
 		gatewayService:             gw,
@@ -1414,7 +1414,7 @@ func TestGeminiCachedContentMutationRecovery_AbandonBoundary(t *testing.T) {
 		disableCache(env)
 		cfg := &config.Config{}
 		cfg.Gateway.GeminiCachedContentMaxTTLSeconds = 3600
-		compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: env.accounts}, nil, nil, nil, nil, nil, env.upstream, nil, cfg)
+		compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: env.accounts}, nil, nil, nil, nil, nil, env.upstream, nil, nil, cfg)
 		svc := service.NewGeminiCachedContentService(env.repo, compat, cfg)
 
 		recovered, err := svc.RecoverStaleMutations(context.Background())

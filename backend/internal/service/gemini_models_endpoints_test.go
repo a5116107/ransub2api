@@ -5,7 +5,10 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -75,6 +78,100 @@ func TestSelectAccountForModelsEndpoints_PrefersAPIKeyOverVertex(t *testing.T) {
 	require.Equal(t, int64(19), account.ID)
 }
 
+func TestForwardModels_RegionalCredentialAdmission(t *testing.T) {
+	cache := &auxiliaryRequestTestCache{deny: true}
+	tokens := &vertexModelsTokenCacheStub{token: "access"}
+	upstream := &httpUpstreamRecorder{resp: vertexModelsJSONResponse(http.StatusOK, `{}`)}
+	svc := newGeminiModelsEndpointsTestService(nil, upstream)
+	svc.concurrencyService = NewConcurrencyService(cache)
+	t.Cleanup(svc.concurrencyService.StopAPIKeyQueue)
+	svc.tokenProvider = NewGeminiTokenProvider(nil, tokens, nil)
+	for _, account := range []*Account{vertexModelSyncTestAccount(nil), {ID: 71, Platform: PlatformGemini, Type: AccountTypeOAuth}} {
+		_, err := svc.ForwardGetModel(t.Context(), account, "gemini-2.5-flash")
+		require.Error(t, err)
+	}
+	require.Zero(t, tokens.calls)
+	require.Empty(t, upstream.requests)
+	require.Equal(t, 2, cache.claims)
+	require.Zero(t, cache.releases)
+}
+
+func TestForwardModels_LocalErrorsBeforeRegionalAdmission(t *testing.T) {
+	cache := &auxiliaryRequestTestCache{deny: true}
+	upstream := &httpUpstreamRecorder{resp: vertexModelsJSONResponse(http.StatusOK, `{}`)}
+	svc := newGeminiModelsEndpointsTestService(nil, upstream)
+	svc.concurrencyService = NewConcurrencyService(cache)
+	t.Cleanup(svc.concurrencyService.StopAPIKeyQueue)
+	svc.tokenProvider = nil
+	for _, tc := range []struct {
+		model   string
+		account *Account
+		message string
+	}{
+		{"..", &Account{Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture"}}, "invalid path"},
+		{"model", &Account{Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "not a URL", "api_key": "fixture"}}, "invalid base_url"},
+		{"model", &Account{Type: AccountTypeAPIKey}, "api_key not configured"},
+		{"model", &Account{Type: AccountTypeOAuth}, "token provider not configured"},
+		{"model", vertexModelSyncTestAccount(nil), "token provider not configured"},
+	} {
+		res, err := svc.ForwardGetModel(t.Context(), tc.account, tc.model)
+		require.ErrorContains(t, err, tc.message)
+		require.Nil(t, res)
+	}
+	require.Zero(t, cache.claims)
+	require.Empty(t, upstream.requests)
+}
+
+func TestForwardModels_RegionalResponseLifetime(t *testing.T) {
+	for _, scenario := range []string{"success", "truncated", "transport error with body", "no response", "no body"} {
+		t.Run(scenario, func(t *testing.T) {
+			account := &Account{ID: 71, Concurrency: 3, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture"}}
+			cache := &auxiliaryRequestTestCache{}
+			closed := 0
+			upstream := &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, id int64, _ int) (*http.Response, error) {
+				require.Equal(t, id, cache.accountID)
+				require.True(t, cache.finite)
+				require.True(t, strings.HasPrefix(cache.active, AuxiliaryAccountRequestPrefix))
+				res := &http.Response{StatusCode: http.StatusOK}
+				var err error
+				body := io.NopCloser(strings.NewReader(`{"name":"models/gemini-2.5-flash"}`))
+				switch scenario {
+				case "no response":
+					return nil, nil
+				case "no body":
+					return res, nil
+				case "truncated":
+					body = passthroughErrReadCloser{err: io.ErrUnexpectedEOF}
+				case "transport error with body":
+					err = errors.New("transport error")
+				}
+				res.Body = &cacheProbeRouteCloseBody{ReadCloser: body, change: func() {
+					require.NotEmpty(t, cache.active)
+					closed++
+				}}
+				return res, err
+			}}
+			svc := newGeminiModelsEndpointsTestService(nil, upstream)
+			svc.concurrencyService = NewConcurrencyService(cache)
+			t.Cleanup(svc.concurrencyService.StopAPIKeyQueue)
+			res, err := svc.ForwardGetModel(t.Context(), account, "gemini-2.5-flash")
+			if scenario == "success" {
+				require.NoError(t, err)
+				require.Equal(t, http.StatusOK, res.StatusCode)
+			} else {
+				require.Error(t, err)
+				require.Nil(t, res)
+			}
+			if scenario != "no response" && scenario != "no body" {
+				require.Equal(t, 1, closed)
+			}
+			require.Equal(t, 1, cache.claims)
+			require.Equal(t, 1, cache.releases)
+			require.Empty(t, cache.active)
+		})
+	}
+}
+
 func TestForwardListModels_VertexServiceAccountReturnsAIStudioFormat(t *testing.T) {
 	upstream := &httpUpstreamRecorder{responses: []*http.Response{
 		vertexModelsJSONResponse(http.StatusOK, `{"publisherModels":[
@@ -85,11 +182,25 @@ func TestForwardListModels_VertexServiceAccountReturnsAIStudioFormat(t *testing.
 	}}
 	svc := newGeminiModelsEndpointsTestService(nil, upstream)
 
+	cache := &auxiliaryRequestTestCache{}
+	svc.concurrencyService = NewConcurrencyService(cache)
+	t.Cleanup(svc.concurrencyService.StopAPIKeyQueue)
+	closed := 0
+	for _, page := range upstream.responses {
+		page.Body = &cacheProbeRouteCloseBody{ReadCloser: page.Body, change: func() {
+			require.NotEmpty(t, cache.active)
+			closed++
+		}}
+	}
 	res, err := svc.ForwardListModels(context.Background(), vertexModelSyncTestAccount(map[string]any{"location": "europe-west4"}))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Equal(t, []string{"models/gemini-2.5-flash", "models/gemini-3.8-flash"}, decodeGeminiModelNames(t, res.Body))
 
+	require.Equal(t, 2, closed)
+	require.Equal(t, 1, cache.claims)
+	require.Equal(t, 1, cache.releases)
+	require.Empty(t, cache.active)
 	require.Len(t, upstream.requests, 2)
 	require.Equal(t, "https://europe-west4-aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=300", upstream.requests[0].URL.String())
 	require.Equal(t, "https://europe-west4-aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=300&pageToken=page-2", upstream.requests[1].URL.String())
@@ -117,12 +228,19 @@ func TestForwardListModels_VertexAPIKeyReturnsBuiltinList(t *testing.T) {
 		"api_key":   "AQ.test-key",
 	}}
 
+	cache := &auxiliaryRequestTestCache{deny: true}
+	svc.concurrencyService = NewConcurrencyService(cache)
+	t.Cleanup(svc.concurrencyService.StopAPIKeyQueue)
+	detail, err := svc.ForwardGetModel(t.Context(), account, "gemini-2.5-flash")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, detail.StatusCode)
 	res, err := svc.ForwardListModels(context.Background(), account)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	expected, err := json.Marshal(gemini.FallbackModelsList())
 	require.NoError(t, err)
 	require.JSONEq(t, string(expected), string(res.Body))
+	require.Zero(t, cache.claims)
 	require.Empty(t, upstream.requests)
 }
 

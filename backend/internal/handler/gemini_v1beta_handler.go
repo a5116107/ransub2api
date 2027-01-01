@@ -122,7 +122,7 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 	defer keyRelease()
 	res, err := h.geminiCompatService.ForwardListModels(c.Request.Context(), account)
 	if err != nil {
-		googleError(c, http.StatusBadGateway, err.Error())
+		writeGeminiModelsError(c, err)
 		return
 	}
 	if shouldFallbackGeminiModels(res) {
@@ -331,7 +331,7 @@ func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 	defer keyRelease()
 	res, err := h.geminiCompatService.ForwardGetModel(c.Request.Context(), account, modelName)
 	if err != nil {
-		googleError(c, http.StatusBadGateway, err.Error())
+		writeGeminiModelsError(c, err)
 		return
 	}
 	if shouldFallbackGeminiModel(modelName, res) {
@@ -1111,6 +1111,22 @@ func writeUpstreamResponse(c *gin.Context, res *service.UpstreamHTTPResult) {
 		contentType = "application/json"
 	}
 	c.Data(res.StatusCode, contentType, res.Body)
+}
+
+func writeGeminiModelsError(c *gin.Context, err error) {
+	if errors.Is(err, service.ErrGeminiAuxiliaryUnavailable) {
+		writeGeminiAuxiliaryUnavailable(c)
+		return
+	}
+	googleError(c, http.StatusBadGateway, err.Error())
+}
+
+// Local account admission is temporary, not an upstream or credential error.
+// Keep the general Google error mapping unchanged for unrelated endpoints.
+func writeGeminiAuxiliaryUnavailable(c *gin.Context) {
+	c.JSON(http.StatusServiceUnavailable, googleapi.ErrorResponse{Error: googleapi.ErrorDetail{
+		Code: http.StatusServiceUnavailable, Status: "UNAVAILABLE", Message: "Account temporarily unavailable, please retry later",
+	}})
 }
 
 func shouldFallbackGeminiModels(res *service.UpstreamHTTPResult) bool {

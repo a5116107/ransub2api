@@ -67,6 +67,7 @@ type GeminiMessagesCompatService struct {
 	rateLimitService          *RateLimitService
 	httpUpstream              HTTPUpstream
 	antigravityGatewayService *AntigravityGatewayService
+	concurrencyService        *ConcurrencyService
 	cfg                       *config.Config
 	responseHeaderFilter      *responseheaders.CompiledHeaderFilter
 }
@@ -92,6 +93,7 @@ func NewGeminiMessagesCompatService(
 	rateLimitService *RateLimitService,
 	httpUpstream HTTPUpstream,
 	antigravityGatewayService *AntigravityGatewayService,
+	concurrencyService *ConcurrencyService,
 	cfg *config.Config,
 ) *GeminiMessagesCompatService {
 	return &GeminiMessagesCompatService{
@@ -103,9 +105,24 @@ func NewGeminiMessagesCompatService(
 		rateLimitService:          rateLimitService,
 		httpUpstream:              httpUpstream,
 		antigravityGatewayService: antigravityGatewayService,
+		concurrencyService:        concurrencyService,
 		cfg:                       cfg,
 		responseHeaderFilter:      compileResponseHeaderFilter(cfg),
 	}
+}
+
+// ErrGeminiAuxiliaryUnavailable is a local admission failure, never a provider response.
+var ErrGeminiAuxiliaryUnavailable = errors.New("gemini account temporarily unavailable")
+
+func (s *GeminiMessagesCompatService) beginAuxiliaryRequest(ctx context.Context, account *Account) (func(), error) {
+	release, err := s.concurrencyService.beginAuxiliaryAccountRequest(ctx, account)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, ErrGeminiAuxiliaryUnavailable
+	}
+	return release, nil
 }
 
 // GetTokenProvider returns the token provider for OAuth accounts

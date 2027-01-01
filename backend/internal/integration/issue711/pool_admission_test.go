@@ -426,15 +426,23 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		require.NoError(t, west.Close(ctx, g.Region, receipt))
 		tryPool(t, c, true)
 	})
-	remote := func(t *testing.T, catalog bool) {
-		path, body := "/v1/responses/input_tokens", `{"input_tokens":42}`
-		if catalog {
-			path, body = "/v1/models", `{"models":[{"slug":"test-catalog"}]}`
+	const (
+		codexCatalog = "/v1/models"
+		geminiList   = "/v1beta/models"
+	)
+	remote := func(t *testing.T, path, body string) {
+		platform := service.PlatformOpenAI
+		if path == geminiList {
+			platform = service.PlatformGemini
 		}
 		var sends atomic.Int32
 		started, finish := make(chan struct{}), make(chan struct{})
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, path, r.URL.Path)
+			if path == geminiList {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "supplier-fixture", r.Header.Get("X-Goog-Api-Key"))
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.(http.Flusher).Flush()
 			if sends.Add(1) == 1 {
@@ -447,8 +455,8 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 			}
 		}))
 		defer upstream.Close()
-		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET type='apikey',concurrency=1,extra='{}',
- credentials=jsonb_build_object('api_key','supplier-fixture','base_url',$2::text) WHERE id=$1`, a, upstream.URL)
+		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET platform=$3,type='apikey',concurrency=1,extra='{}',
+ credentials=jsonb_build_object('api_key','supplier-fixture','base_url',$2::text) WHERE id=$1`, a, upstream.URL, platform)
 		require.NoError(t, err)
 		selected, err := f.repo[0].GetByID(ctx, a)
 		require.NoError(t, err)
@@ -461,8 +469,10 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 		cfg.Gateway.UpstreamKeyConcurrency = config.UpstreamKeyConcurrencyConfig{Revision: 1, Limits: map[string]int{config.UpstreamKeyFingerprint("supplier-fixture"): 1}}
 		require.NoError(t, west.PublishUpstreamPolicy(ctx, cfg.Gateway.UpstreamKeyConcurrency))
+		transport := repository.ProvideHTTPUpstream(cfg, nil, f.redis[0], cache)
+		gemini := service.NewGeminiMessagesCompatService(f.repo[0], nil, nil, nil, nil, nil, transport, nil, svc, cfg)
 		gw := service.NewOpenAIGatewayService(f.repo[0], nil, nil, nil, nil, nil, nil, repository.NewGatewayCache(f.redis[0]), cfg,
-			nil, svc, nil, nil, nil, repository.ProvideHTTPUpstream(cfg, nil, f.redis[0], cache), nil, nil, nil, nil, nil, nil, nil, nil)
+			nil, svc, nil, nil, nil, transport, nil, nil, nil, nil, nil, nil, nil, nil)
 		defer gw.CloseOpenAIWSPool()
 		defer gw.StopOpenAICodexTicketHarvester()
 		count := func(rec *httptest.ResponseRecorder) error {
@@ -489,20 +499,24 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		rec := httptest.NewRecorder()
 		done := make(chan struct{})
 		var result error
+		var list *service.UpstreamHTTPResult
 		call, disconnect := context.WithCancel(ctx)
 		defer disconnect()
 		go func() {
 			defer close(done)
-			if catalog {
+			switch path {
+			case geminiList:
+				list, result = gemini.ForwardListModels(call, selected)
+			case codexCatalog:
 				_, result = gw.FetchCodexModelsManifest(call, selected, "0.137.0", "")
-			} else {
+			default:
 				result = count(rec)
 			}
 		}()
 		respond := sync.OnceFunc(func() {
 			close(finish)
 			<-done
-			if catalog {
+			if path == codexCatalog {
 				// Even on a failed assertion, wait for the detached owner before
 				// the fixture or its database is torn down. The waiter left early.
 				assert.Eventually(t, func() bool {
@@ -522,7 +536,7 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-		if catalog {
+		if path == codexCatalog {
 			disconnect()
 			select {
 			case <-done:
@@ -537,23 +551,32 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		check(1, 0)
 		tryPool(t, a, false)
 		respond()
-		if catalog {
+		switch path {
+		case geminiList:
+			require.NoError(t, result)
+			require.Equal(t, http.StatusOK, list.StatusCode)
+			require.JSONEq(t, body, string(list.Body))
+		case codexCatalog:
 			// The disconnected caller did not cancel or duplicate this refresh.
 			manifest, err := gw.FetchCodexModelsManifest(ctx, selected, "0.137.0", "")
 			require.NoError(t, err)
 			require.Contains(t, string(manifest.Body), "test-catalog")
-		} else {
+		default:
 			require.NoError(t, result)
 			require.JSONEq(t, body, rec.Body.String())
 		}
 		check(0, 0)
 		tryPool(t, a, true)
 		// The same stale account must not open another connection after binding.
-		if catalog {
+		switch path {
+		case geminiList:
+			_, err = gemini.ForwardGetModel(ctx, selected, "gemini-2.5-flash")
+			require.ErrorIs(t, err, service.ErrGeminiAuxiliaryUnavailable)
+		case codexCatalog:
 			_, err = gw.FetchCodexModelsManifest(ctx, selected, "0.138.0", "")
 			require.Error(t, err)
 			require.True(t, service.IsRetryableCodexModelsManifestError(err))
-		} else {
+		default:
 			rec = httptest.NewRecorder()
 			require.Error(t, count(rec))
 			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -566,12 +589,19 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		require.Equal(t, int32(1), sends.Load())
 		check(0, 0)
 	}
-	t.Run("remote token count drains without a generation seat or bill", func(t *testing.T) { remote(t, false) })
-	t.Run("catalog refresh drains after the client disconnects", func(t *testing.T) { remote(t, true) })
+	t.Run("remote token count drains without a generation seat or bill", func(t *testing.T) {
+		remote(t, "/v1/responses/input_tokens", `{"input_tokens":42}`)
+	})
+	t.Run("gemini model query drains before pool admission", func(t *testing.T) {
+		remote(t, geminiList, `{"models":[{"name":"models/gemini-2.5-flash"}]}`)
+	})
+	t.Run("catalog refresh drains after the client disconnects", func(t *testing.T) {
+		remote(t, codexCatalog, `{"models":[{"slug":"test-catalog"}]}`)
+	})
 	t.Run("client disconnect cannot open a new pool before HTTP forwarding returns", func(t *testing.T) {
 		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET schedulable=(id=$1)`, a)
 		require.NoError(t, err)
-		_, err = f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=0, type='apikey', credentials='{"api_key":"fixture"}', extra='{}' WHERE id=$1`, a)
+		_, err = f.db.ExecContext(ctx, `UPDATE accounts SET platform='openai', concurrency=0, type='apikey', credentials='{"api_key":"fixture"}', extra='{}' WHERE id=$1`, a)
 		require.NoError(t, err)
 		cache, err := repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(f.redis[0], 15, 30), west, nil)
 		require.NoError(t, err)

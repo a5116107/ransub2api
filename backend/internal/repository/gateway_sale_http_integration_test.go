@@ -181,7 +181,7 @@ func (f *saleHTTPFixture) startNode() {
 		pricing, nil, billing, transport, deferred, nil, nil, nil, nil, nil, nil, limits)
 	t.Cleanup(oa.StopOpenAICodexTicketHarvester)
 	t.Cleanup(oa.CloseOpenAIWSPool)
-	gemini := service.NewGeminiMessagesCompatService(accounts, f.groups, sticky, snapshot, nil, nil, transport, nil, cfg)
+	gemini := service.NewGeminiMessagesCompatService(accounts, f.groups, sticky, snapshot, nil, nil, transport, nil, concurrency, cfg)
 	h := &handler.Handlers{
 		Gateway: handler.ProvideGatewayHandler(gateway, oa, gemini, nil, nil, concurrency, billing, nil, f.keySvc, nil, nil, nil, nil, cfg, nil, nil,
 			service.NewGeminiCachedContentService(repository.NewGeminiCachedContentRepository(db), gemini, cfg)),

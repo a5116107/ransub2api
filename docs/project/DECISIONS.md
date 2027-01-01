@@ -9387,3 +9387,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - [清单合同](monitor-driven-scheduling-design.md#upstream-v2323)：网关按选中账号而非凭据来源登记 451，限 Key 同步刷新与共享后台刷新都等响应关闭、重试和归还后再发布结果。取消等待不作排空。命中新鲜缓存不占位；已保存授权不登记，必要的注册与刷新才登记。管理同步和只读白名单不以展示缓存或单侧成功替换完整映射。独立管理停用及回退见[运行说明](../regional-runtime-budget.md)。
 - 修前实际清单在途为 0；修后独立 PG18.1／双 Redis8.4 双网关在调用方断开时仍查到辅助请求与供应商 Key 各 1，生成席归还后新池仍拒绝，正文关闭、在途归零才放行，零账。复审发现缓存发布时序、混合源残缺覆盖、已授权误拒与 Provider 提前登记；后三处修前均复现。持锁重读已更新、未取得锁和缺到期时间未限流均不登记；本地拒绝不回退旧令牌、不写连接刷新意图。
 - 本地 `go test -race` 定向 unit 479（1583），Issue711 19（63，20.034s），零跳过；补验托管连接、Excel 和 Provider 3（3），零跳过。service／handler 两标签与 Issue711 integration vet 通过。Sol/Astra 技术复审通过，非托管审批。免 CI；仍 40 项，26 完成、13 在办、1 待开始。Gemini、其他辅助请求及全区停旧回执仍待验，不开放改绑。
+
+## 2027-01-01 · S32-04 Gemini 远端模型查询与同库排空（子验收完成）
+- [查询合同](monitor-driven-scheduling-design.md#upstream-v2323)：AI Studio 列表与详情、Vertex 服务账号凭据和所有分页共用一次 451 辅助登记，读完并关闭才归还。声明映射和内置结果不登记。真实 Wire 注入同一并发服务。拒绝返回局部 503/UNAVAILABLE，保留通用 Google 映射、权限与已知模型 404 兜底。截断、空正文指针与传输错误不作成功。
+- 修前同库收到响应头时辅助在途为 0、拒绝仍返回模型；修后满生成席查询时在途与上游 Key 各 1，归还生成席仍挡住同库新池，关闭后放行。旧账号详情拒绝、无第二次连接、零账。Sol/Astra 技术复审通过，非托管审批；按反馈补验非法路径、地址和缺凭据的本地错误零登记、零出站。
+- 本地 PG18.1／双 Redis8.4 `go test -race`：unit 91（205），仓储 integration 11（56，135.342s），Issue711 19（64，30.023s），补验 service 4（9），均零跳过。unit 三包、integration 四包 vet 过；无新配置和迁移，[回退先停旧核清](../regional-runtime-budget.md)。缓存变更及跨区停旧待验，不开放改绑。免 CI；40 项仍 26 完成、13 在办、1 待开始。

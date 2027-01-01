@@ -3,7 +3,9 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,6 +16,51 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type geminiRegionalSlots struct {
+	regionalHandlerSlots
+	deny      bool
+	trackErr  error
+	claims    int
+	accountID int64
+}
+
+func (s *geminiRegionalSlots) TrackAccountRequest(ctx context.Context, id int64, request string, finite bool, check func() (bool, error)) (bool, error) {
+	s.claims++
+	s.accountID = id
+	if s.deny || s.trackErr != nil {
+		return false, s.trackErr
+	}
+	return s.regionalHandlerSlots.TrackAccountRequest(ctx, id, request, finite, check)
+}
+
+func TestGeminiV1BetaModelsEndpoints_RegionalRefusal(t *testing.T) {
+	slots := &geminiRegionalSlots{deny: true}
+	concurrency := service.NewConcurrencyService(slots)
+	t.Cleanup(concurrency.StopAPIKeyQueue)
+	account := service.Account{ID: 71, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture"}}
+	f := newGeminiDeclaredModelsFixture(t, concurrency, []service.Account{account})
+	c, list := f.context("/v1beta/models", "", service.GroupModelAllowlist{})
+	f.handler.GeminiV1BetaListModels(c)
+	slots.deny, slots.trackErr = false, errors.New("private DB detail")
+	detail := f.get("gemini-2.5-flash")
+	for _, r := range []*httptest.ResponseRecorder{list, detail} {
+		require.Equal(t, http.StatusServiceUnavailable, r.Code, r.Body.String())
+		require.Contains(t, r.Body.String(), "UNAVAILABLE")
+		require.NotContains(t, r.Body.String(), "private DB detail")
+	}
+	require.Equal(t, account.ID, slots.accountID)
+	require.Equal(t, 2, slots.claims)
+	require.Zero(t, f.upstream.calls)
+	require.Zero(t, slots.attempts)
+
+	account.Credentials["model_mapping"] = map[string]any{"gemini-2.5-flash": "gemini-2.5-flash"}
+	local := newGeminiDeclaredModelsFixture(t, concurrency, []service.Account{account})
+	require.Equal(t, []string{"models/gemini-2.5-flash"}, local.list(service.GroupModelAllowlist{}))
+	require.Equal(t, http.StatusOK, local.get("gemini-2.5-flash").Code)
+	require.Zero(t, local.upstream.calls)
+	require.Equal(t, 2, slots.claims)
+}
 
 func TestGeminiV1BetaListModels_AllowlistFiltersNativeResponse(t *testing.T) {
 	body := []byte(`{"models":[{"name":"models/gemini-2.5-pro"},{"name":"models/gemini-2.5-flash"}],"nextPageToken":"next"}`)
@@ -43,7 +90,7 @@ func TestGeminiV1BetaListModels_ForcedAntigravityAppliesAllowlist(t *testing.T) 
 	key, _ := middleware.GetAPIKeyFromContext(c)
 	key.GroupID = &groupID
 	repo := &geminiAllowlistAccountRepoStub{}
-	(&GatewayHandler{geminiCompatService: service.NewGeminiMessagesCompatService(repo, nil, nil, nil, nil, nil, nil, nil, nil)}).GeminiV1BetaListModels(c)
+	(&GatewayHandler{geminiCompatService: service.NewGeminiMessagesCompatService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)}).GeminiV1BetaListModels(c)
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	var got antigravity.GeminiModelsListResponse

@@ -142,7 +142,7 @@ func TestAvailabilityGeminiSemanticFaultSQLRecovery(t *testing.T) {
 			cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 			upstream := &geminiAvailabilitySQLUpstream{client: server.Client()}
 			limiter := service.ProvideRateLimitService(accounts, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, plans)
-			gateway := service.NewGeminiMessagesCompatService(accounts, nil, nil, nil, nil, limiter, upstream, nil, cfg)
+			gateway := service.NewGeminiMessagesCompatService(accounts, nil, nil, nil, nil, limiter, upstream, nil, nil, cfg)
 			antigravityGateway := service.NewAntigravityGatewayService(accounts, nil, nil, &service.AntigravityTokenProvider{}, limiter, upstream, service.NewSettingService(nil, cfg), nil)
 			tester := service.NewAccountTestService(accounts, nil, nil, nil, antigravityGateway, upstream, cfg, nil)
 			probeCfg := &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "Return 21", ParallelCount: 1, Availability: &service.AvailabilityPolicy{ValidForSeconds: 120}}

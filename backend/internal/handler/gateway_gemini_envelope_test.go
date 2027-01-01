@@ -117,7 +117,7 @@ func newGatewayGeminiEnvelopeFixture(t *testing.T, stream, batch bool) *gatewayG
 	)
 	f.handler = &GatewayHandler{gatewayService: gw, billingCacheService: billingCache, cfg: cfg, maxAccountSwitchesGemini: 1,
 		concurrencyHelper:   NewConcurrencyHelper(concurrency, SSEPingFormatClaude, 0),
-		geminiCompatService: service.NewGeminiMessagesCompatService(f.repo, nil, nil, nil, nil, nil, upstream, nil, cfg)}
+		geminiCompatService: service.NewGeminiMessagesCompatService(f.repo, nil, nil, nil, nil, nil, upstream, nil, nil, cfg)}
 	action := "generateContent"
 	if stream {
 		action = "streamGenerateContent"
@@ -235,7 +235,7 @@ func TestGatewayProtocolGeminiForwardErrorResponseOwnership(t *testing.T) {
 					body = io.MultiReader(strings.NewReader(partial), body)
 				}
 				upstream = &gatewayGeminiEnvelopeUpstream{body: body}
-				f.handler.geminiCompatService = service.NewGeminiMessagesCompatService(f.repo, nil, nil, nil, nil, nil, upstream, nil, f.handler.cfg)
+				f.handler.geminiCompatService = service.NewGeminiMessagesCompatService(f.repo, nil, nil, nil, nil, nil, upstream, nil, nil, f.handler.cfg)
 				if control == "alive-uncommitted" {
 					f.repo.before = func(int) error {
 						f.c.Header("Content-Length", "999")

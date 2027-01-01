@@ -204,7 +204,7 @@ func TestGatewayResponsesGeminiVertexHTTP(t *testing.T) {
 			keyService := service.NewAPIKeyService(&responsesVertexKeyRepo{key: key}, nil, nil, nil, nil, nil, cfg)
 			h := &GatewayHandler{gatewayService: gw, apiKeyService: keyService, billingCacheService: billing, cfg: cfg, maxAccountSwitches: 1,
 				concurrencyHelper:   NewConcurrencyHelper(concurrency, SSEPingFormatNone, 0),
-				geminiCompatService: service.NewGeminiMessagesCompatService(nil, nil, nil, nil, service.NewGeminiTokenProvider(nil, geminiVertexModelsTokenCache{}, nil), nil, wire, nil, cfg)}
+				geminiCompatService: service.NewGeminiMessagesCompatService(nil, nil, nil, nil, service.NewGeminiTokenProvider(nil, geminiVertexModelsTokenCache{}, nil), nil, wire, nil, nil, cfg)}
 			if strings.HasPrefix(name, "missing_service") {
 				h.geminiCompatService = nil
 			}

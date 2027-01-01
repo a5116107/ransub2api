@@ -266,13 +266,21 @@ func (s *GeminiMessagesCompatService) forwardGeminiModelsGET(ctx context.Context
 		if s.tokenProvider == nil {
 			return nil, errors.New("gemini token provider not configured")
 		}
+	default:
+		return nil, fmt.Errorf("unsupported account type: %s", account.Type)
+	}
+
+	release, err := s.beginAuxiliaryRequest(ctx, account)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if account.Type == AccountTypeOAuth {
 		accessToken, err := s.tokenProvider.GetAccessToken(ctx, account)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+accessToken)
-	default:
-		return nil, fmt.Errorf("unsupported account type: %s", account.Type)
 	}
 
 	return s.doGeminiModelsGET(req, account)
@@ -284,6 +292,12 @@ func (s *GeminiMessagesCompatService) listVertexGeminiModels(ctx context.Context
 	if s.tokenProvider == nil {
 		return nil, nil, errors.New("gemini token provider not configured")
 	}
+	// One owner covers credential acquisition and every publisher page.
+	release, err := s.beginAuxiliaryRequest(ctx, account)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
 	accessToken, err := s.tokenProvider.GetAccessToken(ctx, account)
 	if err != nil {
 		return nil, nil, err
@@ -325,13 +339,21 @@ func (s *GeminiMessagesCompatService) doGeminiModelsGET(req *http.Request, accou
 
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	s.rateLimitService.observeQualityResponse(req.Context(), account, resp, err)
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close()
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	if resp == nil || resp.Body == nil {
+		return nil, errors.New("empty upstream model response")
+	}
 
 	bodyLimit := resolveModelsListReadLimit(s.cfg)
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, bodyLimit+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit+1))
+	if err != nil {
+		return nil, errors.New("incomplete upstream model response")
+	}
 	if int64(len(body)) > bodyLimit {
 		return nil, fmt.Errorf("upstream model list response exceeds %d bytes", bodyLimit)
 	}
