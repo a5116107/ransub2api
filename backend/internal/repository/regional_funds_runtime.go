@@ -148,7 +148,8 @@ func ProvideRegionalMetering(db *sql.DB, cfg *config.Config, cache service.Concu
 		if capacity.brokerClient == nil {
 			return nil, errors.New("funds broker client missing")
 		}
-		broker = &control.Broker{DB: db, Remote: capacity.brokerClient, Quota: local, Slots: capacity.local}
+		// Only the concurrency runtime owns slot replay and its target assignment.
+		broker = &control.Broker{DB: db, Remote: capacity.brokerClient, Quota: local}
 	}
 	meter := &service.RegionalMetering{Ledger: requests}
 	meter.Admit = func(ctx context.Context, key *service.APIKey, account *service.Account, body []byte) (ledger.Reservation, ledger.Price, error) {

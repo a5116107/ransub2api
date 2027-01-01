@@ -247,3 +247,50 @@ func TestRegionalAdmissionBrokerExpiredUnissuedHasDurableRejection(t *testing.T)
 	require.NoError(t, err)
 	require.Zero(t, n)
 }
+
+func TestRegionalAdmissionBrokerCurrentGrantAlongsideOldCapacity(t *testing.T) {
+	ctx := t.Context()
+	p, local, old := slotLeaseFixture(t)
+	old.LeaseID = "a-" + old.LeaseID
+	current := old
+	current.LeaseID = "z-" + old.LeaseID
+	current.Slots = 1
+	current.ExpiresAt = current.IssuedAt.Add(25 * time.Second)
+	for _, g := range []slots.Grant{old, current} {
+		require.NoError(t, p.Issue(ctx, g))
+		require.NoError(t, local.Install(ctx, g))
+	}
+	ok, err := local.Acquire(ctx, old.LeaseID, "original")
+	require.NoError(t, err)
+	require.True(t, ok)
+	restarted := &slots.Local{DB: integrationDB, Region: old.Region, Targets: map[slots.Resource]int{current.Resource: current.Slots}}
+	b := &control.Broker{DB: integrationDB, Slots: restarted, Remote: &lostRegionalBrokerReply{p: p, lost: true}}
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec(`DELETE FROM regional_broker_operations WHERE payload->>'lease_id' IN ($1,$2)`, old.LeaseID, current.LeaseID)
+		require.NoError(t, err)
+	})
+	t.Run("acquire", func(t *testing.T) {
+		ok, err := restarted.AcquireResource(ctx, current.Resource, "fresh", 0)
+		require.NoError(t, err)
+		require.True(t, ok)
+		ok, err = restarted.AcquireResource(ctx, current.Resource, "original", 0)
+		require.ErrorIs(t, err, slots.ErrUnavailable)
+		require.False(t, ok)
+		var id string
+		require.NoError(t, integrationDB.QueryRow(`SELECT lease_id FROM regional_local_slots WHERE resource_id=$1 AND kind='user' AND request_id='fresh'`, current.Resource.ID).Scan(&id))
+		require.Equal(t, current.LeaseID, id)
+		require.NoError(t, restarted.Release(ctx, current.LeaseID, "fresh"))
+	})
+	t.Run("renew", func(t *testing.T) {
+		require.NoError(t, b.EnsureSlots(ctx, current.Resource, 1, time.Minute))
+		require.NoError(t, b.RunOnce(ctx))
+		for id, want := range map[string]int{current.LeaseID: 2, old.LeaseID: 1} {
+			var revision int
+			require.NoError(t, integrationDB.QueryRow(`SELECT revision FROM regional_slot_grants WHERE lease_id=$1`, id).Scan(&revision))
+			require.Equal(t, want, revision)
+		}
+	})
+	require.NoError(t, restarted.Release(ctx, old.LeaseID, "original"))
+	require.NoError(t, restarted.Drain(ctx, current.LeaseID))
+	require.ErrorIs(t, b.EnsureSlots(ctx, current.Resource, 1, time.Minute), slots.ErrConflict, "never issue a replacement on top of a conflicting old grant")
+}

@@ -168,8 +168,18 @@ func TestRegionalRuntimeMTLSPullRestoreAndAdmission(t *testing.T) {
 	svc.Stop()
 	server.Close()
 	pub.stop()
-	// Restore succeeds without a reachable source; only local candidate reads run.
+	// Narrowing the assignment cannot erase an incompatible stored revision.
 	c.Bootstrap = false
+	narrowed := c
+	narrowed.AllowedIDs = []int64{2}
+	saved, err := os.ReadFile(c.StateFile)
+	require.NoError(t, err)
+	_, err = startRegionalSchedulerRuntime(writeRuntimeTestConfig(t, narrowed), nil)
+	require.ErrorContains(t, err, "invalid persisted sync payload")
+	unchanged, err := os.ReadFile(c.StateFile)
+	require.NoError(t, err)
+	require.Equal(t, saved, unchanged)
+	// Restore succeeds without a reachable source; only local candidate reads run.
 	restored, err := ProvideSchedulerSnapshotService(nil, nil, nil, nil, writeRuntimeTestConfig(t, c), nil)
 	require.NoError(t, err)
 	defer restored.Stop()

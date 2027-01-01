@@ -126,6 +126,9 @@ func (c *regionalConcurrencyCache) MigrateLiveLeaseAccount(ctx context.Context, 
 // connection. Local permission comes only from the signed snapshot.
 func (c *regionalConcurrencyCache) checkLiveAccount(ctx context.Context, tx *sql.Tx, id int64, selectedMax int) error {
 	if c.primary == nil {
+		if selectedMax == 0 && !c.subscriberAllowsUnlimited(id) {
+			return service.ErrLiveAccountIneligible
+		}
 		// A co-located pool reservation can veto a stale snapshot, never grant
 		// eligibility. Separate databases still require fleet-wide draining.
 		draining, err := slots.AccountPoolDraining(ctx, tx, id, 0)
@@ -135,7 +138,7 @@ func (c *regionalConcurrencyCache) checkLiveAccount(ctx context.Context, tx *sql
 		if draining {
 			return service.ErrLiveAccountIneligible
 		}
-		return service.RecheckLiveTransferAccount(ctx, id, selectedMax)
+		return service.RecheckLiveTransferAccount(ctx, id, selectedMax, c.subscriberAccounts != nil)
 	}
 	var currentMax int
 	var err error

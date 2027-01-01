@@ -4,8 +4,20 @@
 
 - Mode: primary / regional；Instance、Epoch 必填。
 - primary: PrimaryInstances 为该部署 epoch 的完整主站 Pod 名单；LegacyRedisUser 为迁移前 Redis 准入身份。可先不设 Listen，仅切换主站 SQL 准入。
-- regional: Region、Endpoint、ServerPin、CAFile、CertFile、KeyFile、Targets、LifetimeSeconds 必填；Targets 是 Resource(kind/resource_id) 与 Capacity 的列表。寿命 30–3600 秒。必须 role=gateway 且设置本地 auth/scheduler 文件。
+- regional: Region、Endpoint、ServerPin、CAFile、CertFile、KeyFile、Targets、LifetimeSeconds 必填。Targets 列出 Resource（kind、resource_id，上游 Key 还要 fingerprint）与正整数 Capacity。同类同 ID 只能列一次。寿命 30–3600 秒。必须 role=gateway，auth 与 scheduler 均为本区 subscriber，账号目标须属于调度 `allowed_account_ids`。
 - primary 的 Listen 启用独立 mTLS 监听；Scope 固定 region、客户端证书 SHA256 pin、账号/用户/Key 范围和最大 grant/lifetime。后台控制复用既有slots、已配置资金通道和视频目录；媒体查询使用下述独立监听。
+
+## 移除或调整区域目标
+
+| 操作 | 重启后的结果 |
+|---|---|
+| 撤掉账号 | 在同一部署代同时从 `Targets` 和调度 `allowed_account_ids` 移除。该实例停止新取位、Live 新接入、签发申请与续期；在途通话仍可刷新和归还。只删有限席目标不等于撤销调度分配。 |
+| 缩小容量或更换上游 Key | 旧容量或旧指纹的授权不供新请求使用，也不拿旧待办申请新容量。旧授权及未确认操作先按原身份核清，再启用新目标。 |
+| 看到未确认操作 | 不按超时退席、不删队列。先停流量，核对主控与区域的授权 ID、版本、容量及状态。必要时在隔离接流的实例按原合法分配和原操作 ID 对账；主控停续、区域排空、双方确认归还后再切换。若原分配已撤销且结果不明，保持停用，保留记录交主控核实。 |
+
+先在原授权范围内发布只含保留账号的签名快照，并确认各订阅端已持久化。收窄后旧快照若仍含已撤账号，启动会被拒绝；保留版本下限，用原合法范围在停流状态下完成快照同步，不删状态文件。
+
+配置按启动时读取，不热更新。每代使用不可变文件，先停旧实例、停主控旧目标签发和续期；不得新旧配置混跑。没有账号席的请求仍须受签名快照约束。单实例停用不代表其他区域或在途无限请求已排空；未收齐各区同轮回执前不得改绑。回退前停新准入，核清待办与旧授权，旧版可能重放已移出的申请，不能直接带队列回退。
 
 ## 异地视频查询转发
 

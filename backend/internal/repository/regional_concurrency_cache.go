@@ -28,11 +28,12 @@ type regionalConcurrencyCache struct {
 	brokerClient    *control.Client
 	videoForwarder  *video.Forwarder
 	service.ConcurrencyCache
-	primary    *slots.Primary
-	local      *slots.Local
-	keyStats   service.APIKeyConcurrencyCache
-	keyRefresh service.APIKeySlotRefreshCache
-	wsIngress  service.OpenAIWSIngressLeaseCache
+	primary            *slots.Primary
+	local              *slots.Local
+	subscriberAccounts map[int64]bool
+	keyStats           service.APIKeyConcurrencyCache
+	keyRefresh         service.APIKeySlotRefreshCache
+	wsIngress          service.OpenAIWSIngressLeaseCache
 }
 
 func NewRegionalConcurrencyCache(base service.ConcurrencyCache, p *slots.Primary, l *slots.Local) (service.ConcurrencyCache, error) {
@@ -70,6 +71,12 @@ func (c *regionalConcurrencyCache) count(ctx context.Context, kind string, id in
 	return c.local.Count(ctx, r)
 }
 
+// A stale snapshot cannot turn a finite target into a grant-free account.
+// Only the signed scheduler can positively authorize a subscriber request.
+func (c *regionalConcurrencyCache) subscriberAllowsUnlimited(id int64) bool {
+	return (c.subscriberAccounts == nil || c.subscriberAccounts[id]) && c.local.Targets[slots.Resource{Kind: "account", ID: id}] == 0
+}
+
 // Unlimited accounts bypass AcquireTx. Check their binding without opening
 // a second connection inside the regular SQL allocation transaction.
 func (c *regionalConcurrencyCache) AllowUnlimitedAccount(ctx context.Context, id int64) (bool, error) {
@@ -77,8 +84,7 @@ func (c *regionalConcurrencyCache) AllowUnlimitedAccount(ctx context.Context, id
 		return false, errors.New("regional runtime unavailable")
 	}
 	if c.primary == nil {
-		// Subscriber permission comes only from the signed local snapshot.
-		return true, nil
+		return c.subscriberAllowsUnlimited(id), nil
 	}
 	var eligible bool
 	err := c.primary.DB.QueryRowContext(ctx, independentUnlimitedAccountSQL, id).Scan(&eligible)
@@ -350,28 +356,3 @@ func (c *regionalConcurrencyCache) CleanupExpiredAccountSlots(context.Context, i
 	return nil
 }
 func (c *regionalConcurrencyCache) CleanupExpiredAccountSlotKeys(context.Context) error { return nil }
-
-// CheckRegionalSlots observes capacity; actual requests must still acquire it
-// transactionally. It never renews a grant or releases an in-flight holder.
-func (c *regionalConcurrencyCache) CheckRegionalSlots(ctx context.Context) error {
-	if c.runtimeConfig == nil || c.runtimeFailed.Load() {
-		return errors.New("regional slots runtime unavailable")
-	}
-	if c.local == nil {
-		return errors.New("regional local slots required")
-	}
-	if len(c.runtimeConfig.Targets) == 0 {
-		return errors.New("regional slots targets missing")
-	}
-	for _, target := range c.runtimeConfig.Targets {
-		var ready bool
-		err := c.database().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM regional_local_slot_grants WHERE region_id=$1 AND kind=$2 AND resource_id=$3 AND state='open' AND used<slots AND (grant_payload->>'issued_at')::timestamptz<=clock_timestamp() AND (grant_payload->>'expires_at')::timestamptz>clock_timestamp())", c.local.Region, target.Resource.Kind, target.Resource.ID).Scan(&ready)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return slots.ErrUnavailable
-		}
-	}
-	return nil
-}

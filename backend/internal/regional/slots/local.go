@@ -12,6 +12,14 @@ import (
 type Local struct {
 	DB     *sql.DB
 	Region string
+	// Populated once at runtime startup. An explicit empty assignment denies
+	// all grants; standalone ledger users without a target broker leave it nil.
+	Targets map[Resource]int
+}
+
+// AcceptsTarget is a veto, not proof that a grant was issued or is still live.
+func (l *Local) AcceptsTarget(resource Resource, capacity int) bool {
+	return capacity > 0 && (l.Targets == nil || l.Targets[resource] == capacity)
 }
 
 func localGrant(ctx context.Context, tx *sql.Tx, id, region string) (Grant, int, string, error) {
@@ -47,7 +55,7 @@ WHERE g.region_id=$1 AND s.kind=$2 AND s.resource_id=$3 AND s.request_id=$4 AND 
 	if g.Region != l.Region || g.Resource != r || used < 1 {
 		return Grant{}, ErrConflict
 	}
-	if state != "open" {
+	if state != "open" || !l.AcceptsTarget(g.Resource, g.Slots) {
 		return Grant{}, ErrUnavailable
 	}
 	return g, nil
@@ -57,17 +65,28 @@ WHERE g.region_id=$1 AND s.kind=$2 AND s.resource_id=$3 AND s.request_id=$4 AND 
 // retains the same capacity/identity and advances revision without duplicating
 // the local budget, including when a previous token is already expired.
 func (l *Local) Install(ctx context.Context, g Grant) error {
+	tx, err := l.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := l.InstallTx(ctx, tx, g); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// InstallTx lets the broker commit the grant and its acknowledgement together.
+func (l *Local) InstallTx(ctx context.Context, tx *sql.Tx, g Grant) error {
 	if err := g.Validate(); err != nil {
 		return err
 	}
 	if g.Region != l.Region {
 		return ErrConflict
 	}
-	tx, err := l.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	if !l.AcceptsTarget(g.Resource, g.Slots) {
+		return ErrUnavailable
 	}
-	defer func() { _ = tx.Rollback() }()
 	if err := installUpstreamResource(ctx, tx, g.Resource); err != nil {
 		return err
 	}
@@ -89,7 +108,7 @@ func (l *Local) Install(ctx context.Context, g Grant) error {
 		if !g.ExpiresAt.Equal(old.ExpiresAt) {
 			return ErrConflict
 		}
-		return tx.Commit()
+		return nil
 	}
 	if state != "open" || !g.ExpiresAt.After(old.ExpiresAt) {
 		return ErrConflict
@@ -97,7 +116,7 @@ func (l *Local) Install(ctx context.Context, g Grant) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE regional_local_slot_grants SET grant_payload=$2 WHERE lease_id=$1`, g.LeaseID, string(raw)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 // Read the immutable resource identity before taking the grant row lock.
@@ -157,7 +176,10 @@ func (l *Local) AcquireTx(ctx context.Context, tx *sql.Tx, id, request string) (
 	if err != nil {
 		return false, err
 	}
-	if state != "open" || !g.ValidAt(n) {
+	if g.LeaseID != id || g.Region != l.Region || g.Resource != resource {
+		return false, ErrConflict
+	}
+	if state != "open" || !g.ValidAt(n) || !l.AcceptsTarget(g.Resource, g.Slots) {
 		return false, ErrUnavailable
 	}
 	var released bool
@@ -345,16 +367,26 @@ func (l *Local) AcquireResourceTx(ctx context.Context, tx *sql.Tx, r Resource, r
 			return false, nil
 		}
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT lease_id FROM regional_local_slot_grants WHERE kind=$1 AND resource_id=$2 AND region_id=$3 AND state='open' AND (grant_payload->>'expires_at')::timestamptz>clock_timestamp() ORDER BY lease_id", r.Kind, r.ID, l.Region)
+	rows, err := tx.QueryContext(ctx, `SELECT lease_id,slots,COALESCE(grant_payload->'resource'->>'fingerprint','')
+ FROM regional_local_slot_grants WHERE kind=$1 AND resource_id=$2 AND region_id=$3 AND state='open'
+ AND (grant_payload->>'expires_at')::timestamptz>clock_timestamp() ORDER BY lease_id`, r.Kind, r.ID, l.Region)
 	if err != nil {
 		return false, err
 	}
+	// Existing request IDs have already been pinned above. For new IDs,
+	// do not let a retired grant hide a matching one later in the list.
+	var retired bool
 	var ids []string
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var id, fp string
+		var capacity int
+		if err := rows.Scan(&id, &capacity, &fp); err != nil {
 			_ = rows.Close()
 			return false, err
+		}
+		if fp != r.Fingerprint || !l.AcceptsTarget(r, capacity) {
+			retired = true
+			continue
 		}
 		ids = append(ids, id)
 	}
@@ -362,6 +394,9 @@ func (l *Local) AcquireResourceTx(ctx context.Context, tx *sql.Tx, r Resource, r
 	_ = rows.Close()
 	if err != nil {
 		return false, err
+	}
+	if retired && len(ids) == 0 {
+		return false, ErrUnavailable
 	}
 	for _, id := range ids {
 		ok, err := l.AcquireTx(ctx, tx, id, request)

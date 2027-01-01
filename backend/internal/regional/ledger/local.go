@@ -43,6 +43,19 @@ func sameJSON(a, b []byte) bool {
 	return bytes.Equal(l, r)
 }
 func (l *Local) Install(ctx context.Context, lease regional.Lease) error {
+	tx, err := l.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := l.InstallTx(ctx, tx, lease); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// InstallTx records a lease in the broker's acknowledgement transaction.
+func (l *Local) InstallTx(ctx context.Context, tx *sql.Tx, lease regional.Lease) error {
 	if err := lease.Validate(); err != nil {
 		return err
 	}
@@ -61,12 +74,12 @@ func (l *Local) Install(ctx context.Context, lease regional.Lease) error {
 	}
 	// Install only accepts leases fetched through the authenticated authority
 	// client; this API is not exposed on a public ingress.
-	_, err = l.DB.ExecContext(ctx, `INSERT INTO regional_local_leases(lease_id,lease,region_id,user_id,granted,account_granted,account_reserved,account_spent) VALUES($1,$2,$3,$4,$5,$6,0,0) ON CONFLICT DO NOTHING`, lease.LeaseID, string(raw), lease.RegionID, lease.UserID, int64(lease.Granted), int64(lease.AccountBudget()))
+	_, err = tx.ExecContext(ctx, `INSERT INTO regional_local_leases(lease_id,lease,region_id,user_id,granted,account_granted,account_reserved,account_spent) VALUES($1,$2,$3,$4,$5,$6,0,0) ON CONFLICT DO NOTHING`, lease.LeaseID, string(raw), lease.RegionID, lease.UserID, int64(lease.Granted), int64(lease.AccountBudget()))
 	if err != nil {
 		return err
 	}
 	var old []byte
-	if err := l.DB.QueryRowContext(ctx, `SELECT lease FROM regional_local_leases WHERE lease_id=$1`, lease.LeaseID).Scan(&old); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT lease FROM regional_local_leases WHERE lease_id=$1`, lease.LeaseID).Scan(&old); err != nil {
 		return err
 	}
 	if !sameJSON(old, raw) {
@@ -74,6 +87,7 @@ func (l *Local) Install(ctx context.Context, lease regional.Lease) error {
 	}
 	return nil
 }
+
 func localLease(ctx context.Context, tx *sql.Tx, id, region string) (regional.Lease, string, error) {
 	var raw []byte
 	var state string

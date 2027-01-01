@@ -222,6 +222,8 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 		{"snapshot-after-grant-wait", false}, {"snapshot-after-grant-wait", true},
 		{"snapshot-during-old-release", true}, {"expired-during-pause", false},
 		{"old-unlimited-snapshot", false}, {"old-unlimited-snapshot", true},
+		{"unlimited-revoked", false}, {"unlimited-revoked", true},
+		{"unlimited-current", false}, {"unlimited-current", true},
 		{"drain", false}, {"drain", true},
 		{"expired", false}, {"expired", true},
 		{"future", false}, {"future", true},
@@ -278,7 +280,7 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 			}
 			for i := range count {
 				limit := 1
-				if tc.change == "old-unlimited-snapshot" && i == count-1 {
+				if (tc.change == "old-unlimited-snapshot" || strings.HasPrefix(tc.change, "unlimited-")) && i == count-1 {
 					limit = 0
 				}
 				aid := newUserLiveLoadAccount(t, limit)
@@ -315,6 +317,10 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 				body, err := json.Marshal(doc)
 				require.NoError(t, err)
 				require.NoError(t, replica.PublishNext(ctx, "test", time.Minute, body))
+			}
+			transfer.subscriberAccounts = make(map[int64]bool, len(ids))
+			for _, aid := range ids {
+				transfer.subscriberAccounts[aid] = true
 			}
 			publish(accounts)
 			reader, err := service.NewRegionalSchedulerReader(replica)
@@ -384,7 +390,7 @@ FROM pg_stat_activity WHERE pid=$1`, pid, "%"+lockTable+"%").Scan(&waiting)
 			wantErr := service.ErrLiveAccountIneligible
 			grantID := fmt.Sprintf("load-account-%d", rejected)
 			switch tc.change {
-			case "snapshot", "snapshot-after-grant-wait", "snapshot-during-old-release":
+			case "snapshot", "snapshot-after-grant-wait", "snapshot-during-old-release", "unlimited-revoked":
 				eligible := []*service.Account{}
 				for _, a := range accounts {
 					if a.ID != rejected {
@@ -433,6 +439,19 @@ jsonb_build_object('issued_at',$2::timestamptz,'expires_at',$3::timestamptz) WHE
 			if tc.change == "expired-during-pause" {
 				require.True(t, paused)
 				require.NoError(t, pauseErr)
+			}
+			if tc.change == "unlimited-current" {
+				require.Contains(t, transfer.results, rejected)
+				require.NoError(t, transfer.results[rejected])
+				want := 1
+				if migrate {
+					want++
+				}
+				require.Equal(t, want, upstream.calls, "current signed account reached the offline SDP refusal")
+				n, err := c.count(ctx, "api_key", id)
+				require.NoError(t, err)
+				require.Zero(t, n)
+				return
 			}
 			require.ErrorIs(t, transfer.results[rejected], wantErr)
 			wantSDP := 0

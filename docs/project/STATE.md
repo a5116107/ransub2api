@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-S32-04 Live过，race118/61/19；续跨库停旧准入。免CI。
+S32-04 区域目标96/65/19过；续验主控停签。免CI。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务（65%）
@@ -85,7 +85,7 @@ S32-04 Live过，race118/61/19；续跨库停旧准入。免CI。
 |S32-03|in_progress|付费退款/初始域名过；独立登录/包/副本待验|
 |441 账号仅流式|done|重选/会话/退避、HTTP、PG、Redis、UI过|
 |S32-04|in_progress|待跨区停旧准入/改绑/资格/独占/失租/结算|
-|S32-04 池护栏|done|清单/单席/归还/精度/设置/迟写/删除；Live验租/排空/重选恢复过|
+|S32-04 池护栏|done|清单/单席/归还/精度/设置/迟写/删除；Live验租/排空/重选、区域目标与旧队列、单连接资金恢复过|
 |S32-05|in_progress|双减/释放/重放、共享Redis无人重放恢复过；待实支/正式包|
 |S32-05 千问报价|done|状态/内容原价、重放单扣、分站拒绝零账；PG37过|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|

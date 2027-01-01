@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/regional"
 	"github.com/Wei-Shaw/sub2api/internal/regional/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
+	"github.com/google/uuid"
 )
 
 type BrokerRemote interface {
@@ -30,6 +30,21 @@ type Broker struct {
 	Quota  *ledger.Local
 }
 
+// The remote may already have committed a pending operation. Losing its
+// assignment suspends replay; it never proves that capacity was returned.
+func (b *Broker) checkSlotTarget(g slots.Grant) error {
+	if err := g.Validate(); err != nil {
+		return err
+	}
+	if b.Slots == nil || b.Slots.DB != b.DB || g.Region != b.Slots.Region {
+		return slots.ErrConflict
+	}
+	if !b.Slots.AcceptsTarget(g.Resource, g.Slots) {
+		return slots.ErrUnavailable
+	}
+	return nil
+}
+
 func (b *Broker) Queue(ctx context.Context, id, op string, payload any) error {
 	if b.DB == nil || id == "" || len(id) > 128 {
 		return errors.New("invalid broker identity")
@@ -42,7 +57,7 @@ func (b *Broker) Queue(ctx context.Context, id, op string, payload any) error {
 		if !ok {
 			return errors.New("broker requires slot grant")
 		}
-		if err = g.Validate(); err != nil {
+		if err = b.checkSlotTarget(g); err != nil {
 			return err
 		}
 		raw, err = json.Marshal(g)
@@ -100,11 +115,11 @@ func (b *Broker) Replay(ctx context.Context, id string) error {
 	}
 	switch op {
 	case "slots/issue", "slots/renew":
-		if b.Slots == nil {
-			return errors.New("local slots unavailable")
-		}
 		var g slots.Grant
 		if err = json.Unmarshal(raw, &g); err != nil {
+			return err
+		}
+		if err = b.checkSlotTarget(g); err != nil {
 			return err
 		}
 		if op == "slots/issue" {
@@ -121,7 +136,7 @@ func (b *Broker) Replay(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		if err = b.Slots.Install(ctx, g); err != nil {
+		if err = b.Slots.InstallTx(ctx, tx, g); err != nil {
 			return err
 		}
 	case "quota/issue":
@@ -132,6 +147,9 @@ func (b *Broker) Replay(ctx context.Context, id string) error {
 		if err = json.Unmarshal(raw, &q); err != nil {
 			return err
 		}
+		if b.Quota.DB != b.DB || q.RegionID != b.Quota.Region {
+			return ledger.ErrConflict
+		}
 		if err = b.Remote.IssueQuota(ctx, q); errors.Is(err, slots.ErrExpiredUnissued) {
 			if _, err = tx.ExecContext(ctx, "UPDATE regional_broker_operations SET state='rejected' WHERE operation_id=$1", id); err != nil {
 				return err
@@ -140,7 +158,7 @@ func (b *Broker) Replay(ctx context.Context, id string) error {
 		} else if err != nil {
 			return err
 		}
-		if err = b.Quota.Install(ctx, q); err != nil {
+		if err = b.Quota.InstallTx(ctx, tx, q); err != nil {
 			return err
 		}
 	case "quota/close":
@@ -154,6 +172,9 @@ func (b *Broker) Replay(ctx context.Context, id string) error {
 		if err = json.Unmarshal(raw, &receipt); err != nil {
 			return err
 		}
+		if b.Quota == nil || b.Quota.DB != b.DB || receipt.Region != b.Quota.Region {
+			return ledger.ErrConflict
+		}
 		if err = remote.CloseQuota(ctx, receipt); err != nil {
 			return err
 		}
@@ -166,7 +187,36 @@ func (b *Broker) Replay(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 func (b *Broker) RunOnce(ctx context.Context) error {
-	rows, err := b.DB.QueryContext(ctx, "SELECT operation_id FROM regional_broker_operations WHERE state='pending' AND (($1 AND operation IN ('quota/issue','quota/close')) OR ($2 AND operation IN ('slots/issue','slots/renew'))) ORDER BY created_at,operation_id LIMIT 100", b.Quota != nil, b.Slots != nil)
+	// Filter before LIMIT so retired targets or another region cannot hide
+	// runnable work. Compare JSONB directly to keep 64-bit IDs exact.
+	var quotaRegion, region, targets any
+	if b.Quota != nil {
+		quotaRegion = b.Quota.Region
+	}
+	if b.Slots != nil {
+		region = b.Slots.Region
+		if b.Slots.Targets != nil {
+			type target struct {
+				Resource slots.Resource `json:"resource"`
+				Slots    int            `json:"slots"`
+			}
+			allowed := make([]target, 0, len(b.Slots.Targets))
+			for r, n := range b.Slots.Targets {
+				allowed = append(allowed, target{r, n})
+			}
+			raw, err := json.Marshal(allowed)
+			if err != nil {
+				return err
+			}
+			targets = string(raw)
+		}
+	}
+	rows, err := b.DB.QueryContext(ctx, `SELECT operation_id FROM regional_broker_operations
+ WHERE state='pending' AND ((payload->>'region_id'=$1::text AND operation IN ('quota/issue','quota/close')) OR
+ (operation IN ('slots/issue','slots/renew') AND payload->>'region_id'=$2::text
+ AND ($3::jsonb IS NULL OR (payload->'resource',payload->'slots') IN
+ (SELECT t->'resource',t->'slots' FROM jsonb_array_elements($3::jsonb) t))))
+ ORDER BY created_at,operation_id LIMIT 100`, quotaRegion, region, targets)
 	if err != nil {
 		return err
 	}
@@ -197,11 +247,14 @@ func (b *Broker) RunOnce(ctx context.Context) error {
 // unconfirmed issue remains pending for reconciliation; it cannot be replaced
 // with a fresh ID and silently leak an authority grant after a lost response.
 func (b *Broker) EnsureSlots(ctx context.Context, resource slots.Resource, capacity int, lifetime time.Duration) error {
-	if b.Slots == nil || lifetime < 30*time.Second || lifetime > time.Hour || capacity <= 0 {
+	if b.Slots == nil || b.DB == nil || b.Slots.DB != b.DB || lifetime < 30*time.Second || lifetime > time.Hour || capacity <= 0 {
 		return errors.New("invalid slot broker target")
 	}
 	if err := resource.Validate(); err != nil {
 		return err
+	}
+	if !b.Slots.AcceptsTarget(resource, capacity) {
+		return slots.ErrUnavailable
 	}
 	tx, err := b.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -225,7 +278,12 @@ func (b *Broker) EnsureSlots(ctx context.Context, resource slots.Resource, capac
 	if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 		return err
 	}
-	err = tx.QueryRowContext(ctx, "SELECT grant_payload FROM regional_local_slot_grants WHERE region_id=$1 AND kind=$2 AND resource_id=$3 AND state='open' ORDER BY lease_id LIMIT 1", b.Slots.Region, resource.Kind, resource.ID).Scan(&raw)
+	// Prefer the exact current grant, but retain an unmatched row as a
+	// conflict: a different old grant is not permission to issue a fresh ID.
+	err = tx.QueryRowContext(ctx, `SELECT grant_payload FROM regional_local_slot_grants
+ WHERE region_id=$1 AND kind=$2 AND resource_id=$3 AND state='open'
+ ORDER BY (slots=$4 AND COALESCE(grant_payload->'resource'->>'fingerprint','')=$5) DESC,lease_id LIMIT 1`,
+		b.Slots.Region, resource.Kind, resource.ID, capacity, resource.Fingerprint).Scan(&raw)
 	op := "slots/renew"
 	if errors.Is(err, sql.ErrNoRows) {
 		op = "slots/issue"
@@ -236,7 +294,7 @@ func (b *Broker) EnsureSlots(ctx context.Context, resource slots.Resource, capac
 		if err = json.Unmarshal(raw, &g); err != nil {
 			return err
 		}
-		if g.Slots != capacity || g.Resource != resource {
+		if g.Region != b.Slots.Region || g.Slots != capacity || g.Resource != resource {
 			return slots.ErrConflict
 		}
 		if g.ExpiresAt.Sub(now) > lifetime/2 {

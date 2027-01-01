@@ -7,9 +7,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/Wei-Shaw/sub2api/internal/regional/control"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/regional/control"
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/regional/video"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -101,6 +102,7 @@ func provideRegionalConcurrencyCache(base service.ConcurrencyCache, rdb *redis.C
 	}
 	var p *slots.Primary
 	var l *slots.Local
+	var accounts map[int64]bool
 	if c.Mode == "primary" {
 		p = NewRegionalSlotAuthority(db)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -113,6 +115,15 @@ func provideRegionalConcurrencyCache(base service.ConcurrencyCache, rdb *redis.C
 	} else {
 		if cfg.Runtime.Role != config.RuntimeRoleGateway || cfg.Runtime.RegionalAuthFile == "" || cfg.Runtime.RegionalSchedulerFile == "" {
 			return nil, errors.New("regional slots require gateway local authentication and scheduler")
+		}
+		accounts, err = service.RegionalSubscriberAccounts(cfg, c.Region)
+		if err != nil {
+			return nil, err
+		}
+		for _, target := range c.Targets {
+			if target.Resource.Kind == "account" && !accounts[target.Resource.ID] {
+				return nil, errors.New("regional slot target outside scheduler assignment")
+			}
 		}
 		l = &slots.Local{DB: db, Region: c.Region}
 	}
@@ -130,6 +141,7 @@ func provideRegionalConcurrencyCache(base service.ConcurrencyCache, rdb *redis.C
 		return nil, err
 	}
 	cache.runtimeConfig = &c
+	cache.subscriberAccounts = accounts
 	if err := cache.prepareControl(); err != nil {
 		return nil, err
 	}
@@ -364,23 +376,29 @@ func (c *regionalConcurrencyCache) prepareControl() error {
 		handler := c.withFundsControl(slotsHandler)
 		c.controlServer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientCAs: roots, ClientAuth: tls.RequireAndVerifyClientCert}}
 	} else {
-		if cfg.Endpoint == "" || cfg.Listen != "" || len(cfg.Targets) == 0 || cfg.LifetimeSeconds < 30 || cfg.LifetimeSeconds > 3600 {
+		if c.local == nil || c.local.Region != cfg.Region || cfg.Endpoint == "" || cfg.Listen != "" || len(cfg.Targets) == 0 || cfg.LifetimeSeconds < 30 || cfg.LifetimeSeconds > 3600 {
 			return errors.New("regional broker endpoint and bounded targets required")
 		}
-		seen := map[slots.Resource]bool{}
+		targets := make(map[slots.Resource]int, len(cfg.Targets))
+		seen := make(map[slots.Resource]bool, len(cfg.Targets))
 		for _, target := range cfg.Targets {
 			if err := target.Resource.Validate(); err != nil {
 				return err
 			}
-			if target.Capacity <= 0 || seen[target.Resource] {
+			// SQL budgets are unique by kind and numeric ID, even if a stale
+			// upstream key assignment names a different fingerprint.
+			id := slots.Resource{Kind: target.Resource.Kind, ID: target.Resource.ID}
+			if target.Capacity <= 0 || target.Capacity > math.MaxInt32 || seen[id] {
 				return errors.New("invalid regional broker target")
 			}
-			seen[target.Resource] = true
+			seen[id] = true
+			targets[target.Resource] = target.Capacity
 		}
 		client, err := control.NewClient(cfg.Endpoint, roots, cert, cfg.ServerPin)
 		if err != nil {
 			return err
 		}
+		c.local.Targets = targets
 		c.brokerClient = client
 		c.broker = &control.Broker{DB: c.local.DB, Slots: c.local, Remote: client}
 	}
