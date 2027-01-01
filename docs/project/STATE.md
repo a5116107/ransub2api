@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-S32-04批图SQL集成race/vet过；0110620d18已推集成，Astra无发现。
+S32-04批图已推0110620d18；Astra无发现。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务（65%）
@@ -84,7 +84,7 @@ S32-04批图SQL集成race/vet过；0110620d18已推集成，Astra无发现。
 |S32-01/02|done|固定基线、510冲突；398保留|
 |S32-03|in_progress|付费退款/初始域名过；独立登录/包/副本待验|
 |441 账号仅流式|done|重选/会话/退避、HTTP、PG、Redis、UI过|
-|S32-04|in_progress|批图区域SQL下载集成race/vet过；GCS未测；待跨区停旧/改绑/资格/独占/失租/结算|
+|S32-04|in_progress|区域PG下载集成race/vet过、GCS未验；待运维全区停旧/回执后复验资格/独占/失租/结算；改绑关闭|
 |S32-04 池护栏|done|单席/归还/精度/设置/迟写/删除、Live排空重选、目标/旧队列/资金/撤号丢答、停机、451普通断连、计数、OpenAI/Codex/BPS/Gemini清单、缓存变更/恢复停机|
 |S32-05|in_progress|双减/释放/重放、共享Redis无人重放恢复过；待实支/正式包|
 |S32-05 千问报价|done|状态/内容原价、重放单扣、分站拒绝零账；PG37过|
