@@ -7,7 +7,9 @@ import zh from '@/i18n/locales/zh/common'
 import AppHeader from '../AppHeader.vue'
 
 const copyToClipboard = vi.fn().mockResolvedValue(true)
+const appStore = reactive({ contactInfo: '', docUrl: '', cachedPublicSettings: {}, publicSettingsLoaded: true, backendModeEnabled: false })
 const authStore = reactive({
+  get isAuthenticated() { return !!this.user },
   user: {
     id: 42,
     username: 'Example',
@@ -21,7 +23,7 @@ const authStore = reactive({
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => authStore,
-  useAppStore: () => ({ contactInfo: '', docUrl: '', cachedPublicSettings: {} }),
+  useAppStore: () => appStore,
   useOnboardingStore: () => ({ replay: vi.fn() }),
 }))
 
@@ -63,6 +65,7 @@ function mountHeader(locale = 'zh') {
 describe('AppHeader user ID', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    appStore.backendModeEnabled = false
     authStore.user = {
       id: 42,
       username: 'Example',
@@ -88,6 +91,21 @@ describe('AppHeader user ID', () => {
     if (role === 'admin') {
       expect(badge.props('noticeId')).toBe('user-id-copy-initial-announcement')
       expect(badge.props('userId')).toBe(42)
+    }
+  })
+
+  it('keeps the observer menu but not customer requests or links in backend mode', async () => {
+    appStore.backendModeEnabled = true
+    authStore.user!.role = 'observer'
+    const wrapper = mountHeader()
+    await wrapper.get('button[aria-label="用户菜单"]').trigger('click')
+    for (const allowed of [false, true]) {
+      appStore.backendModeEnabled = !allowed
+      await flushPromises()
+      expect(wrapper.find('announcement-bell-stub').exists()).toBe(allowed)
+      expect(wrapper.find('announcement-ticker-stub').exists()).toBe(allowed)
+      expect(wrapper.find('a[to="/profile"]').exists()).toBe(allowed)
+      expect(wrapper.find('a[to="/keys"]').exists()).toBe(allowed)
     }
   })
 

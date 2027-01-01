@@ -4,6 +4,7 @@
  */
 
 import { defineStore } from 'pinia'
+import { getStoredUserID } from '@/api/tokenRefresh'
 import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import type {
@@ -86,6 +87,7 @@ export const useAuthStore = defineStore('auth', () => {
   let refreshIntervalId: ReturnType<typeof setInterval> | null = null
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
   let authSessionGeneration = 0
+  let restoring: Promise<void> | undefined
 
   // ==================== Computed ====================
 
@@ -110,9 +112,11 @@ export const useAuthStore = defineStore('auth', () => {
    * Call this on app startup to restore session
    * Also starts auto-refresh and immediately fetches latest user data
    */
-  function checkAuth(): void {
-    authSessionGeneration += 1
+  async function checkAuth(): Promise<void> {
     const savedToken = localStorage.getItem(AUTH_TOKEN_KEY)
+    // Home and the router can ask to restore the same login concurrently.
+    if (savedToken && savedToken === token.value && user.value?.id === getStoredUserID()) return restoring
+    authSessionGeneration += 1
     const savedUser = localStorage.getItem(AUTH_USER_KEY)
     const savedRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
     const savedExpiresAt = localStorage.getItem(TOKEN_EXPIRES_AT_KEY)
@@ -125,8 +129,8 @@ export const useAuthStore = defineStore('auth', () => {
         refreshTokenValue.value = savedRefreshToken
         tokenExpiresAt.value = savedExpiresAt ? parseInt(savedExpiresAt, 10) : null
 
-        // Immediately refresh user data from backend (async, don't block)
-        refreshUser().catch((error) => {
+        // The router awaits this read for role-sensitive pages only.
+        restoring = refreshUser().then(() => undefined, error => {
           console.error('Failed to refresh user on init:', error)
         })
 
@@ -138,6 +142,7 @@ export const useAuthStore = defineStore('auth', () => {
         if (savedRefreshToken && tokenExpiresAt.value !== null) {
           scheduleTokenRefreshAt(tokenExpiresAt.value)
         }
+        await restoring
       } catch (error) {
         console.error('Failed to parse saved user data:', error)
         clearAuth({ preservePendingAuthSession: true })
@@ -225,18 +230,11 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const response = await authAPI.refreshToken()
 
-      let storedUserID: number | null = null
-      try {
-        const storedUser = localStorage.getItem(AUTH_USER_KEY)
-        storedUserID = storedUser ? (JSON.parse(storedUser) as User).id : null
-      } catch {
-        return
-      }
       if (
         authSessionGeneration !== sessionGeneration ||
         refreshTokenValue.value !== refreshTokenSnapshot ||
         user.value?.id !== userIDSnapshot ||
-        storedUserID !== userIDSnapshot ||
+        getStoredUserID() !== userIDSnapshot ||
         localStorage.getItem(AUTH_TOKEN_KEY) !== response.access_token ||
         localStorage.getItem(REFRESH_TOKEN_KEY) !== response.refresh_token
       ) {
@@ -384,7 +382,7 @@ export const useAuthStore = defineStore('auth', () => {
    * @param newToken - 后端签发的 JWT access token
    */
   async function setToken(newToken: string): Promise<User> {
-    authSessionGeneration += 1
+    const session = ++authSessionGeneration
     // Clear any previous state first (avoid mixing sessions)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
     stopAutoRefresh()
@@ -419,7 +417,7 @@ export const useAuthStore = defineStore('auth', () => {
       clearPendingAuthSession()
       return userData
     } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      if (session === authSessionGeneration) clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       throw error
     }
   }
@@ -470,8 +468,18 @@ export const useAuthStore = defineStore('auth', () => {
       throw new Error('Not authenticated')
     }
 
+    const session = authSessionGeneration
+    const owner = user.value?.id ?? getStoredUserID()
+    const sessionChanged = () => {
+      if (session !== authSessionGeneration) return true
+      if (localStorage.getItem(AUTH_TOKEN_KEY) && getStoredUserID() === owner) return false
+      // A different tab ended or replaced our session. Its storage is not ours to clear.
+      clearSessionState()
+      return true
+    }
     try {
       const response = await authAPI.getCurrentUser()
+      if (sessionChanged()) throw new Error('Authentication session changed')
       if (response.data.run_mode) {
         runMode.value = response.data.run_mode
       }
@@ -483,19 +491,17 @@ export const useAuthStore = defineStore('auth', () => {
 
       return userData
     } catch (error) {
-      // If refresh fails with 401, clear auth state
-      if ((error as { status?: number }).status === 401) {
+      // A definitive denial of /auth/me revokes the cached role. Never clear a newer login.
+      const { status, code } = error as { status?: number; code?: string }
+      if (!sessionChanged() && (status === 401 || status === 403) && code !== 'AUTH_SESSION_CHANGED') {
         clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       }
       throw error
     }
   }
 
-  /**
-   * Clear all authentication state
-   * Internal helper function
-   */
-  function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
+  function clearSessionState(): void {
+    restoring = undefined
     authSessionGeneration += 1
     // Stop auto-refresh
     stopAutoRefresh()
@@ -506,6 +512,10 @@ export const useAuthStore = defineStore('auth', () => {
     refreshTokenValue.value = null
     tokenExpiresAt.value = null
     user.value = null
+  }
+
+  function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
+    clearSessionState()
     localStorage.removeItem(AUTH_TOKEN_KEY)
     localStorage.removeItem(AUTH_USER_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)

@@ -197,6 +197,22 @@ describe('useAuthStore', () => {
       expect(localStorage.getItem('auth_token')).toBeNull()
     })
 
+    it('shares a pending router restore with the home page', async () => {
+      localStorage.setItem('auth_token', 'saved-token')
+      localStorage.setItem('auth_user', JSON.stringify(fakeUser))
+      let finish!: () => void
+      mockGetCurrentUser.mockReturnValue(new Promise(resolve => {
+        finish = () => resolve({ data: { ...fakeUser, role: 'observer' } })
+      }))
+      const store = useAuthStore()
+      const router = store.checkAuth()
+      const home = store.checkAuth()
+      finish()
+      await Promise.all([router, home])
+      expect(mockGetCurrentUser).toHaveBeenCalledOnce()
+      expect(store.isObserver).toBe(true)
+    })
+
     it('恢复 refresh token 和过期时间', () => {
       const futureTs = String(Date.now() + 3600_000)
       localStorage.setItem('auth_token', 'saved-token')
@@ -435,6 +451,78 @@ describe('useAuthStore', () => {
       expect(result).toEqual(updatedUser)
       expect(store.user).toEqual(updatedUser)
       expect(JSON.parse(localStorage.getItem('auth_user')!)).toEqual(updatedUser)
+    })
+
+    it('restores no cached privileges after an explicit session denial, but keeps them on transient errors', async () => {
+      const store = useAuthStore()
+      mockLogin.mockResolvedValue({ ...fakeAuthResponse, user: fakeAdminUser })
+      await store.login({ email: fakeAdminUser.email, password: 'test' })
+      mockGetCurrentUser.mockRejectedValueOnce({ status: 503 }).mockRejectedValueOnce({ status: 403 })
+      await expect(store.refreshUser()).rejects.toMatchObject({ status: 503 })
+      expect(store.isAdmin).toBe(true)
+      await expect(store.refreshUser()).rejects.toMatchObject({ status: 403 })
+      expect(store.isAuthenticated).toBe(false)
+      expect(localStorage.getItem('auth_user')).toBeNull()
+      expect(localStorage.getItem('refresh_token')).toBeNull()
+    })
+
+    it.each([200, 401, 403])('does not apply a late %s to a replacement session', async status => {
+      const store = useAuthStore()
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, user: fakeAdminUser }).mockResolvedValueOnce(fakeAuthResponse)
+      await store.login({ email: fakeAdminUser.email, password: 'test' })
+      let settle!: () => void
+      mockGetCurrentUser.mockReturnValueOnce(new Promise((resolve, reject) => {
+        settle = () => status === 200 ? resolve({ data: fakeAdminUser }) : reject({ status })
+      }))
+      const previous = store.refreshUser()
+      await store.login({ email: fakeUser.email, password: 'test' })
+      settle()
+      await expect(previous).rejects.toBeDefined()
+      expect(store.isAuthenticated).toBe(true)
+      expect(store.user).toEqual(fakeUser)
+      expect(JSON.parse(localStorage.getItem('auth_user')!)).toEqual(fakeUser)
+    })
+
+    it('honors a concurrent denial after a balance update in the same session', async () => {
+      const store = useAuthStore()
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      await store.login({ email: fakeUser.email, password: 'test' })
+      let deny!: () => void
+      mockGetCurrentUser.mockReturnValueOnce(new Promise((_, reject) => {
+        deny = () => reject({ status: 403 })
+      })).mockResolvedValueOnce({ data: { ...fakeUser, balance: 30 } })
+      const previous = store.refreshUser()
+      await store.refreshUser()
+      deny()
+      await expect(previous).rejects.toMatchObject({ status: 403 })
+      expect(store.isAuthenticated).toBe(false)
+    })
+
+    it.each(['logout', 'replace', 'rotate'])('handles another tab’s %s during a profile read', async action => {
+      const store = useAuthStore()
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      await store.login({ email: fakeUser.email, password: 'test' })
+      let finish!: () => void
+      mockGetCurrentUser.mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve({ data: { ...fakeUser, balance: 35 } })
+      }))
+      const read = store.refreshUser()
+      if (action === 'logout') localStorage.clear()
+      else {
+        localStorage.setItem('auth_token', 'next-token')
+        localStorage.setItem('refresh_token', 'next-refresh')
+        if (action === 'replace') localStorage.setItem('auth_user', JSON.stringify(fakeAdminUser))
+      }
+      finish()
+      if (action === 'rotate') {
+        await expect(read).resolves.toMatchObject({ id: fakeUser.id, balance: 35 })
+        expect(localStorage.getItem('auth_token')).toBe('next-token')
+      } else {
+        await expect(read).rejects.toBeDefined()
+        expect(store.isAuthenticated).toBe(false)
+        expect(localStorage.getItem('auth_user')).toBe(action === 'logout' ? null : JSON.stringify(fakeAdminUser))
+        expect(localStorage.getItem('auth_token')).toBe(action === 'logout' ? null : 'next-token')
+      }
     })
 
     it('未认证时抛出错误', async () => {

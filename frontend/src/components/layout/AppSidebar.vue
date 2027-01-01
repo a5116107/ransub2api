@@ -171,7 +171,7 @@
       </template>
 
       <!-- Regular User View -->
-      <template v-else-if="!appStore.backendModeEnabled">
+      <template v-else-if="selfServiceOwner">
         <div class="sidebar-section">
           <router-link
             v-for="item in userNavItems"
@@ -233,6 +233,7 @@
 </template>
 
 <script setup lang="ts">
+import { useSelfServiceOwner } from '@/composables/useSelfServiceOwner'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -297,6 +298,7 @@ const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const selfServiceOwner = useSelfServiceOwner()
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
@@ -1106,8 +1108,11 @@ watch(
   { immediate: true }
 )
 
+watch(selfServiceOwner, owner => {
+  if (owner) void refreshBatchImageAccess()
+}, { immediate: true })
+
 onMounted(() => {
-  void refreshBatchImageAccess()
   // Restore sidebar scroll position after route change re-mounts the component
   if (appStore.sidebarScrollTop > 0 && sidebarNavRef.value) {
     void nextTick(() => {

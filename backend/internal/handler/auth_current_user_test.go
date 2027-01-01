@@ -84,3 +84,34 @@ func TestAuthHandlerGetCurrentUserReturnsProfileCompatibilityFields(t *testing.T
 	require.Equal(t, "linuxdo", usernameSource["provider"])
 	require.Equal(t, "linuxdo", usernameSource["source"])
 }
+
+func TestAuthHandlerGetCurrentUserBackendObserverSession(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	user := &service.User{ID: 31, Role: service.RoleObserver, Status: service.StatusActive,
+		ObserverGroupIDs: []int64{12}, APIKeys: []service.APIKey{{ID: 11}}, Subscriptions: []service.UserSubscription{{ID: 8}}}
+	h := &AuthHandler{userService: service.NewUserService(&userHandlerRepoStub{user: user}, nil, nil, nil)}
+	call := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me?user_id=77", nil)
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 31})
+		c.Set(middleware2.ContextKeyObserverSessionOnly, true)
+		h.GetCurrentUser(c)
+		return w
+	}
+	w := call()
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.EqualValues(t, 31, resp.Data["id"])
+	require.Equal(t, service.RoleObserver, resp.Data["role"])
+	require.Equal(t, []any{float64(12)}, resp.Data["observer_group_ids"])
+	require.Equal(t, "standard", resp.Data["run_mode"])
+	for _, key := range []string{"api_keys", "subscriptions", "auth_bindings", "identity_bindings", "identities", "profile_sources"} {
+		require.NotContains(t, resp.Data, key)
+	}
+	user.Role = service.RoleUser
+	require.Equal(t, http.StatusForbidden, call().Code)
+}

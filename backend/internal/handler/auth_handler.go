@@ -434,6 +434,24 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
+	runMode := config.RunModeStandard
+	if h.cfg != nil {
+		runMode = h.cfg.RunMode
+	}
+
+	// Use the guard's decision for this request, even if the site mode changes mid-read.
+	if c.GetBool(middleware2.ContextKeyObserverSessionOnly) {
+		if !user.IsObserver() {
+			response.Forbidden(c, "Observer role required")
+			return
+		}
+		response.Success(c, struct {
+			*dto.User
+			RunMode string `json:"run_mode"`
+		}{dto.UserFromServiceShallow(user), runMode})
+		return
+	}
+
 	identities, err := h.userService.GetProfileIdentitySummaries(c.Request.Context(), subject.UserID, user)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -443,11 +461,6 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 	type UserResponse struct {
 		userProfileResponse
 		RunMode string `json:"run_mode"`
-	}
-
-	runMode := config.RunModeStandard
-	if h.cfg != nil {
-		runMode = h.cfg.RunMode
 	}
 
 	response.Success(c, UserResponse{

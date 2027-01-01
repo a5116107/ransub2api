@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useSelfServiceOwner } from '@/composables/useSelfServiceOwner'
 import { RouterView, useRouter, useRoute } from 'vue-router'
 import { signedInHome } from '@/router/setupRedirect'
 import { journeyOwner } from '@/router/upstreamWorkbench'
@@ -22,6 +23,7 @@ const router = useRouter()
 const route = useRoute()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const selfServiceOwner = useSelfServiceOwner()
 const subscriptionStore = useSubscriptionStore()
 const announcementStore = useAnnouncementStore()
 const adminComplianceStore = useAdminComplianceStore()
@@ -31,11 +33,13 @@ provide(journeyOwner, () => authStore.isAdmin ? authStore.user?.id : undefined)
 provide(smartToolVisibility, path => smartToolAllowed(path, authStore, adminSettingsStore))
 let claimingLotteryInvitation = false
 async function claimLotteryInvitation() {
-  if (claimingLotteryInvitation || !authStore.isAuthenticated) return
+  if (claimingLotteryInvitation || !selfServiceOwner.value) return
   try {
     if (!localStorage.getItem('lottery_invitation_pending')) return
     claimingLotteryInvitation = true
+    const owner = selfServiceOwner.value
     await lotteryAPI.claimInvitation()
+    if (owner !== selfServiceOwner.value) return
     localStorage.removeItem('lottery_invitation_pending')
     await useLotteryStore().refresh(true)
   } catch {
@@ -82,7 +86,7 @@ watch(
 
 // Watch for authentication state and manage subscription data + announcements
 function onVisibilityChange() {
-  if (document.visibilityState === 'visible' && authStore.isAuthenticated) {
+  if (document.visibilityState === 'visible' && selfServiceOwner.value) {
     void claimLotteryInvitation()
     announcementStore.fetchAnnouncements(false, 60_000)
     supportTicketStore.refresh()
@@ -93,7 +97,7 @@ function onVisibilityChange() {
 watch(
   () => appStore.cachedPublicSettings?.support_ticket_enabled,
   (enabled) => {
-    if (enabled && authStore.isAuthenticated) supportTicketStore.refresh(true)
+    if (enabled && selfServiceOwner.value) supportTicketStore.refresh(true)
   }
 )
 
@@ -120,7 +124,8 @@ watch([() => route.path, adminId, confirmed], ([path, id, ready], [previous, own
 
 // A profile refresh can remove access without triggering a navigation guard.
 const lostAccess = computed(() => (route.meta.requiresAdmin && !authStore.isAdmin) ||
-  (route.meta.requiresAccountManagement && !authStore.canManageAccounts))
+  (route.meta.requiresAccountManagement && !authStore.canManageAccounts) ||
+  (route.path === '/usage' && !authStore.isAuthenticated))
 watch(lostAccess, denied => {
   if (denied) {
     void router.replace(authStore.isAuthenticated ? signedInHome(authStore.isAdmin, authStore.isObserver) : '/login')
@@ -133,79 +138,58 @@ function onAdminComplianceRequired(event: Event) {
   adminComplianceStore.requireAcknowledgement(detail)
 }
 
-// 订阅功能开关（opt-out）。关闭后不再预加载/轮询订阅接口；开关在登录后才到达时补启动，反向则清空。
-const subscriptionFeatureEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.subscription))
-
-function startSubscriptionSync() {
-  subscriptionStore.fetchActiveSubscriptions().catch((error) => {
-    console.error('Failed to preload subscriptions:', error)
-  })
-  subscriptionStore.startPolling()
-}
-
-watch(subscriptionFeatureEnabled, (enabled) => {
-  if (!authStore.isAuthenticated) return
-  if (enabled) {
-    startSubscriptionSync()
-  } else {
-    subscriptionStore.clear()
-  }
-})
+// Feature settings and permissions can change together; start one poller for this owner.
+watch(
+  () => selfServiceOwner.value && isFeatureFlagEnabled(FeatureFlags.subscription) ? selfServiceOwner.value : null,
+  (owner, _, onCleanup) => {
+    if (!owner) return
+    subscriptionStore.fetchActiveSubscriptions().catch((error) => {
+      console.error('Failed to preload subscriptions:', error)
+    })
+    subscriptionStore.startPolling()
+    onCleanup(subscriptionStore.clear)
+  },
+  { immediate: true }
+)
 
 watch(
-  () => authStore.isAuthenticated,
-  (isAuthenticated, oldValue, onCleanup) => {
-    if (isAuthenticated) {
-      void claimLotteryInvitation()
-
-      // User logged in: preload subscriptions and start polling (skipped when the
-      // subscription feature is switched off; see the flag watcher below)
-      if (subscriptionFeatureEnabled.value) {
-        startSubscriptionSync()
-      }
-
-      // Announcements: new login vs page refresh restore
-      if (oldValue === false) {
-        // New login: delay 3s then force fetch
-        const timer = setTimeout(() => announcementStore.fetchAnnouncements(true), 3000)
-        onCleanup(() => clearTimeout(timer))
-      } else {
-        // Page refresh restore (oldValue was undefined)
-        announcementStore.fetchAnnouncements()
-      }
-
-      // A stationary tab still needs scheduled notices. The store owns the 20-minute throttle.
-      const refresh = setInterval(() => {
-        if (document.visibilityState === 'visible') void announcementStore.fetchAnnouncements()
-      }, 60_000)
-      onCleanup(() => clearInterval(refresh))
-
-      // Support ticket badge (skips itself while the feature is off)
-      supportTicketStore.refresh(true)
-
-      // Register visibility change listener
-      document.addEventListener('visibilitychange', onVisibilityChange)
+  selfServiceOwner,
+  (owner, previous, onCleanup) => {
+    if (!owner) return
+    void claimLotteryInvitation()
+    if (previous === undefined) {
+      announcementStore.fetchAnnouncements()
     } else {
-      // User logged out: clear data and stop polling
-      subscriptionStore.clear()
+      const timer = setTimeout(() => announcementStore.fetchAnnouncements(true), 3000)
+      onCleanup(() => clearTimeout(timer))
+    }
+
+    // A stationary tab still needs scheduled notices. The store owns the throttle.
+    const refresh = setInterval(() => {
+      if (document.visibilityState === 'visible') void announcementStore.fetchAnnouncements()
+    }, 60_000)
+    supportTicketStore.refresh(true)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    onCleanup(() => {
+      clearInterval(refresh)
       announcementStore.reset()
       supportTicketStore.reset()
       document.removeEventListener('visibilitychange', onVisibilityChange)
-    }
+    })
   },
   { immediate: true }
 )
 
 // Route change trigger (throttled by store)
-router.afterEach(() => {
-  if (authStore.isAuthenticated) {
+const removeAfterEach = router.afterEach(() => {
+  if (selfServiceOwner.value) {
     announcementStore.fetchAnnouncements()
     supportTicketStore.refresh()
   }
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('visibilitychange', onVisibilityChange)
+  removeAfterEach()
   window.removeEventListener('admin-compliance-required', onAdminComplianceRequired)
 })
 
@@ -239,6 +223,6 @@ onMounted(async () => {
     :action-text="adminComplianceStore.loading ? undefined : $t('common.tryAgain')"
     :action-icon="false" @action="checkAdminStatus" />
   <Toast />
-  <AnnouncementPopup />
+  <AnnouncementPopup v-if="selfServiceOwner" />
   <AdminComplianceDialog />
 </template>

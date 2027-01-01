@@ -31,9 +31,12 @@ interface AuthSnapshot {
   userID: number | null
 }
 
-let inFlightRefresh: Promise<RefreshTokenResponse> | null = null
+let inFlightRefresh: {
+  snapshot: AuthSnapshot
+  pending: Promise<RefreshTokenResponse>
+} | null = null
 
-function getStoredUserID(): number | null {
+export function getStoredUserID(): number | null {
   const rawUser = localStorage.getItem(AUTH_USER_KEY)
   if (!rawUser) {
     return null
@@ -114,6 +117,7 @@ async function waitForPeerRefresh(
   deadline = Date.now() + PEER_REFRESH_WAIT_MS
 ): Promise<RefreshTokenResponse | null> {
   while (Date.now() < deadline) {
+    if (getStoredUserID() !== snapshot.userID || !localStorage.getItem(REFRESH_TOKEN_KEY)) return null
     const peerResult = readPeerRefreshResult(snapshot, failedAccessToken)
     if (peerResult) {
       return peerResult
@@ -187,12 +191,15 @@ async function requestTokenPair(
   }
 }
 
-async function runRefresh(options: RefreshAuthTokensOptions): Promise<RefreshTokenResponse> {
-  const snapshot = readAuthSnapshot()
+async function runRefresh(snapshot: AuthSnapshot, options: RefreshAuthTokensOptions): Promise<RefreshTokenResponse> {
   const refresh = async (mayHaveUncoordinatedPeer = false): Promise<RefreshTokenResponse> => {
     const peerResult = readPeerRefreshResult(snapshot, options.failedAccessToken)
     if (peerResult) {
       return peerResult
+    }
+    // Login may have changed while this caller waited for the Web Lock.
+    if (getStoredUserID() !== snapshot.userID || localStorage.getItem(REFRESH_TOKEN_KEY) !== snapshot.refreshToken) {
+      throw new Error('Session changed during token refresh')
     }
     return requestTokenPair(snapshot, options.failedAccessToken, mayHaveUncoordinatedPeer)
   }
@@ -207,23 +214,23 @@ async function runRefresh(options: RefreshAuthTokensOptions): Promise<RefreshTok
 /**
  * Refresh and persist the browser session.
  *
- * Calls in the same document share one promise. Web Locks serialize refreshes across tabs, while
+ * Only calls for the same login share a promise. Web Locks serialize refreshes across tabs, while
  * the token snapshot check adopts a peer's newly rotated token instead of logging the user out.
  */
-export function refreshAuthTokens(
+export async function refreshAuthTokens(
   options: RefreshAuthTokensOptions = {}
 ): Promise<RefreshTokenResponse> {
-  if (inFlightRefresh) {
-    return inFlightRefresh
+  const snapshot = readAuthSnapshot()
+  if (inFlightRefresh && inFlightRefresh.snapshot.userID === snapshot.userID &&
+      inFlightRefresh.snapshot.refreshToken === snapshot.refreshToken) {
+    return inFlightRefresh.pending
   }
 
-  const pending = runRefresh(options)
-  inFlightRefresh = pending
-  const clearPending = (): void => {
-    if (inFlightRefresh === pending) {
-      inFlightRefresh = null
-    }
+  const pending = runRefresh(snapshot, options)
+  inFlightRefresh = { snapshot, pending }
+  try {
+    return await pending
+  } finally {
+    if (inFlightRefresh?.pending === pending) inFlightRefresh = null
   }
-  void pending.then(clearPending, clearPending)
-  return pending
 }

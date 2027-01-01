@@ -991,7 +991,7 @@ const router = createRouter({
 /**
  * Navigation guard: Authentication check
  */
-let authInitialized = false
+let authRestore: Promise<void> | undefined
 
 // 初始化导航加载状态和预加载
 const navigationLoading = useNavigationLoadingState()
@@ -1031,10 +1031,11 @@ router.beforeEach(async (to, _from, next) => {
 
   const authStore = useAuthStore()
 
-  // Restore auth state from localStorage on first navigation (page refresh)
-  if (!authInitialized) {
-    authStore.checkAuth()
-    authInitialized = true
+  // Share the first identity read across redirects. Never mount a management view
+  // or pick a usage component based on the last session's cached role alone.
+  authRestore ??= Promise.resolve(authStore.checkAuth())
+  if (to.meta.requiresAdmin || to.meta.requiresAccountManagement || to.path === '/usage') {
+    await authRestore
   }
 
   // Old IP tabs are now a separate page. Normalize before auth/feature checks

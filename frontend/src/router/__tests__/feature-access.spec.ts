@@ -125,6 +125,25 @@ describe('feature route guard', () => {
     appStore.fetchPublicSettings.mockReset()
   })
 
+  it('waits for the initial session read before entering a restored account or usage page', async () => {
+    const restored = createDeferred<void>()
+    authStore.checkAuth.mockReturnValueOnce(restored.promise)
+    authStore.canManageAccounts = true
+    const account = runGuard({ requiresAccountManagement: true }, '/admin/accounts')
+    const usage = runGuard({}, '/usage')
+    await Promise.resolve()
+    expect(account.next).not.toHaveBeenCalled()
+    expect(usage.next).not.toHaveBeenCalled()
+    authStore.isAuthenticated = false
+    authStore.canManageAccounts = false
+    restored.resolve()
+    await Promise.all([account.navigation, usage.navigation])
+    expect(authStore.checkAuth).toHaveBeenCalledOnce()
+    for (const result of [account, usage]) {
+      expect(result.next).toHaveBeenCalledWith(expect.objectContaining({ path: '/login' }))
+    }
+  })
+
   it('allows observers own usage in backend mode without opening other user or admin pages', async () => {
     appStore.backendModeEnabled = true
     authStore.isObserver = true

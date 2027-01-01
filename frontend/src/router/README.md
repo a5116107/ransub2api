@@ -17,19 +17,19 @@ This directory contains the Vue Router configuration for the Sub2API frontend ap
 | ----------- | ------------ | ---------------------- |
 | `/login`    | LoginView    | User login page        |
 | `/register` | RegisterView | User registration page |
+| `/` | — | Redirects to `/home` |
 
 ### User Routes (Authentication Required)
 
 | Path         | Component     | Description                  |
 | ------------ | ------------- | ---------------------------- |
-| `/`          | -             | Redirects to `/dashboard`    |
 | `/dashboard` | DashboardView | User dashboard with stats    |
 | `/keys`      | KeysView      | API key management           |
-| `/usage`     | UsageView     | Usage records and statistics |
+| `/usage`     | UsageEntryView | Own usage; observer and customer views differ |
 | `/redeem`    | RedeemView    | Redeem code interface        |
 | `/profile`   | ProfileView   | User profile settings        |
 
-### Admin Routes (Admin Role Required)
+### Management Routes
 
 | Path               | Component          | Description                     |
 | ------------------ | ------------------ | ------------------------------- |
@@ -37,7 +37,7 @@ This directory contains the Vue Router configuration for the Sub2API frontend ap
 | `/admin/dashboard` | AdminDashboardView | Admin dashboard                 |
 | `/admin/users`     | AdminUsersView     | User management                 |
 | `/admin/groups`    | AdminGroupsView    | Group management                |
-| `/admin/accounts`  | AdminAccountsView  | Account management              |
+| `/admin/accounts`  | AccountsView       | Admin or scoped observer        |
 | `/admin/proxies`   | AdminProxiesView   | Proxy management                |
 | `/admin/redeem`    | AdminRedeemView    | Redeem code management          |
 
@@ -51,40 +51,27 @@ This directory contains the Vue Router configuration for the Sub2API frontend ap
 
 ### Authentication Guard (beforeEach)
 
-The router implements a comprehensive navigation guard that:
+The [router](index.ts) starts session restoration on first navigation. Management routes and `/usage` await the same initial identity read before selecting a view. A 401 or 403 from `/auth/me` revokes the current cached role; a temporary outage does not prove a role change. The server authorizes every request independently.
 
-1. **Sets Page Title**: Updates document title based on route meta
-2. **Checks Authentication**:
-   - Public routes (`requiresAuth: false`) are accessible without login
-   - Protected routes require authentication
-   - Redirects to `/login` if not authenticated
-3. **Prevents Double Login**:
-   - Redirects authenticated users away from login/register pages
-4. **Role-Based Access Control**:
-   - Admin routes (`requiresAdmin: true`) require admin role
-   - Non-admin users are redirected to `/dashboard`
-5. **Preserves Intended Destination**:
-   - Saves original URL in query parameter for post-login redirect
+| Role | Default after login | Backend-only mode |
+| --- | --- | --- |
+| Administrator | `/admin/dashboard` | Management and personal tools |
+| Observer | `/admin/accounts` | Scoped accounts and own `/usage` only; no customer tools |
+| Customer | `/dashboard` | No protected home |
 
 ### Flow Diagram
 
+```text
+Protected destination → restore session → not signed in → /login?redirect=…
+                               ↓ signed in
+                  check role, site mode and feature flags
+                               ↓ permitted
+                  administrator confirmation if required
+                               ↓
+                          mount view
 ```
-User navigates to route
-        ↓
-Set page title from meta
-        ↓
-Is route public? ──Yes──→ Already authenticated? ──Yes──→ Redirect to /dashboard
-        ↓ No                                        ↓ No
-        ↓                                      Allow access
-        ↓
-Is user authenticated? ──No──→ Redirect to /login with redirect query
-        ↓ Yes
-        ↓
-Requires admin role? ──Yes──→ Is user admin? ──No──→ Redirect to /dashboard
-        ↓ No                                  ↓ Yes
-        ↓                                     ↓
-Allow access ←────────────────────────────────┘
-```
+
+After password, passkey or second-factor login, a single site-relative return path takes precedence over [the role default](setupRedirect.ts). It still goes through the guard. On a later confirmation request the open form stays mounted; writes are not replayed.
 
 ## Route Meta Fields
 
@@ -94,6 +81,7 @@ Each route can define the following meta fields:
 interface RouteMeta {
   requiresAuth?: boolean // Default: true (requires authentication)
   requiresAdmin?: boolean // Default: false (admin access only)
+  requiresAccountManagement?: boolean // administrator or scoped observer
   title?: string // Page title
   breadcrumbs?: Array<{
     // Breadcrumb navigation
@@ -249,8 +237,7 @@ router.currentRoute.value
 
 **Issue**: User data not loaded
 
-- **Cause**: Auth store not initialized
-- **Solution**: Call `authStore.checkAuth()` in App.vue or main.ts
+- **Check**: Inspect the initial `/auth/me` result and the active role. Do not start a second restore in the layout.
 
 ## Security Considerations
 

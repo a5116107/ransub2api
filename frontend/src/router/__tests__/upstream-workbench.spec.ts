@@ -9,16 +9,20 @@ import { channelConfigurationLocation, isWorkbenchMenuActive, upstreamWorkbenchV
 import { loadLocaleMessages } from '@/i18n'
 
 const state = vi.hoisted(() => ({
+  announcements: { reset: vi.fn(), fetchAnnouncements: vi.fn() },
+  tickets: { reset: vi.fn(), refresh: vi.fn() },
+  subscriptions: { clear: vi.fn(), fetchActiveSubscriptions: vi.fn(async () => []), startPolling: vi.fn() },
   app: { fetchPublicSettings: vi.fn(), siteName: 'Fixture', publicSettingsLoaded: true, cachedPublicSettings: {}, backendModeEnabled: false },
 }))
+const app = reactive(state.app)
 const auth = reactive({ user: { id: 7 }, isAuthenticated: true, isAdmin: true, isObserver: false, isSimpleMode: false, canManageAccounts: true, hasPendingAuthSession: false, checkAuth: vi.fn() })
 const compliance = reactive({ reset: vi.fn(), initialized: true, shouldShow: false, fetchStatus: vi.fn().mockResolvedValue({}) })
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/api/setup', () => ({ getSetupStatus: async () => ({ needs_setup: false }) }))
-vi.mock('@/stores/announcements', () => ({ useAnnouncementStore: () => ({ reset: vi.fn(), fetchAnnouncements: vi.fn() }) }))
-vi.mock('@/stores/supportTickets', () => ({ useSupportTicketStore: () => ({ reset: vi.fn(), refresh: vi.fn() }) }))
-vi.mock('@/stores/subscriptions', () => ({ useSubscriptionStore: () => ({ clear: vi.fn(), fetchActiveSubscriptions: vi.fn().mockResolvedValue([]), startPolling: vi.fn() }) }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => state.app }))
+vi.mock('@/stores/announcements', () => ({ useAnnouncementStore: () => state.announcements }))
+vi.mock('@/stores/supportTickets', () => ({ useSupportTicketStore: () => state.tickets }))
+vi.mock('@/stores/subscriptions', () => ({ useSubscriptionStore: () => state.subscriptions }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => app }))
 vi.mock('@/stores/adminSettings', () => ({ useAdminSettingsStore: () => ({ customMenuItems: [] }) }))
 vi.mock('@/stores/adminCompliance', () => ({ useAdminComplianceStore: () => compliance }))
 vi.mock('@/composables/useNavigationLoading', () => ({ useNavigationLoadingState: () => ({ startNavigation: vi.fn(), endNavigation: vi.fn() }) }))
@@ -30,7 +34,17 @@ vi.mock('@/views/auth/LoginView.vue', () => ({ default: defineComponent({ templa
 
 let wrapper: ReturnType<typeof mount> | undefined
 beforeEach(async () => { Object.assign(auth, { isAuthenticated: true, isAdmin: true, isObserver: false }); localStorage.clear(); vi.spyOn(window, 'scrollTo').mockImplementation(() => {}); await loadLocaleMessages('en') })
-afterEach(() => { wrapper?.unmount(); wrapper = undefined; compliance.shouldShow = false; compliance.initialized = true; vi.clearAllMocks(); vi.restoreAllMocks() })
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+  compliance.shouldShow = false
+  compliance.initialized = true
+  app.backendModeEnabled = false
+  app.publicSettingsLoaded = true
+  vi.useRealTimers()
+  vi.clearAllMocks()
+  vi.restoreAllMocks()
+})
 
 function mountApp() {
   return mount(App, { global: {
@@ -59,6 +73,45 @@ describe('legacy channel routes converge without losing filters or authorization
     await router.push('/admin/channel-config?channel_id=7#channel-heading'); await router.isReady()
     expect(router.currentRoute.value.path).toBe(role === 'anonymous' ? '/login' : '/dashboard')
     if (role === 'anonymous') expect(router.currentRoute.value.query.redirect).toContain('view=configuration')
+  })
+  it('skips self-service on observer restore, navigation and foreground until site settings permit it', async () => {
+    Object.assign(auth, { isAdmin: false, isObserver: true })
+    app.publicSettingsLoaded = false
+    await router.push('/admin/accounts')
+    wrapper = mountApp()
+    await flushPromises()
+    app.backendModeEnabled = true
+    app.publicSettingsLoaded = true
+    await router.push('/admin/accounts?page=2')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="accounts"]').exists()).toBe(true)
+    expect(state.subscriptions.fetchActiveSubscriptions).not.toHaveBeenCalled()
+    expect(state.subscriptions.startPolling).not.toHaveBeenCalled()
+    expect(state.announcements.fetchAnnouncements).not.toHaveBeenCalled()
+    expect(state.tickets.refresh).not.toHaveBeenCalled()
+
+    vi.useFakeTimers()
+    app.backendModeEnabled = false
+    await flushPromises()
+    expect(state.subscriptions.startPolling).toHaveBeenCalledOnce()
+    vi.clearAllMocks()
+    app.backendModeEnabled = true
+    await flushPromises()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(61000)
+    expect(state.subscriptions.clear).toHaveBeenCalledOnce()
+    expect(state.announcements.reset).toHaveBeenCalledOnce()
+    expect(state.announcements.fetchAnnouncements).not.toHaveBeenCalled()
+    expect(state.tickets.refresh).not.toHaveBeenCalled()
+  })
+  it('retains administrator self-service in backend mode', async () => {
+    app.backendModeEnabled = true
+    await router.push('/admin/accounts')
+    wrapper = mountApp()
+    await flushPromises()
+    expect(state.subscriptions.startPolling).toHaveBeenCalledOnce()
+    expect(state.announcements.fetchAnnouncements).toHaveBeenCalledOnce()
   })
   it('waits for first confirmation, preserves open forms on a later lock and removes the view on role loss', async () => {
     compliance.shouldShow = true
