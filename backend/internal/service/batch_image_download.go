@@ -149,55 +149,14 @@ func (s *BatchImageDownloadService) OpenItemContent(ctx context.Context, owner B
 		}
 	}()
 
-	provider, account, err := s.providerAndAccount(ctx, job)
+	var line *BatchImageLineImages
+	err = s.withDownloadResult(ctx, job, func(r io.Reader, _ func()) error {
+		var findErr error
+		line, findErr = findBatchImageLineImages(r, item.CustomID)
+		return findErr
+	})
 	if err != nil {
 		return nil, err
-	}
-	ctx, err = s.ProviderRegistry.PrepareRequest(ctx, provider, job, account, s.AccountResolver.ResolveBatchImageAccount, s.Repo)
-	if err != nil {
-		return nil, err
-	}
-	releaseAuxiliary, err := s.beginAuxiliaryRequest(ctx, account)
-	if err != nil {
-		return nil, err
-	}
-	auxiliaryReleased := false
-	defer func() {
-		if !auxiliaryReleased {
-			releaseAuxiliary()
-		}
-	}()
-	r, _, err := provider.OpenResult(ctx, job, account)
-	if err != nil {
-		if isBatchImageAdmissionError(err) {
-			return nil, err
-		}
-		return nil, ErrBatchImageResultMissing.WithCause(err)
-	}
-	bodyClosed := false
-	closeBody := func() error {
-		if bodyClosed {
-			return nil
-		}
-		bodyClosed = true
-		return r.Close()
-	}
-	defer func() { _ = closeBody() }()
-
-	line, findErr := findBatchImageLineImages(r, item.CustomID)
-	// The scanner reaches EOF before Close; a close error is cleanup-only and
-	// does not make fully read result bytes unusable.
-	_ = closeBody()
-	releaseAuxiliary()
-	auxiliaryReleased = true
-	if findErr != nil {
-		if isBatchImageAdmissionError(findErr) {
-			return nil, findErr
-		}
-		return nil, findErr
-	}
-	if line == nil {
-		return nil, ErrBatchImageResultMissing
 	}
 	if imageIndex >= len(line.Images) {
 		return nil, ErrBatchImageItemImageIndexOutOfRange
@@ -270,90 +229,80 @@ func (s *BatchImageDownloadService) StreamZip(ctx context.Context, owner BatchIm
 		defer func() { _ = releaseBatchImageDownloadPermit(ctx, permit) }()
 	}
 
+	var result *BatchImageZipResult
+	err = s.withDownloadResult(ctx, job, func(r io.Reader, closeBody func()) error {
+		zipWriter := zip.NewWriter(&batchImageDownloadLimitWriter{w: w, ctx: ctx, limit: s.maxDownloadBytes()})
+		var files []batchImageZipManifestFile
+		var zipErrors []batchImageZipError
+		var readErr error
+		result, files, zipErrors, readErr = s.writeZipImages(ctx, zipWriter, r, successItems)
+		if readErr != nil {
+			// Closing a partial archive would commit a success response before
+			// the handler can report the provider error.
+			if isBatchImageAdmissionError(readErr) {
+				return readErr
+			}
+			return batchImageZipWriteError(readErr)
+		}
+		closeBody()
+		zipErrors = append(zipErrors, batchImageZipErrorsFromItems(failedItems)...)
+		if err := writeBatchImageZipJSON(zipWriter, "manifest.json", batchImageZipManifest{
+			BatchID:      job.BatchID,
+			Model:        job.Model,
+			ItemCount:    job.ItemCount,
+			SuccessCount: job.SuccessCount,
+			FailCount:    job.FailCount,
+			Files:        files,
+		}); err != nil {
+			return batchImageZipWriteError(err)
+		}
+		if err := writeBatchImageZipJSON(zipWriter, "errors.json", zipErrors); err != nil {
+			return batchImageZipWriteError(err)
+		}
+		result.ErrorCount = len(zipErrors)
+		if err := zipWriter.Close(); err != nil {
+			return batchImageZipWriteError(err)
+		}
+		return nil
+	})
+	return result, err
+}
+
+func batchImageZipWriteError(err error) error {
+	if errors.Is(err, errBatchImageDownloadSizeExceeded) {
+		return ErrBatchImageDownloadTooLarge.WithCause(err)
+	}
+	return ErrBatchImageDownloadFailed.WithCause(err)
+}
+
+// Hold the regional request from before the first provider call through the
+// last lazy read and ZIP flush. Only the provider needs the guarded context.
+func (s *BatchImageDownloadService) withDownloadResult(ctx context.Context, job *BatchImageJob, consume func(io.Reader, func()) error) error {
 	provider, account, err := s.providerAndAccount(ctx, job)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ctx, err = s.ProviderRegistry.PrepareRequest(ctx, provider, job, account, s.AccountResolver.ResolveBatchImageAccount, s.Repo)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	releaseAuxiliary, err := s.beginAuxiliaryRequest(ctx, account)
+	release, err := s.ConcurrencyService.beginAuxiliaryAccountRequest(ctx, account)
 	if err != nil {
-		return nil, err
+		return ErrBatchImageRouteUnavailable.WithCause(err)
 	}
-	auxiliaryReleased := false
-	defer func() {
-		if !auxiliaryReleased {
-			releaseAuxiliary()
-		}
-	}()
-	r, _, err := provider.OpenResult(ctx, job, account)
+	defer release()
+	body, _, err := provider.OpenResult(ctx, job, account)
 	if err != nil {
 		if isBatchImageAdmissionError(err) {
-			return nil, err
+			return err
 		}
-		return nil, ErrBatchImageResultMissing.WithCause(err)
+		return ErrBatchImageResultMissing.WithCause(err)
 	}
-	bodyClosed := false
-	closeBody := func() error {
-		if bodyClosed {
-			return nil
-		}
-		bodyClosed = true
-		return r.Close()
-	}
-	defer func() { _ = closeBody() }()
-
-	limitedWriter := &batchImageDownloadLimitWriter{w: w, ctx: ctx, limit: s.maxDownloadBytes()}
-	zipWriter := zip.NewWriter(limitedWriter)
-	result, manifestFiles, zipErrors, err := s.writeZipImages(ctx, zipWriter, r, successItems)
-	if err != nil {
-		// An interrupted download must not become a valid partial ZIP. In
-		// particular, Close would commit an empty success response before
-		// the HTTP handler has a chance to return the actual error.
-		if isBatchImageAdmissionError(err) {
-			return result, err
-		}
-		if errors.Is(err, errBatchImageDownloadSizeExceeded) {
-			return result, ErrBatchImageDownloadTooLarge.WithCause(err)
-		}
-		return result, ErrBatchImageDownloadFailed.WithCause(err)
-	}
-	// writeZipImages consumed the provider stream through EOF. Close it before
-	// finalizing the archive, while auxiliary ownership is still held. At EOF,
-	// Close only releases transport resources; it cannot invalidate copied data.
-	_ = closeBody()
-	zipErrors = append(zipErrors, batchImageZipErrorsFromItems(failedItems)...)
-	if err := writeBatchImageZipJSON(zipWriter, "manifest.json", batchImageZipManifest{
-		BatchID:      job.BatchID,
-		Model:        job.Model,
-		ItemCount:    job.ItemCount,
-		SuccessCount: job.SuccessCount,
-		FailCount:    job.FailCount,
-		Files:        manifestFiles,
-	}); err != nil {
-		if errors.Is(err, errBatchImageDownloadSizeExceeded) {
-			return result, ErrBatchImageDownloadTooLarge.WithCause(err)
-		}
-		return result, ErrBatchImageDownloadFailed.WithCause(err)
-	}
-	if err := writeBatchImageZipJSON(zipWriter, "errors.json", zipErrors); err != nil {
-		if errors.Is(err, errBatchImageDownloadSizeExceeded) {
-			return result, ErrBatchImageDownloadTooLarge.WithCause(err)
-		}
-		return result, ErrBatchImageDownloadFailed.WithCause(err)
-	}
-	result.ErrorCount = len(zipErrors)
-	if err := zipWriter.Close(); err != nil {
-		if errors.Is(err, errBatchImageDownloadSizeExceeded) {
-			return result, ErrBatchImageDownloadTooLarge.WithCause(err)
-		}
-		return result, ErrBatchImageDownloadFailed.WithCause(err)
-	}
-	releaseAuxiliary()
-	auxiliaryReleased = true
-	return result, nil
+	// ZIP closes the body before writing its manifest. After EOF, Close is
+	// cleanup only; it must not invalidate already consumed bytes.
+	closeBody := sync.OnceFunc(func() { _ = body.Close() })
+	defer closeBody()
+	return consume(body, closeBody)
 }
 
 func (s *BatchImageDownloadService) writeZipImages(ctx context.Context, zipWriter *zip.Writer, resultReader io.Reader, successItems []*BatchImageItem) (*BatchImageZipResult, []batchImageZipManifestFile, []batchImageZipError, error) {
@@ -482,17 +431,6 @@ func (s *BatchImageDownloadService) acquirePermit(ctx context.Context, userID in
 		return nil, ErrBatchImageDownloadLimited.WithCause(err)
 	}
 	return permit, nil
-}
-
-func (s *BatchImageDownloadService) beginAuxiliaryRequest(ctx context.Context, account *Account) (func(), error) {
-	if s == nil || s.ConcurrencyService == nil {
-		return func() {}, nil
-	}
-	release, err := s.ConcurrencyService.beginAuxiliaryAccountRequest(ctx, account)
-	if err != nil {
-		return nil, ErrBatchImageRouteUnavailable.WithCause(err)
-	}
-	return release, nil
 }
 
 func (s *BatchImageDownloadService) maxZipItems() int {
