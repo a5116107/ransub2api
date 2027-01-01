@@ -55,6 +55,17 @@ VALUES ('user-live-load','openai','oauth','active',true,$1) RETURNING id`, limit
 	return id
 }
 
+func acquireUnlimitedLiveSource(t *testing.T, c *regionalConcurrencyCache, r *service.LiveLeaseTransferRequest) {
+	t.Helper()
+	id := newUserLiveLoadAccount(t, 0)
+	request := fmt.Sprintf("ordinary-%d", id)
+	ok, err := c.AcquireUnlimitedAccount(t.Context(), id, request, func() (bool, error) { return true, nil })
+	require.NoError(t, err)
+	require.True(t, ok)
+	t.Cleanup(func() { require.NoError(t, c.ReleaseAccountSlot(context.Background(), id, request)) })
+	r.AccountID, r.AccountRequestID = id, request
+}
+
 func acquireUserLiveLoadResource(t *testing.T, c *regionalConcurrencyCache, kind string, id int64, source string) {
 	t.Helper()
 	ctx := context.Background()
@@ -146,9 +157,9 @@ func TestUserLiveLoadRegionalDetachFencesEarlierMigration(t *testing.T) {
 			a, slot := userLiveLoadUnlimitedRequest(t, c)
 			defer slot.ReleaseFunc()
 			b, d := a, a
-			b.AccountID = newUserLiveLoadAccount(t, 0)
+			acquireUnlimitedLiveSource(t, c, &b)
 			b.ReplacedAccountID = a.AccountID
-			d.AccountID = newUserLiveLoadAccount(t, 0)
+			acquireUnlimitedLiveSource(t, c, &d)
 			d.ReplacedAccountID = b.AccountID
 			ok, err := c.AcquireLiveLeaseTransferring(ctx, a, nil)
 			require.NoError(t, err)
@@ -167,7 +178,7 @@ func TestUserLiveLoadRegionalDetachFencesEarlierMigration(t *testing.T) {
 			// Unknown migration commit: an abort for the current outgoing edge
 			// must clean up even if the new owner never became visible.
 			next := d
-			next.AccountID = newUserLiveLoadAccount(t, 0)
+			acquireUnlimitedLiveSource(t, c, &next)
 			next.ReplacedAccountID = d.AccountID
 			require.NoError(t, c.AbortLiveLeaseTransfer(ctx, next))
 			slot.ReleaseFunc()
@@ -182,8 +193,9 @@ func TestUserLiveLoadRegionalRetryGapRecovery(t *testing.T) {
 			ctx := t.Context()
 			c := userLiveLoadRegionalCache(t, true)
 			id := time.Now().UnixNano()
-			r := service.LiveLeaseTransferRequest{AccountID: newUserLiveLoadAccount(t, 0), LeaseID: fmt.Sprint(id),
+			r := service.LiveLeaseTransferRequest{LeaseID: fmt.Sprint(id),
 				UserID: id, UserMax: 1, UserRequestID: "user", APIKeyID: id, APIKeyMax: 1, KeyRequestID: "key"}
+			acquireUnlimitedLiveSource(t, c, &r)
 			acquireUserLiveLoadResource(t, c, "user", id, r.UserRequestID)
 			acquireUserLiveLoadResource(t, c, "api_key", id, r.KeyRequestID)
 			ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
@@ -197,7 +209,8 @@ func TestUserLiveLoadRegionalRetryGapRecovery(t *testing.T) {
 			require.NoError(t, worker.recoverLiveMedia(ctx))
 			assertUserLiveLoad(t, c, id, 1)
 			if migrate {
-				next := service.LiveLeaseTransferRequest{AccountID: newUserLiveLoadAccount(t, 0), ReplacedAccountID: r.AccountID, UserID: id, APIKeyID: id, LeaseID: r.LeaseID}
+				next := service.LiveLeaseTransferRequest{ReplacedAccountID: r.AccountID, UserID: id, APIKeyID: id, LeaseID: r.LeaseID}
+				acquireUnlimitedLiveSource(t, c, &next)
 				ok, err = c.MigrateLiveLeaseAccount(ctx, next)
 				require.NoError(t, err)
 				require.True(t, ok)
@@ -280,8 +293,9 @@ func TestUserLiveLoadRegionalUnknownMediaSlowOwner(t *testing.T) {
 	queue := func() (service.LiveLeaseTransferRequest, *sql.Tx) {
 		t.Helper()
 		id := time.Now().UnixNano()
-		r := service.LiveLeaseTransferRequest{AccountID: newUserLiveLoadAccount(t, 0), LeaseID: fmt.Sprint(id),
+		r := service.LiveLeaseTransferRequest{LeaseID: fmt.Sprint(id),
 			UserID: id, UserMax: 1, UserRequestID: "u", APIKeyID: id, APIKeyMax: 1, KeyRequestID: "k"}
+		acquireUnlimitedLiveSource(t, c, &r)
 		acquireUserLiveLoadResource(t, c, "user", id, r.UserRequestID)
 		acquireUserLiveLoadResource(t, c, "api_key", id, r.KeyRequestID)
 		ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
@@ -487,8 +501,9 @@ func TestUserLiveLoadRegionalTransferUsesRenewedGrant(t *testing.T) {
 	local := c.local
 	require.NoError(t, p.Issue(ctx, g))
 	require.NoError(t, local.Install(ctx, g))
-	r := service.LiveLeaseTransferRequest{AccountID: newUserLiveLoadAccount(t, 0), UserID: g.Resource.ID,
+	r := service.LiveLeaseTransferRequest{UserID: g.Resource.ID,
 		UserMax: 1, UserRequestID: "user", APIKeyID: time.Now().UnixNano(), LeaseID: g.LeaseID}
+	acquireUnlimitedLiveSource(t, c, &r)
 	ok, err := local.Acquire(ctx, g.LeaseID, r.UserRequestID)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -588,9 +603,8 @@ func TestUserLiveLoadRegionalFailureCancellationAndFailOpen(t *testing.T) {
 			require.Error(t, err)
 			slot.ReleaseFunc()
 			assertUserLiveLoad(t, c, id, 0)
-			r.AccountID = newUserLiveLoadAccount(t, 0)
+			acquireUnlimitedLiveSource(t, c, &r)
 			r.AccountMax = 0
-			r.AccountRequestID = ""
 			r.LeaseID += "-abort"
 			abortSlot, err := svc.AcquireUserSlot(ctx, id, 0)
 			require.NoError(t, err)
@@ -616,6 +630,7 @@ func TestUserLiveLoadRegionalFailureCancellationAndFailOpen(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, untracked.Acquired)
 			r.LeaseID += "-offline"
+			acquireUnlimitedLiveSource(t, c, &r)
 			r.UserRequestID = untracked.RequestID
 			ok, err = c.AcquireLiveLeaseTransferring(ctx, r, nil)
 			require.NoError(t, err)

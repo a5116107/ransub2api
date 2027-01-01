@@ -1217,6 +1217,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if slotResult != openAISlotAcquireOK {
 			return
 		}
+		if accountReleaseFunc != nil {
+			defer accountReleaseFunc()
+		}
 		retryRPM, rpmErr := rpmAdmission.acquire(c.Request.Context(), h.gatewayService, account, accountReleaseFunc, failedAccountIDs)
 		if retryRPM {
 			continue
@@ -1243,14 +1246,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			// Account-specific builders/retries never own the frozen source slice.
 			attemptBody = append([]byte(nil), attemptBody...)
 		}
-		result, err := func() (*service.OpenAIForwardResult, error) {
-			defer func() {
-				if accountReleaseFunc != nil {
-					accountReleaseFunc()
-				}
-			}()
-			return h.gatewayService.Forward(rpmAdmission.forwardContext(c.Request.Context(), account), c, account, attemptBody)
-		}()
+		result, err := h.gatewayService.Forward(rpmAdmission.forwardContext(c.Request.Context(), account), c, account, attemptBody)
+		if accountReleaseFunc != nil {
+			accountReleaseFunc()
+		}
 		if service.IsUpstreamModerationDenied(err) {
 			return
 		}
@@ -1925,6 +1924,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if slotResult != openAISlotAcquireOK {
 			return
 		}
+		if accountReleaseFunc != nil {
+			defer accountReleaseFunc()
+		}
 		retryRPM, rpmErr := rpmAdmission.acquire(c.Request.Context(), h.gatewayService, account, accountReleaseFunc, failedAccountIDs)
 		if retryRPM {
 			continue
@@ -1942,14 +1944,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		// 应用渠道模型映射到请求体
 		forwardBody := mappedBodyForMessages(channelMappingMsg.Mapped, channelMappingMsg.MappedModel)
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
-		result, err := func() (*service.OpenAIForwardResult, error) {
-			defer func() {
-				if accountReleaseFunc != nil {
-					accountReleaseFunc()
-				}
-			}()
-			return h.gatewayService.ForwardAsAnthropic(rpmAdmission.forwardContext(c.Request.Context(), account), c, account, forwardBody, promptCacheKey, defaultMappedModel)
-		}()
+		result, err := h.gatewayService.ForwardAsAnthropic(rpmAdmission.forwardContext(c.Request.Context(), account), c, account, forwardBody, promptCacheKey, defaultMappedModel)
+		if accountReleaseFunc != nil {
+			accountReleaseFunc()
+		}
 		if service.IsUpstreamModerationDenied(err) {
 			return
 		}
@@ -2934,50 +2932,56 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 	ctx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
 	ctx = service.ContextWithSelectionPriorityRequest(ctx, selection)
 	c.Request = c.Request.WithContext(service.ContextWithSelectionPriorityRequest(c.Request.Context(), selection))
-	checkLatency := func(release func()) bool {
+	// Keep one owner from admission through the final checks. Hand off only
+	// on success, so a veto or panic cannot strand a reservation.
+	var pending func()
+	defer func() {
+		if pending != nil {
+			pending()
+		}
+	}()
+	if selection.Acquired {
+		pending = h.concurrencyHelper.wrapAccountRelease(ctx, selection.ReleaseFunc)
+		selection.ReleaseFunc = pending
+	}
+	checkLatency := func() bool {
 		if !service.OpenAISameAccountRetryAdmissible(ctx, selection.Account.ID) {
-			if release != nil {
-				release()
-			}
 			writeError(http.StatusServiceUnavailable, "api_error", "", "Same-account retry is no longer available")
 			return false
 		}
 		if denied := h.gatewayService.CheckPriorityLatencySelection(ctx, selection); denied != nil {
-			if release != nil {
-				release()
-			}
 			c.Header("Retry-After", "5")
 			writeError(http.StatusServiceUnavailable, "temporarily_unavailable", "latency_penalty", "Latency scheduling is temporarily unavailable; retry after 5 seconds")
 			return false
 		}
 		return true
 	}
-	if !checkLatency(selection.ReleaseFunc) {
+	if !checkLatency() {
 		return nil, openAISlotAcquireFailed
 	}
 	account := selection.Account
-	if selection.Acquired {
+	finish := func() (func(), openAISlotAcquireResult) {
 		latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(ctx, account)
 		if vetoed {
-			if selection.ReleaseFunc != nil {
-				selection.ReleaseFunc()
-			}
 			reqLog.Debug("openai.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 			return nil, openAISlotAcquireProfitVetoed
 		}
-		account = latest
 		selection.Account = latest
-		if !checkLatency(selection.ReleaseFunc) {
+		if !checkLatency() {
 			return nil, openAISlotAcquireFailed
 		}
-		// 调度器已抢槽路径无门时由选号内部完成 eager 绑定；门下选号内部
-		// 推迟绑定，这里在终检通过后补准入后绑定。
-		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
-				reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		// An eager selection without a profit gate is already bound.
+		if !selection.Acquired || selection.ProfitGateActive() {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, latest.ID); err != nil {
+				reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", latest.ID), zap.Error(err))
 			}
 		}
-		return wrapReleaseOnDone(ctx, selection.ReleaseFunc), openAISlotAcquireOK
+		release := pending
+		pending = nil
+		return release, openAISlotAcquireOK
+	}
+	if selection.Acquired {
+		return finish()
 	}
 	if selection.WaitPlan == nil {
 		markOpsRoutingCapacityLimited(c)
@@ -3000,25 +3004,8 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		return nil, openAISlotAcquireFailed
 	}
 	if fastAcquired {
-		// 分组利润控制：快速抢槽成功后终检。选号与抢槽之间账号
-		// 倍率可能刷新，越线则释放槽位交由调用方排除重选，不绑定粘连。
-		latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(ctx, account)
-		if vetoed {
-			if fastReleaseFunc != nil {
-				fastReleaseFunc()
-			}
-			reqLog.Debug("openai.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-			return nil, openAISlotAcquireProfitVetoed
-		}
-		account = latest
-		selection.Account = latest
-		if !checkLatency(fastReleaseFunc) {
-			return nil, openAISlotAcquireFailed
-		}
-		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
-			reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-		}
-		return wrapReleaseOnDone(ctx, fastReleaseFunc), openAISlotAcquireOK
+		pending = h.concurrencyHelper.wrapAccountRelease(ctx, fastReleaseFunc)
+		return finish()
 	}
 
 	canWait, waitErr := h.concurrencyHelper.IncrementAccountWaitCount(ctx, account.ID, selection.WaitPlan.MaxWaiting)
@@ -3060,27 +3047,9 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		return nil, openAISlotAcquireFailed
 	}
 
-	// Slot acquired: no longer waiting in queue.
+	pending = h.concurrencyHelper.wrapAccountRelease(ctx, accountReleaseFunc)
 	releaseWait()
-	// 分组利润控制：WaitPlan 排队成功后终检。排队期间账号倍率
-	// 可能上调，越线则释放槽位交由调用方排除重选，不绑定粘连。
-	latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(ctx, account)
-	if vetoed {
-		if accountReleaseFunc != nil {
-			accountReleaseFunc()
-		}
-		reqLog.Debug("openai.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-		return nil, openAISlotAcquireProfitVetoed
-	}
-	account = latest
-	selection.Account = latest
-	if !checkLatency(accountReleaseFunc) {
-		return nil, openAISlotAcquireFailed
-	}
-	if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
-		reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-	}
-	return wrapReleaseOnDone(ctx, accountReleaseFunc), openAISlotAcquireOK
+	return finish()
 }
 
 // ResponsesWebSocket handles OpenAI Responses API WebSocket ingress endpoint

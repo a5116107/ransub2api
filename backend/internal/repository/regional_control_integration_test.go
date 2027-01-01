@@ -382,16 +382,20 @@ func TestRegionalControlTargetRestart(t *testing.T) {
 	})
 	t.Run("no-grant-does-not-permit-unlimited", func(t *testing.T) {
 		for _, id := range []int64{oldID, currentID} {
-			ok, err := after.AllowUnlimitedAccount(ctx, id)
+			ok, err := after.AcquireUnlimitedAccount(ctx, id, "stale-unlimited", func() (bool, error) { return true, nil })
 			require.NoError(t, err)
 			require.False(t, ok)
 			ok, err = after.AcquireLiveLease(ctx, id, 0, 1, 0, 2, 0, "stale-unlimited", false)
 			require.ErrorIs(t, err, service.ErrLiveAccountIneligible)
 			require.False(t, ok)
 		}
-		ok, err := after.AllowUnlimitedAccount(ctx, unlimitedID)
+		ok, err := after.AcquireUnlimitedAccount(ctx, unlimitedID, "ordinary", nil)
+		require.NoError(t, err)
+		require.False(t, ok)
+		ok, err = after.AcquireUnlimitedAccount(ctx, unlimitedID, "ordinary", func() (bool, error) { return true, nil })
 		require.NoError(t, err)
 		require.True(t, ok)
+		require.NoError(t, after.ReleaseAccountSlot(ctx, unlimitedID, "ordinary"))
 		// A provisioned ID alone is not a signed snapshot check.
 		ok, err = after.AcquireLiveLease(ctx, unlimitedID, 0, 1, 0, 2, 0, "no-snapshot", false)
 		require.ErrorIs(t, err, service.ErrLiveAccountIneligible)

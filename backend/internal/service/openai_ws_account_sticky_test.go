@@ -43,6 +43,7 @@ func TestOpenAIGatewayService_SelectAccountByPreviousResponseID_Hit(t *testing.T
 	require.NotNil(t, selection.Account)
 	require.Equal(t, account.ID, selection.Account.ID)
 	require.True(t, selection.Acquired)
+	require.NotEmpty(t, selection.AccountRequestID)
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
 	}

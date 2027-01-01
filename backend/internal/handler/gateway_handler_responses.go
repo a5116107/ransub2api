@@ -261,6 +261,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if selection.Acquired && selection.ReleaseFunc != nil {
+			selection.ReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), selection.ReleaseFunc)
+			defer selection.ReleaseFunc()
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		// 4. Acquire account concurrency slot
@@ -280,6 +284,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				reqStream,
 				&streamStarted,
 			)
+			if accountReleaseFunc != nil {
+				accountReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), accountReleaseFunc)
+				defer accountReleaseFunc()
+			}
 			if slotErr != nil && !service.IsStreamOnlyChange(slotErr) {
 				reqLog.Warn("gateway.responses.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(slotErr))
 				h.handleConcurrencyError(c, slotErr, "account", streamStarted)
@@ -314,7 +322,6 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 		// 5. Forward request
 		writerSizeBeforeForward := c.Writer.Size()

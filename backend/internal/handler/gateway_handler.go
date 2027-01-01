@@ -423,6 +423,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if selection.Acquired && selection.ReleaseFunc != nil {
+				selection.ReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), selection.ReleaseFunc)
+				defer selection.ReleaseFunc()
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
@@ -485,6 +489,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqStream,
 					&streamStarted,
 				)
+				if accountReleaseFunc != nil {
+					accountReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), accountReleaseFunc)
+					defer accountReleaseFunc()
+				}
 				if slotErr != nil && !service.IsStreamOnlyChange(slotErr) {
 					reqLog.Warn("gateway.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(slotErr))
 					releaseWait()
@@ -523,8 +531,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqLog.Warn("gateway.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				}
 			}
-			// 账号槽位/等待计数需要在超时或断开时安全回收
-			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 			// 转发请求 - 根据账号平台分流
 			var result *service.ForwardResult
@@ -766,6 +772,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if selection.Acquired && selection.ReleaseFunc != nil {
+				selection.ReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), selection.ReleaseFunc)
+				defer selection.ReleaseFunc()
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform)
 
 			// [DEBUG-STICKY] 打印账号选择结果
@@ -838,6 +848,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqStream,
 					&streamStarted,
 				)
+				if accountReleaseFunc != nil {
+					accountReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), accountReleaseFunc)
+					defer accountReleaseFunc()
+				}
 				if slotErr != nil && !service.IsStreamOnlyChange(slotErr) {
 					reqLog.Warn("gateway.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(slotErr))
 					releaseWait()
@@ -877,8 +891,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqLog.Warn("gateway.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				}
 			}
-			// 账号槽位/等待计数需要在超时或断开时安全回收
-			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 			// ===== 用户消息串行队列 START =====
 			var queueRelease func()

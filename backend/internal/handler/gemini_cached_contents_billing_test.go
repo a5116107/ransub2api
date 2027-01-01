@@ -438,10 +438,10 @@ func (e *cachedBillingEnv) waitForUsage(t *testing.T, n int) []float64 {
 	return e.usage.totals()
 }
 
+const cachedBillingCreateRequest = `{"model":"models/gemini-2.5-pro","ttl":"86400s","contents":[{"role":"user","parts":[{"text":"doc"}]}]}`
+
 func (e *cachedBillingEnv) create() *httptest.ResponseRecorder {
-	return e.serve(http.MethodPost, "/v1beta/cachedContents",
-		`{"model":"models/gemini-2.5-pro","ttl":"86400s","contents":[{"role":"user","parts":[{"text":"doc"}]}]}`,
-		nil, e.h.GeminiCachedContentsCreate)
+	return e.serve(http.MethodPost, "/v1beta/cachedContents", cachedBillingCreateRequest, nil, e.h.GeminiCachedContentsCreate)
 }
 
 func (e *cachedBillingEnv) seed(expire time.Time) {
@@ -570,6 +570,52 @@ func TestGeminiCachedContentsCreate_UnaffordableStorageDeletesUpstreamAndBillsIn
 			require.Len(t, totals, 1)
 			require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice, totals[0], 1e-9)
 			require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice*tc.multiplier, env.usage.first().ActualCost, 1e-9, "只扣输入费，采购基价不受账号售价倍率影响")
+		})
+	}
+}
+
+func TestGeminiCachedContentsCreate_RegionalDrain(t *testing.T) {
+	for _, scenario := range []string{"disconnect", "panic"} {
+		t.Run(scenario, func(t *testing.T) {
+			slots := &regionalHandlerSlots{}
+			svc := service.NewConcurrencyService(slots)
+			t.Cleanup(svc.StopAPIKeyQueue)
+			env := newCachedBillingEnvWithConcurrency(t, 500, svc, 900)
+			env.h.concurrencyHelper = NewConcurrencyHelper(svc, SSEPingFormatNone, 0)
+			env.accounts[900].Concurrency = 0
+			env.upstream.createBody = `{"name":"cachedContents/up1","expireTime":"2099-01-01T00:00:00Z"}`
+			synctest.Test(t, func(t *testing.T) {
+				create := func() *httptest.ResponseRecorder {
+					return env.serve(http.MethodPost, "/v1beta/cachedContents", cachedBillingCreateRequest, nil, func(c *gin.Context) {
+						ctx, cancel := context.WithCancel(c.Request.Context())
+						defer cancel()
+						c.Request = c.Request.WithContext(ctx)
+						env.upstream.beforeCreate = func() {
+							require.NotEmpty(t, slots.unlimitedID)
+							if scenario == "panic" {
+								panic("upstream stopped")
+							}
+							cancel()
+							synctest.Wait()
+							require.Zero(t, slots.accountReleases.Load(), "upstream still running")
+						}
+						env.upstream.beforeDelete = func(int) {
+							require.Zero(t, slots.accountReleases.Load(), "compensation still running")
+						}
+						env.h.GeminiCachedContentsCreate(c)
+					})
+				}
+				if scenario == "panic" {
+					require.PanicsWithValue(t, "upstream stopped", func() { create() })
+				} else {
+					require.Equal(t, http.StatusBadGateway, create().Code)
+					require.Equal(t, 1, env.upstream.methodCalls(http.MethodDelete))
+				}
+				synctest.Wait()
+				require.Equal(t, 1, env.upstream.methodCalls(http.MethodPost))
+				require.EqualValues(t, 1, slots.accountReleases.Load())
+				require.Empty(t, env.usage.totals())
+			})
 		})
 	}
 }

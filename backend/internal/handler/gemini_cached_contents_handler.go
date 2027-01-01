@@ -202,6 +202,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 		if !ok {
 			return
 		}
+		defer accountReleaseFunc()
 		admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
@@ -264,11 +265,16 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			return
 		}
 		upstream, err := svc.CreateUpstream(c.Request.Context(), account, req, mappedModel, publicID, ttl)
-		accountReleaseFunc()
+		// Region drain includes compensation for an unusable response or
+		// a rejected charge. Redis-only admission still ends at CreateUpstream.
+		if !geminiConcurrency.concurrencyService.TracksAccountRequests() {
+			accountReleaseFunc()
+		}
 		if err != nil {
 			if service.IsUpstreamKeyAdmissionFailure(err) {
 				keyAdmissionRejected = true
 				excluded[account.ID] = struct{}{}
+				accountReleaseFunc()
 				continue
 			}
 			var upErr *service.GeminiCachedContentUpstreamError
@@ -277,6 +283,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 				if upErr.RetryableOnOtherAccount() {
 					lastUpstreamErr = upErr
 					excluded[account.ID] = struct{}{}
+					accountReleaseFunc()
 					continue
 				}
 				h.writeGeminiCachedContentUpstreamError(c, upErr)
@@ -297,6 +304,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			}
 			reqLog.Warn("gemini.cached_content.upstream_create_error", zap.Int64("account_id", account.ID), zap.Error(err))
 			excluded[account.ID] = struct{}{}
+			accountReleaseFunc()
 			continue
 		}
 
@@ -716,7 +724,7 @@ func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, r
 		if release == nil {
 			release = func() {}
 		}
-		return wrapReleaseOnDone(c.Request.Context(), release), true
+		return helper.wrapAccountRelease(c.Request.Context(), release), true
 	}
 	account := selection.Account
 	if selection.WaitPlan == nil {
@@ -744,7 +752,7 @@ func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, r
 	if release == nil {
 		release = func() {}
 	}
-	return wrapReleaseOnDone(c.Request.Context(), release), true
+	return helper.wrapAccountRelease(c.Request.Context(), release), true
 }
 
 // Prepare one usage input for reservation and settlement. Retain only the payload hash.

@@ -158,9 +158,8 @@ func RecheckLiveTransferAccount(ctx context.Context, accountID int64, selectedMa
 }
 
 // LiveLeaseTransferRequest carries one ordinary account/user/key reservation
-// each. RequestID fields are the exact Redis members owned by the caller; an
-// empty ID is only valid when the matching Max is 0 (the dimension is
-// unlimited and has no ordinary member to move).
+// each. RequestID identifies the ordinary Redis or SQL owner. Regional
+// accounts also transfer an in-flight identity when AccountMax is zero.
 type LiveLeaseTransferRequest struct {
 	AccountID        int64
 	AccountMax       int

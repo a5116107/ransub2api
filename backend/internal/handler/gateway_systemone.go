@@ -152,6 +152,10 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if selection.Acquired && selection.ReleaseFunc != nil {
+			selection.ReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), selection.ReleaseFunc)
+			defer selection.ReleaseFunc()
+		}
 
 		accountRelease := selection.ReleaseFunc
 		if !selection.Acquired {
@@ -161,6 +165,10 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 				return
 			}
 			accountRelease, err = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(c, account.ID, selection.WaitPlan.MaxConcurrency, selection.WaitPlan.Timeout, false, &streamStarted)
+			if accountRelease != nil {
+				accountRelease = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), accountRelease)
+				defer accountRelease()
+			}
 			if err != nil {
 				reqLog.Warn("systemone.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				h.handleConcurrencyError(c, err, "account", false)
@@ -183,7 +191,6 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			continue
 		}
 		account = latest
-		accountRelease = wrapReleaseOnDone(c.Request.Context(), accountRelease)
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 		service.SetOpsUpstreamModel(c, model)
 

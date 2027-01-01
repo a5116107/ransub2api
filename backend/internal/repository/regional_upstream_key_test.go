@@ -58,7 +58,7 @@ func regionalKeyTestDB(t *testing.T) *sql.DB {
 	db.SetMaxIdleConns(16)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	for _, name := range []string{"280_regional_slot_leases.sql", "281_regional_admission.sql", "327_regional_upstream_key_slots.sql", "331_regional_async_video_key_lease.sql", "332_regional_async_video_directory.sql",
-		"445_regional_shared_pool_admission.sql", "446_regional_pooled_request_identity.sql", "449_regional_live_account_drain.sql", "450_regional_live_media_receipts.sql"} {
+		"445_regional_shared_pool_admission.sql", "446_regional_pooled_request_identity.sql", "449_regional_live_account_drain.sql", "450_regional_live_media_receipts.sql", "451_regional_unlimited_account_requests.sql"} {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
 		require.NoError(t, err)
 		tx, err := db.BeginTx(t.Context(), nil)

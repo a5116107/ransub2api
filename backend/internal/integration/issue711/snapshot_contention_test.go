@@ -113,7 +113,7 @@ func setup(t *testing.T) *fixture {
 			// Clear them too before reusing account IDs or fixed fixture names.
 			_, err = db.ExecContext(ctx, `TRUNCATE accounts, scheduler_outbox, scheduler_outbox_retries,
 			    upstream_pools, regional_slot_budgets, regional_local_slot_grants,
-			    regional_slot_cancellations, regional_key_queue, regional_broker_operations,
+			    regional_slot_cancellations, regional_unlimited_account_requests, regional_key_queue, regional_broker_operations,
 			    regional_live_handoffs, regional_slot_issue_rejections RESTART IDENTITY CASCADE`)
 			require.NoError(t, err)
 		}

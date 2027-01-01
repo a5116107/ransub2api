@@ -691,6 +691,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if selection.Acquired && selection.ReleaseFunc != nil {
+			selection.ReleaseFunc = geminiConcurrency.wrapAccountRelease(c.Request.Context(), selection.ReleaseFunc)
+			defer selection.ReleaseFunc()
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		// 检测账号切换：如果粘性会话绑定的账号与当前选择的账号不同，清除 thoughtSignature
@@ -755,6 +759,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				stream,
 				&streamStarted,
 			)
+			if accountReleaseFunc != nil {
+				accountReleaseFunc = geminiConcurrency.wrapAccountRelease(c.Request.Context(), accountReleaseFunc)
+				defer accountReleaseFunc()
+			}
 			if slotErr != nil && !service.IsStreamOnlyChange(slotErr) {
 				reqLog.Warn("gemini.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(slotErr))
 				googleConcurrencyError(c, slotErr, "account")
@@ -814,8 +822,6 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				reqLog.Warn("gemini.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
-		// 账号槽位/等待计数需要在超时或断开时安全回收
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 		// 5) forward (根据平台分流)
 		var result *service.ForwardResult

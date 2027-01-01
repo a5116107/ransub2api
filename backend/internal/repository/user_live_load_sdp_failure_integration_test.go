@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/regional"
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
@@ -224,6 +225,7 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 		{"old-unlimited-snapshot", false}, {"old-unlimited-snapshot", true},
 		{"unlimited-revoked", false}, {"unlimited-revoked", true},
 		{"unlimited-current", false}, {"unlimited-current", true},
+		{"unlimited-ordinary-revoked", false}, {"unlimited-ordinary-finite", false},
 		{"drain", false}, {"drain", true},
 		{"expired", false}, {"expired", true},
 		{"future", false}, {"future", true},
@@ -257,11 +259,7 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
  ((grant_payload->>'expires_at')::timestamptz - clock_timestamp())))) FROM regional_local_slot_grants WHERE region_id=$1 AND kind='account'`, c.region())
 				}
 			}
-			concurrency := service.NewConcurrencyService(transfer)
 			id := time.Now().UnixNano()
-			user, err := concurrency.AcquireUserSlot(ctx, id, 0)
-			require.NoError(t, err)
-			defer user.ReleaseFunc()
 			acquireUserLiveLoadResource(t, c, "api_key", id, "setup-key")
 			require.NoError(t, c.ReleaseAPIKeySlot(ctx, id, "setup-key"))
 			keyCtx, closeKey := service.WithAPIKeyAdmissionOwner(ctx)
@@ -327,6 +325,33 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 			require.NoError(t, err)
 			snapshot := service.NewSchedulerSnapshotService(nil, nil, nil, nil, nil)
 			snapshot.SetLocalSnapshotReader(reader)
+			concurrency := service.ProvideConcurrencyService(transfer, nil, &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}, snapshot)
+			defer concurrency.StopAPIKeyQueue()
+			if strings.HasPrefix(tc.change, "unlimited-ordinary-") {
+				locker, err := c.database().BeginTx(ctx, nil)
+				require.NoError(t, err)
+				defer func() { _ = locker.Rollback() }()
+				require.NoError(t, slots.LockAccountCapacity(ctx, locker, ids[0]))
+				rejectAfterBudgetWait(t, ctx, locker, pid, func() (bool, error) {
+					got, err := concurrency.AcquireAccountSlot(ctx, ids[0], 0)
+					return got != nil && got.Acquired, err
+				}, func() {
+					if tc.change == "unlimited-ordinary-finite" {
+						accounts[0].Concurrency = 1
+						publish(accounts)
+					} else {
+						publish([]*service.Account{})
+					}
+				})
+				var pending bool
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM regional_unlimited_account_requests WHERE account_id=$1)
+ OR EXISTS(SELECT FROM regional_slot_cancellations WHERE kind='account' AND resource_id=$1)`, ids[0]).Scan(&pending))
+				require.False(t, pending, "a revoked admission must roll back both ownership and identity")
+				return
+			}
+			user, err := concurrency.AcquireUserSlot(ctx, id, 0)
+			require.NoError(t, err)
+			defer user.ReleaseFunc()
 			upstream := &userLiveLoadSDPFailure{}
 			base, ok := c.ConcurrencyCache.(*concurrencyCache)
 			require.True(t, ok)
@@ -436,6 +461,9 @@ jsonb_build_object('issued_at',$2::timestamptz,'expires_at',$3::timestamptz) WHE
 			require.NoError(t, locker.Commit())
 			createErr := <-finished
 			require.Error(t, createErr)
+			var pending int
+			require.NoError(t, c.database().QueryRowContext(ctx, `SELECT count(*) FROM regional_unlimited_account_requests WHERE region_id=$1 AND account_id=$2`, c.region(), rejected).Scan(&pending))
+			require.Zero(t, pending, "ordinary source must be transferred or returned on refusal")
 			if tc.change == "expired-during-pause" {
 				require.True(t, paused)
 				require.NoError(t, pauseErr)

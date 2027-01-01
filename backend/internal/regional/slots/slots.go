@@ -234,14 +234,15 @@ func (p *Primary) AcquirePooledAccount(ctx context.Context, accountID, poolID in
 	return p.acquire(ctx, Resource{Kind: "account", ID: accountID}, id, ceiling, poolID)
 }
 
+// Budget locks serialize ownership, but don't necessarily change the budget
+// row. Admission must see cancellations committed while it waited, even on
+// connections whose default snapshot lasts for the entire transaction.
+func beginAdmission(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	return db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+}
+
 func (p *Primary) acquire(ctx context.Context, r Resource, id string, ceiling int, poolID int64) (bool, error) {
-	var opts *sql.TxOptions
-	if poolID != 0 {
-		// Rechecks after budget waits require a fresh statement snapshot,
-		// including on connections with a stricter session default.
-		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
-	}
-	tx, err := p.DB.BeginTx(ctx, opts)
+	tx, err := beginAdmission(ctx, p.DB)
 	if err != nil {
 		return false, err
 	}

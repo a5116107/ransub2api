@@ -318,7 +318,7 @@ func (s *ConcurrencyService) SetAccountLoadBatchCacheTTL(ttl time.Duration) {
 type AcquireResult struct {
 	Acquired    bool
 	ReleaseFunc func() // Must be called when done (typically via defer)
-	// RequestID is the exact Redis member owned by this result. Live transfer
+	// RequestID identifies the exact Redis member or SQL request. Live transfer
 	// uses it to move the reservation atomically instead of counting it twice.
 	RequestID string
 }
@@ -347,6 +347,22 @@ type UserLoadInfo struct {
 	LoadRate           int // 0-100+ (percent)
 }
 
+// UnlimitedAccountTracker records ordinary in-flight ownership without consuming
+// capacity. Only subscribers invoke checkLocal, while holding the budget lock.
+type UnlimitedAccountTracker interface {
+	AcquireUnlimitedAccount(context.Context, int64, string, func() (bool, error)) (bool, error)
+}
+
+// TracksAccountRequests means an ordinary account release also certifies drain.
+// A disconnected client is not evidence that the upstream operation has ended.
+func (s *ConcurrencyService) TracksAccountRequests() bool {
+	if s == nil {
+		return false
+	}
+	_, tracked := s.cache.(UnlimitedAccountTracker)
+	return tracked
+}
+
 // AcquireAccountSlot attempts to acquire a concurrency slot for an account.
 // Capacity exhaustion returns Acquired=false; the caller owns any waiting.
 // Returns a release function that MUST be called when the request completes.
@@ -361,7 +377,6 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 			return &AcquireResult{Acquired: false}, nil
 		}
 	}
-	// If maxConcurrency is 0 or negative, no limit
 	// A stale scheduler snapshot may still carry the concurrency from before an
 	// AI action. Recheck the shared authority before admitting a new slot; never
 	// enlarge a caller's stricter bound or interrupt an already-held request.
@@ -382,7 +397,11 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 			}
 		}
 	}
-	if maxConcurrency <= 0 {
+	// SQL regions must prove drain even without a finite slot. The callback
+	// is local-only: a subscriber rechecks its signed view under the budget
+	// lock without borrowing another SQL connection or consulting Redis.
+	regional, tracksUnlimited := s.cache.(UnlimitedAccountTracker)
+	if maxConcurrency <= 0 && !tracksUnlimited {
 		if guard, ok := s.cache.(interface {
 			AllowUnlimitedAccount(context.Context, int64) (bool, error)
 		}); ok {
@@ -403,7 +422,20 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 	// Generate unique request ID for this slot
 	requestID := generateRequestID()
 
-	acquired, err := s.cache.AcquireAccountSlot(ctx, accountID, maxConcurrency, requestID)
+	var acquired bool
+	var err error
+	if maxConcurrency <= 0 {
+		acquired, err = regional.AcquireUnlimitedAccount(ctx, accountID, requestID, func() (bool, error) {
+			local, ok := s.performancePauses.(localPerformancePauseReader)
+			if !ok {
+				return false, ErrLocalSchedulerSnapshotUnavailable
+			}
+			blocked, err := local.blocked(ctx, []int64{accountID}, true)
+			return err == nil && !blocked[accountID], err
+		})
+	} else {
+		acquired, err = s.cache.AcquireAccountSlot(ctx, accountID, maxConcurrency, requestID)
+	}
 	release := func() {
 		releaseConcurrencySlot(ctx, "account", accountID, requestID, s.cache.ReleaseAccountSlot)
 	}

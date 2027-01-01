@@ -548,6 +548,13 @@ func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
 	var pending int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM regional_live_media_receipts`).Scan(&pending))
 	require.Zero(t, pending, "upgrade must not invent media receipts")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM regional_unlimited_account_requests`).Scan(&pending))
+	require.Zero(t, pending, "upgrade cannot infer in-flight requests on old servers")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT indisvalid AND indisready AND indisprimary FROM pg_index
+ WHERE indrelid='regional_unlimited_account_requests'::regclass AND indisprimary`).Scan(&indexValid))
+	require.True(t, indexValid)
+	beforeUnlimited := historicalMigrations(t, func(name string) bool { return name < "451_" })
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, beforeUnlimited), "unknown applied migration(s): 451_regional_unlimited_account_requests.sql")
 	beforeReceipts := historicalMigrations(t, func(name string) bool { return name < "450_" })
 	require.ErrorContains(t, checkMigrationsFS(ctx, db, beforeReceipts), "unknown applied migration(s): 450_regional_live_media_receipts.sql")
 	beforeDrainIndex := historicalMigrations(t, func(name string) bool { return name < "449_" })

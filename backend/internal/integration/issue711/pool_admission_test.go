@@ -12,13 +12,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/gin-gonic/gin"
@@ -130,6 +133,31 @@ func (c *ordinaryReplyLost) AcquireAccountSlot(ctx context.Context, id int64, li
 	return false, context.DeadlineExceeded
 }
 
+func (c *ordinaryReplyLost) AcquireUnlimitedAccount(ctx context.Context, id int64, request string, check func() (bool, error)) (bool, error) {
+	regional := c.ConcurrencyCache.(service.UnlimitedAccountTracker)
+	var err error
+	c.acquired, err = regional.AcquireUnlimitedAccount(ctx, id, request, check)
+	if err != nil || !c.acquired {
+		return false, err
+	}
+	c.before(request)
+	if ctx.Err() != nil {
+		return true, nil
+	}
+	return false, context.DeadlineExceeded
+}
+
+// Stop at the transport boundary, after real HTTP selection and admission.
+type drainingTransport struct {
+	service.HTTPUpstream
+	onSend func(int64)
+}
+
+func (u *drainingTransport) Do(_ *http.Request, _ string, id int64, _ int) (*http.Response, error) {
+	u.onSend(id)
+	return nil, context.Canceled
+}
+
 func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -149,12 +177,14 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		require.NoError(t, err)
 	}
 	// A refused attempt must not consume either budget or retire its request ID.
+	var admitted int
 	tryPool := func(t *testing.T, id int64, want bool) {
 		t.Helper()
-		request := fmt.Sprintf("drain-%d", id)
+		request := fmt.Sprintf("drain-%d-%d", id, admitted)
 		ok, err := east.AcquirePooledAccount(ctx, id, pool, request, 3)
 		require.NoError(t, err)
 		if ok {
+			admitted++ // The successful ID stays retired, even after release.
 			require.NoError(t, east.Release(ctx, slots.Resource{Kind: "account", ID: id}, request))
 		} else {
 			var exists bool
@@ -169,6 +199,112 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, counts[pool])
 	}
+	t.Run("unlimited rechecks pause after budget wait even under stricter session defaults", func(t *testing.T) {
+		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=0 WHERE id=$1`, a)
+		require.NoError(t, err)
+		_, err = f.db.ExecContext(ctx, `INSERT INTO regional_slot_budgets(kind,resource_id) VALUES('account',$1) ON CONFLICT DO NOTHING`, a)
+		require.NoError(t, err)
+		_, err = eastDB.ExecContext(ctx, `SET default_transaction_isolation='repeatable read'`)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := eastDB.ExecContext(ctx, `RESET default_transaction_isolation`)
+			assert.NoError(t, err)
+		})
+		var waiter int
+		require.NoError(t, eastDB.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&waiter))
+		cache, err := repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(f.redis[1], 15, 30), east, nil)
+		require.NoError(t, err)
+		svc := service.NewConcurrencyService(cache)
+		defer svc.StopAPIKeyQueue()
+		tx, err := f.db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		require.NoError(t, slots.LockAccountCapacity(ctx, tx, a))
+		// The performance writer does not modify the locked account row.
+		_, err = tx.ExecContext(ctx, `INSERT INTO account_performance_monitors(account_id,paused) VALUES($1,true)`, a)
+		require.NoError(t, err)
+		done := make(chan error, 1)
+		go func() {
+			result, err := svc.AcquireAccountSlot(ctx, a, 0)
+			if err == nil && result.Acquired {
+				result.ReleaseFunc()
+				err = errors.New("admitted after pause committed")
+			}
+			done <- err
+		}()
+		require.Eventually(t, func() bool {
+			var blocked bool
+			return tx.QueryRowContext(ctx, `SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))`, waiter).Scan(&blocked) == nil && blocked
+		}, 2*time.Second, 10*time.Millisecond)
+		require.NoError(t, tx.Commit())
+		require.NoError(t, <-done)
+		_, err = f.db.ExecContext(ctx, `DELETE FROM account_performance_monitors WHERE account_id=$1`, a)
+		require.NoError(t, err)
+	})
+	t.Run("committed unlimited admission is compensated on lost or cancelled reply", func(t *testing.T) {
+		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=0 WHERE id=$1`, a)
+		require.NoError(t, err)
+		cache, err := repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(f.redis[0], 15, 30), west, nil)
+		require.NoError(t, err)
+		for _, lost := range []bool{true, false} {
+			call, cancelCall := context.WithCancel(ctx)
+			defer cancelCall()
+			held := func() string {
+				var request string
+				require.NoError(t, eastDB.QueryRowContext(ctx, `SELECT COALESCE(max(request_id),'') FROM regional_unlimited_account_requests WHERE account_id=$1`, a).Scan(&request))
+				return request
+			}
+			wrapped := &ordinaryReplyLost{ConcurrencyCache: cache, before: func(request string) {
+				require.Equal(t, request, held())
+				if !lost {
+					cancelCall()
+				}
+			}}
+			svc := service.NewConcurrencyService(wrapped)
+			defer svc.StopAPIKeyQueue()
+			result, err := svc.AcquireAccountSlot(call, a, 0)
+			require.Nil(t, result)
+			require.True(t, wrapped.acquired)
+			if lost {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			} else {
+				require.ErrorIs(t, err, context.Canceled)
+			}
+			require.Empty(t, held())
+		}
+	})
+	t.Run("ordinary unlimited requests survive a gateway restart without taking capacity", func(t *testing.T) {
+		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=0 WHERE id=$1`, a)
+		require.NoError(t, err)
+		cache, err := repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(f.redis[0], 15, 30), west, nil)
+		require.NoError(t, err)
+		svc := service.NewConcurrencyService(cache)
+		defer svc.StopAPIKeyQueue()
+		first, err := svc.AcquireAccountSlot(ctx, a, 0)
+		require.NoError(t, err)
+		require.True(t, first.Acquired)
+		second, err := svc.AcquireAccountSlot(ctx, a, -1)
+		require.NoError(t, err)
+		require.True(t, second.Acquired)
+		used, err := cache.GetAccountConcurrency(ctx, a)
+		require.NoError(t, err)
+		require.Zero(t, used)
+		svc.StopAPIKeyQueue()
+		bind(t, a)
+		tryPool(t, a, false)
+		require.NotEmpty(t, first.RequestID)
+		require.NotEqual(t, first.RequestID, second.RequestID)
+		first.ReleaseFunc()
+		first.ReleaseFunc()
+		tryPool(t, a, false)
+		restarted, err := repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(f.redis[1], 15, 30), east, nil)
+		require.NoError(t, err)
+		require.NoError(t, restarted.ReleaseAccountSlot(ctx, a, second.RequestID))
+		tryPool(t, a, true)
+		second.ReleaseFunc()
+		_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra='{}' WHERE id=$1`, a)
+		require.NoError(t, err)
+	})
 	t.Run("unmetered Live owns only the current attached account", func(t *testing.T) {
 		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=0 WHERE id IN ($1,$2)`, a, b)
 		require.NoError(t, err)
@@ -176,7 +312,17 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		require.NoError(t, err)
 		transfer := cache.(service.LiveLeaseTransferCache)
 		live := cache.(service.LiveConcurrencyCache)
-		r := service.LiveLeaseTransferRequest{AccountID: a, UserID: a, APIKeyID: a, LeaseID: "pool-live-drain"}
+		svc := service.NewConcurrencyService(cache)
+		defer svc.StopAPIKeyQueue()
+		ordinary := func(id int64) string {
+			source, err := svc.AcquireAccountSlot(ctx, id, 0)
+			require.NoError(t, err)
+			require.True(t, source.Acquired)
+			require.NotEmpty(t, source.RequestID)
+			t.Cleanup(source.ReleaseFunc)
+			return source.RequestID
+		}
+		r := service.LiveLeaseTransferRequest{AccountID: a, AccountRequestID: ordinary(a), UserID: a, APIKeyID: a, LeaseID: "pool-live-drain"}
 		ok, err := transfer.AcquireLiveLeaseTransferring(ctx, r, nil)
 		require.NoError(t, err)
 		require.True(t, ok)
@@ -193,7 +339,7 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		tryPool(t, a, false)
 		require.NoError(t, tx.Rollback())
 		next := r
-		next.AccountID = b
+		next.AccountID, next.AccountRequestID = b, ordinary(b)
 		ok, err = transfer.MigrateLiveLeaseAccount(ctx, next)
 		require.ErrorIs(t, err, service.ErrLiveLeaseSourceLost, "migration must identify the previous account")
 		require.False(t, ok)
@@ -278,6 +424,46 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		tryPool(t, c, false)
 		require.NoError(t, west.Close(ctx, g.Region, receipt))
 		tryPool(t, c, true)
+	})
+	t.Run("client disconnect cannot open a new pool before HTTP forwarding returns", func(t *testing.T) {
+		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET schedulable=(id=$1)`, a)
+		require.NoError(t, err)
+		_, err = f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=0, type='apikey', credentials='{"api_key":"fixture"}', extra='{}' WHERE id=$1`, a)
+		require.NoError(t, err)
+		cache, err := repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(f.redis[0], 15, 30), west, nil)
+		require.NoError(t, err)
+		svc := service.NewConcurrencyService(cache)
+		defer svc.StopAPIKeyQueue()
+		call, disconnect := context.WithCancel(ctx)
+		defer disconnect()
+		var sends int
+		upstream := &drainingTransport{onSend: func(id int64) {
+			sends++
+			require.Equal(t, a, id)
+			disconnect()
+			bind(t, id)
+			tryPool(t, id, false)
+			var count int
+			require.NoError(t, eastDB.QueryRowContext(ctx, `SELECT count(*) FROM regional_unlimited_account_requests WHERE account_id=$1`, id).Scan(&count))
+			require.Equal(t, 1, count)
+		}}
+		cfg := &config.Config{RunMode: config.RunModeSimple}
+		gw := service.NewOpenAIGatewayService(f.repo[0], nil, nil, nil, nil, nil, nil, repository.NewGatewayCache(f.redis[0]), cfg,
+			nil, svc, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
+		defer gw.CloseOpenAIWSPool()
+		defer gw.StopOpenAICodexTicketHarvester()
+		billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+		defer billing.Stop()
+		h := handler.NewOpenAIGatewayHandler(gw, svc, billing, service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+		rec := httptest.NewRecorder()
+		request, _ := gin.CreateTestContext(rec)
+		request.Request = httptest.NewRequestWithContext(call, http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.1","input":"hello","stream":false}`))
+		request.Request.Header.Set("Content-Type", "application/json")
+		request.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 99, UserID: 100, User: &service.User{ID: 100}, AllowLongContext: true})
+		request.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 100})
+		h.Responses(request)
+		require.Equal(t, 1, sends, "HTTP %d: %s", rec.Code, rec.Body.String())
+		tryPool(t, a, true)
 	})
 }
 
@@ -1144,16 +1330,18 @@ func TestIssue711LiveRejectsStaleUnlimitedAccount(t *testing.T) {
 				}
 				setMax(id, 0)
 				setMax(nextID, 0)
-				allowed, err := cache.(interface {
-					AllowUnlimitedAccount(context.Context, int64) (bool, error)
-				}).AllowUnlimitedAccount(ctx, id)
+				svc := service.NewConcurrencyService(cache)
+				defer svc.StopAPIKeyQueue()
+				source, err := svc.AcquireAccountSlot(ctx, id, 0)
 				require.NoError(t, err)
-				require.True(t, allowed)
+				require.True(t, source.Acquired)
+				r.AccountRequestID = source.RequestID
 				setMax(id, 1)
 				ok, err := acquire(r, firstMove)
 				require.ErrorIs(t, err, service.ErrLiveAccountIneligible, "stale unlimited selection must not create a joint lease without an account slot")
 				require.False(t, ok)
 				require.Zero(t, moves, "the original Key owner stays active after a definite refusal")
+				source.ReleaseFunc()
 				ok, err = cache.AcquireAccountSlot(ctx, id, 1, "original-slot")
 				require.NoError(t, err)
 				require.True(t, ok)

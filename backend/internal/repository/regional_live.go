@@ -84,11 +84,21 @@ VALUES($1,$2,$3::jsonb || jsonb_build_object('_user_stats_expires_at',extract(ep
 	return old, state, nil
 }
 func (c *regionalConcurrencyCache) moveLiveMember(ctx context.Context, tx *sql.Tx, m regionalLiveMember, destination string) error {
-	if !m.Limited {
+	if !m.Limited && m.Resource.Kind != "account" {
 		return nil
 	}
 	if m.Source == "" {
 		return service.ErrLiveLeaseSourceLost
+	}
+	if !m.Limited {
+		held, err := c.takeUnlimitedTx(ctx, tx, m.Resource.ID, m.Source)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return service.ErrLiveLeaseSourceLost
+		}
+		return nil
 	}
 	var result sql.Result
 	var err error
@@ -207,7 +217,7 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 	if c.runtimeFailed.Load() {
 		return false, service.ErrLiveUnavailable
 	}
-	tx, err := c.database().BeginTx(ctx, nil)
+	tx, err := c.database().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, err
 	}
@@ -251,10 +261,13 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 	if err := c.checkLiveTransfer(ctx, tx, r, grants); err != nil {
 		return false, err
 	}
+	// Validate and move the account before pausing ordinary Key renewal.
+	// A later failure rolls the source and the handoff back together.
+	members := liveMembers(r)
+	if err = c.moveLiveMember(ctx, tx, members[0], "live:"+r.LeaseID); err != nil {
+		return false, err
+	}
 	if migrate {
-		if err = c.moveLiveMember(ctx, tx, liveMembers(r)[0], "live:"+r.LeaseID); err != nil {
-			return false, err
-		}
 		// Reconcile the old metered seat even after account-only release.
 		// This is idempotent and locks its grant before the final recheck.
 		if old.AccountMax > 0 {
@@ -266,7 +279,7 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 		if beforeMove != nil {
 			beforeMove()
 		}
-		for _, m := range liveMembers(r) {
+		for _, m := range members[1:] {
 			if err = c.moveLiveMember(ctx, tx, m, "live:"+r.LeaseID); err != nil {
 				return false, err
 			}
@@ -295,6 +308,9 @@ WHERE region_id=$1 AND lease_id=$2 AND NOT (identity ? '_media_key')`, c.region(
 			return false, err
 		}
 	}
+	if c.runtimeFailed.Load() {
+		return false, service.ErrLiveUnavailable
+	}
 	if err = tx.Commit(); err != nil {
 		return false, errors.Join(service.ErrLiveLeaseTransferUncertain, err)
 	}
@@ -308,7 +324,7 @@ func (c *regionalConcurrencyCache) AcquireLiveLease(ctx context.Context, a int64
 		return false, service.ErrLiveLeaseSourceLost
 	}
 	r := service.LiveLeaseTransferRequest{AccountID: a, AccountMax: am, UserID: u, UserMax: um, APIKeyID: k, APIKeyMax: km, LeaseID: id}
-	tx, err := c.database().BeginTx(ctx, nil)
+	tx, err := c.database().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, err
 	}
@@ -319,6 +335,9 @@ func (c *regionalConcurrencyCache) AcquireLiveLease(ctx context.Context, a int64
 	}
 	if state != "new" {
 		return state == "active" && old == r, tx.Commit()
+	}
+	if c.runtimeFailed.Load() {
+		return false, service.ErrLiveUnavailable
 	}
 	if err := c.checkLiveAccount(ctx, tx, r.AccountID, r.AccountMax); err != nil {
 		return false, err
@@ -337,6 +356,9 @@ func (c *regionalConcurrencyCache) AcquireLiveLease(ctx context.Context, a int64
 				return false, nil
 			}
 		}
+	}
+	if c.runtimeFailed.Load() {
+		return false, service.ErrLiveUnavailable
 	}
 	return true, tx.Commit()
 }
@@ -377,7 +399,7 @@ const (
 
 func (c *regionalConcurrencyCache) finishLive(ctx context.Context, r service.LiveLeaseTransferRequest, action liveFinish) error {
 	abort, accountOnly := action == liveAbort, action == liveDetach || action == liveMediaReject
-	tx, err := c.database().BeginTx(ctx, nil)
+	tx, err := c.database().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -416,6 +438,12 @@ func (c *regionalConcurrencyCache) finishLive(ctx context.Context, r service.Liv
 	if old.AccountID != r.AccountID && !(abort && r.ReplacedAccountID == old.AccountID) {
 		return slots.ErrConflict
 	}
+	// A delayed abort for a different source on the same account must not
+	// close the current lease. An uncommitted migration still names the old
+	// account in ReplacedAccountID and needs both sides cleaned up.
+	if abort && old.AccountID == r.AccountID && old.AccountRequestID != r.AccountRequestID {
+		return slots.ErrConflict
+	}
 	if action == liveMediaFinish || action == liveMediaReject {
 		if state != "active" && !(state == "closed" && !accountOnly) && !(state == "detached" && replay) {
 			return slots.ErrConflict
@@ -443,6 +471,11 @@ func (c *regionalConcurrencyCache) finishLive(ctx context.Context, r service.Liv
 		}
 	}
 	if abort {
+		if r.AccountMax == 0 && r.AccountRequestID != "" {
+			if _, err := c.takeUnlimitedTx(ctx, tx, r.AccountID, r.AccountRequestID); err != nil {
+				return err
+			}
+		}
 		for _, m := range liveMembers(r) {
 			if m.Limited && m.Source != "" {
 				if err = c.releaseTx(ctx, tx, m.Resource, m.Source); err != nil {

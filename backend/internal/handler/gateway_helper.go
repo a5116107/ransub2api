@@ -201,6 +201,15 @@ func NewConcurrencyHelper(concurrencyService *service.ConcurrencyService, pingFo
 	}
 }
 
+// Only the forwarding owner knows when regional account work (including
+// compensation) is done. Call on attempt completion and defer for early exits.
+func (h *ConcurrencyHelper) wrapAccountRelease(ctx context.Context, release func()) func() {
+	if release != nil && h != nil && h.concurrencyService.TracksAccountRequests() {
+		return sync.OnceFunc(release)
+	}
+	return wrapReleaseOnDone(ctx, release)
+}
+
 // wrapReleaseOnDone ensures release runs at most once and still triggers on context cancellation.
 // 用于避免客户端断开或上游超时导致的并发槽位泄漏。
 // 优化：基于 context.AfterFunc 注册回调，避免每请求额外守护 goroutine。

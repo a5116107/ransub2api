@@ -163,7 +163,7 @@ func (l *Local) grantResource(ctx context.Context, tx *sql.Tx, id string) (Resou
 }
 
 func (l *Local) Acquire(ctx context.Context, id, request string) (bool, error) {
-	tx, err := l.DB.BeginTx(ctx, nil)
+	tx, err := beginAdmission(ctx, l.DB)
 	if err != nil {
 		return false, err
 	}
@@ -336,7 +336,9 @@ func (l *Local) Close(ctx context.Context, id string) (DrainReceipt, error) {
 	}
 	if resource.Kind == "account" {
 		var held bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM regional_live_handoffs WHERE region_id=$2 AND `+liveAccountHeldSQL+`)`, resource.ID, l.Region).Scan(&held); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM regional_unlimited_account_requests WHERE account_id=$1 AND region_id=$2)
+ OR EXISTS (SELECT 1 FROM regional_live_handoffs WHERE region_id=$2 AND `+liveAccountHeldSQL+`)`, resource.ID, l.Region).Scan(&held); err != nil {
 			return DrainReceipt{}, err
 		}
 		if held {
@@ -359,7 +361,7 @@ func (l *Local) Close(ctx context.Context, id string) (DrainReceipt, error) {
 // capacity on a retry after expiry or release.
 // Resource operations serialize the permanent request identity across grants.
 func (l *Local) AcquireResource(ctx context.Context, r Resource, request string, ceiling int) (bool, error) {
-	tx, err := l.DB.BeginTx(ctx, nil)
+	tx, err := beginAdmission(ctx, l.DB)
 	if err != nil {
 		return false, err
 	}

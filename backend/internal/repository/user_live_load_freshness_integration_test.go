@@ -22,7 +22,9 @@ func userLiveLoadUnlimitedRequest(t *testing.T, c *regionalConcurrencyCache) (se
 	slot, err := service.NewConcurrencyService(c).AcquireUserSlot(context.Background(), id, 0)
 	require.NoError(t, err)
 	require.True(t, slot.Acquired)
-	return service.LiveLeaseTransferRequest{AccountID: newUserLiveLoadAccount(t, 0), UserID: id, APIKeyID: id, UserRequestID: slot.RequestID, LeaseID: fmt.Sprint(id)}, slot
+	r := service.LiveLeaseTransferRequest{UserID: id, APIKeyID: id, UserRequestID: slot.RequestID, LeaseID: fmt.Sprint(id)}
+	acquireUnlimitedLiveSource(t, c, &r)
+	return r, slot
 }
 
 func userLiveLoadProof(t *testing.T, c *regionalConcurrencyCache, r service.LiveLeaseTransferRequest) string {
@@ -71,7 +73,7 @@ WHERE region_id=$1 AND lease_id=$2`, c.region(), r.LeaseID)
 				require.True(t, ok)
 				require.Equal(t, before, userLiveLoadProof(t, c, r))
 				next := r
-				next.AccountID = newUserLiveLoadAccount(t, 0)
+				acquireUnlimitedLiveSource(t, c, &next)
 				next.ReplacedAccountID = r.AccountID
 				ok, err = c.MigrateLiveLeaseAccount(ctx, next)
 				require.NoError(t, err)
@@ -207,7 +209,7 @@ func TestUserLiveLoadRegionalConcurrentHandoffAndCloseSamples(t *testing.T) {
 						}
 					case "migration":
 						next := r
-						next.AccountID = newUserLiveLoadAccount(t, 0)
+						acquireUnlimitedLiveSource(t, c, &next)
 						next.ReplacedAccountID = r.AccountID
 						ok, err := c.MigrateLiveLeaseAccount(ctx, next)
 						require.NoError(t, err)
@@ -294,9 +296,12 @@ func TestUserLiveLoadRegionalSQLDependencyFailureIsUnknown(t *testing.T) {
 			} else {
 				c.primary.DB = db
 			}
-			r, slot := userLiveLoadUnlimitedRequest(t, c)
+			id := time.Now().UnixNano()
+			slot, err := service.NewConcurrencyService(c).AcquireUserSlot(t.Context(), id, 0)
+			require.NoError(t, err)
+			require.True(t, slot.Acquired)
 			defer slot.ReleaseFunc()
-			requireUserLiveLoadUnknown(t, c, r.UserID)
+			requireUserLiveLoadUnknown(t, c, id)
 		})
 	}
 }

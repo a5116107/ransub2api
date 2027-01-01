@@ -54,7 +54,7 @@ func readRegionalAccountAdmission(ctx context.Context, tx *sql.Tx, id int64) (sl
 		id, idErr := strconv.ParseInt(poolID.String, 10, 64)
 		limit, limitErr := strconv.ParseInt(poolLimit.String, 10, 32)
 		// Match the official pool document's bound and require a real account
-		// slot. Existing unlimited callers do not carry an ordinary identity.
+		// slot. Unlimited in-flight identities do not own any budget.
 		if idErr != nil || limitErr != nil || id <= 0 || limit <= 0 || limit > 1_000_000 || account.Limit <= 0 {
 			return account, errRegionalPoolBinding
 		}

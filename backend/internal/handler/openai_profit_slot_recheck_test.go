@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -322,6 +323,78 @@ func TestBillingCandidateHTTPHandlersFilterBeforeSlot(t *testing.T) {
 					require.Zero(t, calls)
 					require.Empty(t, repo.initialReads)
 				}
+			})
+		}
+	}
+}
+
+// Model the regional ownership contract without masking duplicate releases.
+type regionalHandlerSlots struct {
+	profitCountingConcurrencyCache
+	attempts, misses int
+	unlimitedID      string
+}
+
+func (s *regionalHandlerSlots) AcquireUnlimitedAccount(_ context.Context, _ int64, request string, _ func() (bool, error)) (bool, error) {
+	s.unlimitedID = request
+	return true, nil
+}
+
+func (s *regionalHandlerSlots) AcquireAccountSlot(context.Context, int64, int, string) (bool, error) {
+	s.attempts++
+	return s.attempts > s.misses, nil
+}
+
+func TestAcquireResponsesAccountSlotRegionalOwner(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, path := range []string{"eager", "fast", "queue"} {
+		for _, veto := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/veto=%t", path, veto), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					slots := &regionalHandlerSlots{}
+					gw := &service.OpenAIGatewayService{}
+					svc := service.NewConcurrencyService(slots)
+					defer svc.StopAPIKeyQueue()
+					h := &OpenAIGatewayHandler{gatewayService: gw, concurrencyHelper: NewConcurrencyHelper(svc, SSEPingFormatNone, 0)}
+					groupID := int64(50)
+					ctx, cancel := context.WithCancel(profitSlotTestContext(t, gw, groupID, false))
+					defer cancel()
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", nil)
+					account := profitSlotTestAccount(4, 0.3)
+					if veto {
+						markup := 2.0
+						account.GroupRateMultiplier = &markup
+					}
+					selection := &service.AccountSelectionResult{Account: account, WaitPlan: &service.AccountWaitPlan{
+						AccountID: account.ID, MaxConcurrency: 2, Timeout: time.Second, MaxWaiting: 2}}
+					switch path {
+					case "eager":
+						held, err := svc.AcquireAccountSlot(ctx, account.ID, 0)
+						require.NoError(t, err)
+						require.NotEmpty(t, held.RequestID)
+						selection.Acquired, selection.ReleaseFunc = true, held.ReleaseFunc
+					case "queue":
+						slots.misses = 2 // fast path and immediate wait retry
+					}
+					started := false
+					release, status := h.acquireResponsesAccountSlot(c, &groupID, "", selection, false, &started, zap.NewNop())
+					if path == "queue" {
+						require.Equal(t, 3, slots.attempts)
+					}
+					cancel()
+					synctest.Wait()
+					if veto {
+						require.Equal(t, openAISlotAcquireProfitVetoed, status)
+						require.Nil(t, release)
+					} else {
+						require.Equal(t, openAISlotAcquireOK, status)
+						require.Zero(t, slots.accountReleases.Load(), "client disconnect is not upstream completion")
+						release()
+						release()
+					}
+					require.EqualValues(t, 1, slots.accountReleases.Load())
+				})
 			})
 		}
 	}

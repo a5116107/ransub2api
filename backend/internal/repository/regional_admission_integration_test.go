@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/redis/go-redis/v9"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,6 +119,247 @@ func TestRegionalAdmissionLiveExactTransferMigrationAndAbort(t *testing.T) {
 	n, err = c.GetUserConcurrency(ctx, id)
 	require.NoError(t, err)
 	require.Zero(t, n)
+}
+
+// Verify the request really reached the budget lock before publishing the
+// new state. Sleeping would also pass if admission had not started yet.
+func rejectAfterBudgetWait(t *testing.T, ctx context.Context, locker *sql.Tx, pid int, acquire func() (bool, error), change func()) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		ok, err := acquire()
+		if err == nil && ok {
+			err = errors.New("admitted after the owner revoked the request")
+		}
+		done <- err
+	}()
+	defer func() {
+		_ = locker.Rollback()
+		require.NoError(t, <-done)
+	}()
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return locker.QueryRowContext(ctx, `SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))`, pid).Scan(&blocked) == nil && blocked
+	}, 2*time.Second, 5*time.Millisecond)
+	if change != nil {
+		change()
+	}
+	require.NoError(t, locker.Commit())
+}
+
+func TestRegionalAdmissionFiniteCancellationAfterBudgetWait(t *testing.T) {
+	for _, path := range []string{"primary", "subscriber", "grant"} {
+		t.Run(path, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			c := userLiveLoadRegionalCache(t, path != "primary")
+			id := newUserLiveLoadAccount(t, 1)
+			acquireUserLiveLoadResource(t, c, "account", id, "setup")
+			require.NoError(t, c.ReleaseAccountSlot(ctx, id, "setup"))
+			db, err := sql.Open("postgres", integrationPostgresDSN)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, db.Close()) }()
+			db.SetMaxOpenConns(1)
+			_, err = db.ExecContext(ctx, `SET default_transaction_isolation='repeatable read'`)
+			require.NoError(t, err)
+			var pid int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
+			if c.primary != nil {
+				c.primary.DB = db
+			} else {
+				c.local.DB = db
+			}
+			locker, err := integrationDB.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer func() { _ = locker.Rollback() }()
+			require.NoError(t, c.releaseTx(ctx, locker, slots.Resource{Kind: "account", ID: id}, "cancel-first"))
+			rejectAfterBudgetWait(t, ctx, locker, pid, func() (bool, error) {
+				if path == "grant" {
+					return c.local.Acquire(ctx, fmt.Sprintf("load-account-%d", id), "cancel-first")
+				}
+				return c.AcquireAccountSlot(ctx, id, 1, "cancel-first")
+			}, nil)
+			used, err := c.GetAccountConcurrency(ctx, id)
+			require.NoError(t, err)
+			require.Zero(t, used)
+			var inserted bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM regional_local_slots
+ WHERE kind='account' AND resource_id=$1 AND request_id='cancel-first')`, id).Scan(&inserted))
+			require.False(t, inserted)
+		})
+	}
+}
+
+func TestRegionalAdmissionUnlimitedOwnership(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		t.Run(fmt.Sprintf("subscriber=%t", local), func(t *testing.T) {
+			ctx := t.Context()
+			c := userLiveLoadRegionalCache(t, local)
+			c.runtimeConfig = &RegionalConcurrencyRuntimeConfig{Epoch: "current", Instance: "gateway"}
+			id := newUserLiveLoadAccount(t, 0)
+			acquire := func(request string, want bool) {
+				t.Helper()
+				ok, err := c.AcquireUnlimitedAccount(ctx, id, request, func() (bool, error) { return true, nil })
+				require.NoError(t, err)
+				require.Equal(t, want, ok)
+			}
+			held := func(want int) {
+				t.Helper()
+				var n, used int
+				require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT primary_used,(SELECT count(*) FROM regional_unlimited_account_requests
+ WHERE account_id=$1 AND region_id=$2 AND epoch='current' AND instance_id='gateway')
+ FROM regional_slot_budgets WHERE kind='account' AND resource_id=$1`, id, c.region()).Scan(&used, &n))
+				require.Equal(t, want, n)
+				require.Zero(t, used)
+			}
+			require.NoError(t, c.ReleaseAccountSlot(ctx, id, "cancelled"))
+			acquire("cancelled", false)
+			acquire("active", true)
+			acquire("active", false)
+			held(1)
+			require.NoError(t, c.ReleaseAccountSlot(ctx, newUserLiveLoadAccount(t, 0), "active"))
+			require.NoError(t, c.ReleaseAccountSlot(ctx, id, "wrong"))
+			other := userLiveLoadRegionalCache(t, local)
+			other.runtimeConfig = c.runtimeConfig
+			if local {
+				require.NoError(t, other.ReleaseAccountSlot(ctx, id, "active"))
+				held(1)
+				other.local.Region = c.region()
+			}
+			for _, owner := range []RegionalConcurrencyRuntimeConfig{{Epoch: "previous", Instance: "gateway"}, {Epoch: "current", Instance: "peer"}} {
+				other.runtimeConfig = &owner
+				require.NoError(t, other.ReleaseAccountSlot(ctx, id, "active"))
+				held(1)
+			}
+			other.runtimeConfig = c.runtimeConfig // a restart of the same owner
+			for range 2 {
+				require.NoError(t, other.ReleaseAccountSlot(ctx, id, "active"))
+			}
+			held(0)
+			acquire("active", false)
+			_, err := integrationDB.ExecContext(ctx, `UPDATE accounts SET concurrency=1 WHERE id=$1`, id)
+			require.NoError(t, err)
+			acquireUserLiveLoadResource(t, c, "account", id, "finite")
+			require.NoError(t, c.ReleaseAccountSlot(ctx, id, "finite"))
+			for _, request := range []string{"active", "cancelled"} {
+				ok, err := c.AcquireAccountSlot(ctx, id, 1, request)
+				require.NoError(t, err)
+				require.False(t, ok)
+			}
+			_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET concurrency=0 WHERE id=$1`, id)
+			require.NoError(t, err)
+			acquire("finite", false)
+			held(0)
+		})
+	}
+}
+
+func TestRegionalAdmissionUnlimitedCloseRequiresLocalDrain(t *testing.T) {
+	ctx := t.Context()
+	c := userLiveLoadRegionalCache(t, true)
+	id := newUserLiveLoadAccount(t, 1)
+	grant := fmt.Sprintf("load-account-%d", id)
+	acquireUserLiveLoadResource(t, c, "account", id, "finite")
+	require.NoError(t, c.ReleaseAccountSlot(ctx, id, "finite"))
+	require.NoError(t, c.local.Drain(ctx, grant))
+	_, err := integrationDB.ExecContext(ctx, `UPDATE accounts SET concurrency=0 WHERE id=$1`, id)
+	require.NoError(t, err)
+	other := userLiveLoadRegionalCache(t, true)
+	for _, owner := range []*regionalConcurrencyCache{c, other} {
+		ok, err := owner.AcquireUnlimitedAccount(ctx, id, "ordinary", func() (bool, error) { return true, nil })
+		require.NoError(t, err)
+		require.True(t, ok)
+		t.Cleanup(func() { require.NoError(t, owner.ReleaseAccountSlot(context.Background(), id, "ordinary")) })
+	}
+	receipt, err := c.local.Close(ctx, grant)
+	require.ErrorIs(t, err, slots.ErrUnavailable)
+	require.Empty(t, receipt)
+	require.NoError(t, c.ReleaseAccountSlot(ctx, id, "ordinary"))
+	receipt, err = c.local.Close(ctx, grant)
+	require.NoError(t, err)
+	require.Equal(t, grant, receipt.LeaseID)
+	var region string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT region_id FROM regional_unlimited_account_requests WHERE account_id=$1`, id).Scan(&region))
+	require.Equal(t, other.region(), region)
+}
+
+func TestRegionalAdmissionUnlimitedLiveConsumesOnlyCommittedSource(t *testing.T) {
+	ctx := t.Context()
+	c := userLiveLoadRegionalCache(t, false)
+	c.runtimeConfig = &RegionalConcurrencyRuntimeConfig{Epoch: "current", Instance: "gateway"}
+	subject := time.Now().UnixNano()
+	r := service.LiveLeaseTransferRequest{UserID: subject, APIKeyID: subject, LeaseID: fmt.Sprint(subject)}
+	acquireUnlimitedLiveSource(t, c, &r)
+	held := func(want bool) {
+		t.Helper()
+		var active bool
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM regional_unlimited_account_requests WHERE account_id=$1 AND request_id=$2)`, r.AccountID, r.AccountRequestID).Scan(&active))
+		require.Equal(t, want, active)
+	}
+	peer := userLiveLoadRegionalCache(t, false)
+	peer.runtimeConfig = &RegionalConcurrencyRuntimeConfig{Epoch: "current", Instance: "peer"}
+	for _, tc := range []struct {
+		cache   *regionalConcurrencyCache
+		request string
+	}{{c, ""}, {c, "wrong"}, {peer, r.AccountRequestID}} {
+		wrong := r
+		wrong.AccountRequestID = tc.request
+		ok, err := tc.cache.AcquireLiveLeaseTransferring(ctx, wrong, func() { t.Fatal("paused Key without an owned account source") })
+		require.ErrorIs(t, err, service.ErrLiveLeaseSourceLost)
+		require.False(t, ok)
+		held(true)
+	}
+	missingKey := r
+	missingKey.APIKeyMax, missingKey.KeyRequestID = 1, "absent"
+	ok, err := c.AcquireLiveLeaseTransferring(ctx, missingKey, nil)
+	require.ErrorIs(t, err, service.ErrLiveLeaseSourceLost)
+	require.False(t, ok)
+	held(true)
+	ok, err = c.AcquireLiveLeaseTransferring(ctx, r, func() { c.runtimeFailed.Store(true) })
+	require.ErrorIs(t, err, service.ErrLiveUnavailable)
+	require.False(t, ok)
+	held(true)
+	c.runtimeFailed.Store(false)
+	moves := 0
+	for range 2 {
+		ok, err = c.AcquireLiveLeaseTransferring(ctx, r, func() { moves++ })
+		require.NoError(t, err)
+		require.True(t, ok)
+		held(false)
+	}
+	require.Equal(t, 1, moves)
+	wrong := r
+	wrong.AccountRequestID = "not-the-committed-source"
+	require.ErrorIs(t, c.AbortLiveLeaseTransfer(ctx, wrong), slots.ErrConflict)
+	require.NoError(t, c.ReleaseAccountSlot(ctx, r.AccountID, r.AccountRequestID))
+	ok, err = c.RefreshLiveLease(ctx, r.AccountID, r.UserID, r.APIKeyID, r.LeaseID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	next := r
+	next.ReplacedAccountID, next.AccountID, next.AccountMax, next.AccountRequestID = r.AccountID, newUserLiveLoadAccount(t, 1), 1, "finite"
+	acquireUserLiveLoadResource(t, c, "account", next.AccountID, next.AccountRequestID)
+	ok, err = c.MigrateLiveLeaseAccount(ctx, next)
+	require.NoError(t, err)
+	require.True(t, ok)
+	r.ReplacedAccountID = next.AccountID
+	acquireUnlimitedLiveSource(t, c, &r)
+	ok, err = c.MigrateLiveLeaseAccount(ctx, r)
+	require.NoError(t, err)
+	require.True(t, ok)
+	held(false)
+	used, err := c.GetAccountConcurrency(ctx, next.AccountID)
+	require.NoError(t, err)
+	require.Zero(t, used)
+	require.NoError(t, c.AbortLiveLeaseTransfer(ctx, r))
+	r.LeaseID += "-aborted"
+	r.ReplacedAccountID = 0
+	acquireUnlimitedLiveSource(t, c, &r)
+	held(true)
+	require.NoError(t, c.AbortLiveLeaseTransfer(ctx, r))
+	held(false)
+	ok, err = c.AcquireLiveLeaseTransferring(ctx, r, nil)
+	require.ErrorIs(t, err, service.ErrLiveLeaseTransferFenced)
+	require.False(t, ok)
 }
 
 type lostRegionalBrokerReply struct {

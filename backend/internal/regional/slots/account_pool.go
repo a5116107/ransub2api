@@ -33,6 +33,7 @@ func AccountPoolDraining(ctx context.Context, tx *sql.Tx, accountID, poolID int6
 		// releases it. Never lock the handoff after its budget (inverse order).
 		query += ` OR EXISTS (
  SELECT 1 FROM regional_slot_budgets WHERE kind='account' AND resource_id=$1 AND granted<>0)
+ OR EXISTS (SELECT 1 FROM regional_unlimited_account_requests WHERE account_id=$1)
  OR EXISTS (SELECT 1 FROM regional_live_handoffs WHERE ` + liveAccountHeldSQL + `)`
 	}
 	var draining bool
