@@ -95,6 +95,28 @@ func TestBatchImageDownloadRouteErrorJSON(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), `"code":"BATCH_IMAGE_ROUTE_UNAVAILABLE"`)
 }
 
+func TestBatchImageItemContentDeferredRouteError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/images/batches/imgbatch_route/items/one/content", nil)
+	ctx.Params = gin.Params{{Key: "id", Value: "imgbatch_route"}, {Key: "custom_id", Value: "one"}}
+	ctx.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 1, UserID: 2})
+	accountID := int64(3)
+	repo := &batchImageRouteDownloadRepo{job: &service.BatchImageJob{BatchID: "imgbatch_route", AccountID: &accountID,
+		Provider: service.BatchImageProviderGeminiAPI, Status: service.BatchImageJobStatusCompleted, RouteFingerprint: "fixture-route"}}
+	provider := &batchImageRouteDownloadProvider{data: `{"key":"one","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"Zmlyc3Q="}}]}}]}}` + "\n"}
+	download := &service.BatchImageDownloadService{Repo: repo,
+		ProviderRegistry: service.NewBatchImageProviderRegistry(provider),
+		AccountResolver:  &batchImageRouteDownloadResolver{account: &service.Account{ID: accountID}}}
+	NewBatchImageHandler(nil, download, nil).ItemContent(ctx)
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	require.Contains(t, recorder.Header().Get("Content-Type"), "application/json")
+	require.Empty(t, recorder.Header().Get("Content-Disposition"))
+	require.Contains(t, recorder.Body.String(), `"code":"BATCH_IMAGE_ROUTE_UNAVAILABLE"`)
+	require.Zero(t, repo.downloads)
+}
+
 func TestBatchImageDownloadDeferredRouteError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	largeImage := make([]byte, 128*1024)
@@ -272,6 +294,13 @@ func (r *batchImageRouteDownloadRepo) GetBatchImageJobForDownload(context.Contex
 
 func (r *batchImageRouteDownloadRepo) GetBatchImageJobByBatchIDForOwner(context.Context, int64, int64, string) (*service.BatchImageJob, error) {
 	return r.job, nil
+}
+
+func (*batchImageRouteDownloadRepo) GetBatchImageItemForDownload(_ context.Context, _ string, customID string) (*service.BatchImageItem, error) {
+	if customID != "one" {
+		return nil, service.ErrBatchImageItemNotFound
+	}
+	return &service.BatchImageItem{CustomID: customID, Status: service.BatchImageItemStatusSuccess, ImageCount: 1}, nil
 }
 
 func (r *batchImageRouteDownloadRepo) MarkBatchImageDownloaded(_ context.Context, _ string, downloadedAt time.Time) error {

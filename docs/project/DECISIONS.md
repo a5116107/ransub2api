@@ -9401,3 +9401,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 ## 2027-01-01 · S32-04 Gemini 缓存恢复停机（子验收完成）
 - [合同](monitor-driven-scheduling-design.md#upstream-v2323)：旧 Stop 仅发停止信号。扫描、接管、PATCH、响应关闭、归还五处阻塞时两个调用均提前返回，应用先停了区域运行时。修后所有停止调用等待同一后台任务；停后不再取下一条。资金同步后、并发运行时前等待恢复；两次清理超时仍保留运行时、代理和 Redis 客户端，解除阻塞后再次清理才关闭。重启按原意图接管；[超时处置](../regional-runtime-budget.md)。
 - 本地 `go test -race`：unit 124（366，含实际 HTTP 关服）、PG18.1 仓储 10（20，99.259s）、双 Redis8.4 Issue711 19（65，20.739s），零跳过。启停与清理等定向重复 10 轮通过；Wire 重生成、unit/integration 各四包 vet 过。按复审反馈补 8 组并发启停及连续超时检查，Sol/Astra 技术批准，非托管审批。免 CI；40 项仍 26 完成、13 在办、1 待开始。批图出站和跨区停旧另验，不开放改绑。
+
+## 2027-01-01 · S32-04 批量图片下载同库排空（子验收完成）
+- 单图与 ZIP 复用共享 `ConcurrencyService`；仅区域 SQL 的 451 `AccountRequestTracker` 记 `aux:` 请求，普通 Redis 不承诺跨区排空。登记拒绝在 Provider 前返回 503；Gemini metadata/正文及 Vertex 列表/惰性对象读取均在登记期内。单图扫描命中后读到 EOF，保留尾部准入错误；ZIP 先读完和关闭 Provider Body、再写 manifest/封口，辅助登记覆盖封口。EOF 后 Body.Close 错误只影响资源清理，不否定完整内容；Vertex 对象同理。无新配置或迁移。
+- Astra 首轮复审提出普通 Redis 范围、单图准入错误降级及 ZIP/Vertex close 语义。按现有“仅区域 SQL”合同限定范围，修复尾部准入错误为原始 503，明确 EOF close 语义并补 service、handler、Vertex 测试。Wire 由 `go generate ./cmd/server` 重生成。
+- 本地 service/handler 定向测试、service race 与 `go vet -tags=unit ./internal/service ./internal/handler ./cmd/server` 通过。gpt-6.3-astra、gpt-6.1-sol 独立复审无发现；按反馈补多对象、单图拒绝及 Vertex 惰性打开失败（单图/ZIP）清理覆盖。未运行 CI 或真实 GCS/区域 SQL 端到端；PR #22 是异支历史合并，不是本候选的审批。当前集成分支无关联 PR；正式托管审批、发行与生产验收仍未开始。

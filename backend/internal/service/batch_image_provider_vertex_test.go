@@ -348,6 +348,30 @@ func TestVertexProvider_OpenResultReturnsCombinedJSONLStream(t *testing.T) {
 	require.Equal(t, "{\"key\":\"1\"}\n\n{\"key\":\"2\"}\n", string(body))
 }
 
+func TestVertexProvider_CompletedObjectCloseErrorDoesNotInvalidateEOF(t *testing.T) {
+	output := "gs://managed-bucket/batch-image/test/imgbatch_abc123/output/"
+	closeFailure := errors.New("cleanup-only object close error")
+	first := &vertexCloseErrorReadCloser{Reader: strings.NewReader("{\"key\":\"1\"}\n"), closeErr: closeFailure}
+	second := &vertexCloseErrorReadCloser{Reader: strings.NewReader("{\"key\":\"2\"}\n")}
+	store := &fakeVertexObjectStore{
+		listed: []string{output + "predictions_1.jsonl", output + "predictions_2.jsonl"},
+		openBodies: map[string]io.ReadCloser{
+			output + "predictions_1.jsonl": first,
+			output + "predictions_2.jsonl": second,
+		},
+	}
+	provider := newTestVertexProvider(&fakeVertexBatchClient{}, store)
+	r, _, err := provider.OpenResult(context.Background(), &BatchImageJob{ProviderOutputRef: &output}, vertexServiceAccount())
+	require.NoError(t, err)
+
+	body, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.Equal(t, "{\"key\":\"1\"}\n\n{\"key\":\"2\"}\n", string(body))
+	require.Equal(t, 1, first.closeCount)
+	require.Equal(t, 1, second.closeCount)
+	require.NoError(t, r.Close())
+}
+
 func TestVertexProvider_OpenResultMissingObjectsReturnsTypedError(t *testing.T) {
 	output := "gs://managed-bucket/batch-image/test/imgbatch_abc123/output/"
 	provider := newTestVertexProvider(&fakeVertexBatchClient{}, &fakeVertexObjectStore{})
@@ -523,6 +547,8 @@ type fakeVertexObjectStore struct {
 	uploadErr       error
 	listed          []string
 	objects         map[string]string
+	openBodies      map[string]io.ReadCloser
+	onOpen          func(string)
 	listErr         error
 	openErr         error
 	deleteErr       error
@@ -553,7 +579,24 @@ func (f *fakeVertexObjectStore) OpenObject(_ context.Context, _ string, uri stri
 	if f.openErr != nil {
 		return nil, "", f.openErr
 	}
+	if f.onOpen != nil {
+		f.onOpen(uri)
+	}
+	if body := f.openBodies[uri]; body != nil {
+		return body, "application/jsonl", nil
+	}
 	return io.NopCloser(bytes.NewBufferString(f.objects[uri])), "application/jsonl", nil
+}
+
+type vertexCloseErrorReadCloser struct {
+	io.Reader
+	closeErr   error
+	closeCount int
+}
+
+func (r *vertexCloseErrorReadCloser) Close() error {
+	r.closeCount++
+	return r.closeErr
 }
 
 func (f *fakeVertexObjectStore) DeleteObject(_ context.Context, _ string, uri string) error {

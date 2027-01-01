@@ -722,6 +722,8 @@ func (r *vertexCombinedJSONLReadCloser) Read(p []byte) (int, error) {
 		}
 		n, err := r.current.Read(p)
 		if err == io.EOF {
+			// EOF certifies that the object's content was fully read. A close
+			// error here is resource cleanup, not a truncated JSONL result.
 			_ = r.current.Close()
 			r.current = nil
 			if r.index < len(r.objects) {

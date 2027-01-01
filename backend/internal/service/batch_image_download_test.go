@@ -241,6 +241,300 @@ func TestBatchImageDownloadService_OpenItemContent(t *testing.T) {
 	}
 }
 
+func TestBatchImageDownloadService_AuxiliaryRequestCoversItemBody(t *testing.T) {
+	cache := &auxiliaryRequestTestCache{}
+	concurrency := NewConcurrencyService(cache)
+	defer concurrency.StopAPIKeyQueue()
+
+	closedWhileTracked := false
+	body := &batchImageDownloadTrackingBody{
+		Reader: strings.NewReader(batchImageDownloadResultJSONL()),
+		onClose: func() error {
+			closedWhileTracked = strings.HasPrefix(cache.active, AuxiliaryAccountRequestPrefix)
+			return errors.New("cleanup-only body close error")
+		},
+	}
+	provider := &batchImageDownloadTrackingProvider{
+		publicBatchImageProvider: &publicBatchImageProvider{name: BatchImageProviderGeminiAPI},
+		body:                     body,
+	}
+	svc, _, limiter := newTestBatchImageDownloadService()
+	svc.ProviderRegistry = NewBatchImageProviderRegistry(provider)
+	svc.ConcurrencyService = concurrency
+
+	stream, err := svc.OpenItemContent(context.Background(), testBatchImageOwner(), "imgbatch_download", "cover/../001", 0)
+	require.NoError(t, err)
+	content, err := io.ReadAll(stream.Reader)
+	require.NoError(t, err)
+	require.Equal(t, []byte("first"), content)
+	require.True(t, closedWhileTracked, "the remote body must close before auxiliary ownership is released")
+	require.Equal(t, 1, cache.claims)
+	require.Equal(t, 1, cache.releases)
+	require.Empty(t, cache.active)
+	require.NoError(t, stream.Reader.Close())
+	require.Equal(t, 1, limiter.releaseCount)
+}
+
+func TestBatchImageDownloadService_AuxiliaryRequestCoversZipBody(t *testing.T) {
+	cache := &auxiliaryRequestTestCache{}
+	concurrency := NewConcurrencyService(cache)
+	defer concurrency.StopAPIKeyQueue()
+
+	closedWhileTracked := false
+	body := &batchImageDownloadTrackingBody{
+		Reader: strings.NewReader(batchImageDownloadResultJSONL()),
+		onClose: func() error {
+			closedWhileTracked = strings.HasPrefix(cache.active, AuxiliaryAccountRequestPrefix)
+			return errors.New("cleanup-only body close error")
+		},
+	}
+	provider := &batchImageDownloadTrackingProvider{
+		publicBatchImageProvider: &publicBatchImageProvider{name: BatchImageProviderGeminiAPI},
+		body:                     body,
+	}
+	svc, _, limiter := newTestBatchImageDownloadService()
+	svc.ProviderRegistry = NewBatchImageProviderRegistry(provider)
+	svc.ConcurrencyService = concurrency
+	var output bytes.Buffer
+
+	result, err := svc.StreamZip(context.Background(), testBatchImageOwner(), "imgbatch_download", BatchImageZipOptions{}, &output)
+	require.NoError(t, err)
+	require.Equal(t, 3, result.FileCount)
+	require.True(t, closedWhileTracked, "the remote body must close before auxiliary ownership is released")
+	require.Equal(t, 1, cache.claims)
+	require.Equal(t, 1, cache.releases)
+	require.Empty(t, cache.active)
+	require.Equal(t, 1, limiter.releaseCount)
+	readZipFiles(t, output.Bytes())
+}
+
+func TestBatchImageDownloadService_VertexLazyObjectReadStaysTracked(t *testing.T) {
+	for _, operation := range []string{"item", "zip"} {
+		t.Run(operation, func(t *testing.T) {
+			cache := &auxiliaryRequestTestCache{}
+			concurrency := NewConcurrencyService(cache)
+			defer concurrency.StopAPIKeyQueue()
+
+			outputRef := "gs://managed-bucket/batch-image/test/imgbatch_download/output/"
+			firstObjectURI := outputRef + "predictions_1.jsonl"
+			secondObjectURI := outputRef + "predictions_2.jsonl"
+			store := &fakeVertexObjectStore{
+				listed: []string{firstObjectURI, secondObjectURI},
+				objects: map[string]string{
+					firstObjectURI:  batchImageDownloadResultJSONL(),
+					secondObjectURI: "{\"key\":\"unrelated\",\"response\":{\"candidates\":[]}}\n",
+				},
+			}
+			openedObjects := 0
+			allObjectsTracked := true
+			store.onOpen = func(string) {
+				openedObjects++
+				allObjectsTracked = allObjectsTracked && strings.HasPrefix(cache.active, AuxiliaryAccountRequestPrefix)
+			}
+			provider := newTestVertexProvider(&fakeVertexBatchClient{}, store)
+			account := vertexServiceAccount()
+			account.ID = 101
+			svc, repo, limiter := newTestBatchImageDownloadService()
+			job := repo.jobs["imgbatch_download"]
+			job.Provider = BatchImageProviderVertex
+			job.ProviderOutputRef = &outputRef
+			job.RouteFingerprint = provider.RouteFingerprint(account)
+			svc.ProviderRegistry = NewBatchImageProviderRegistry(provider)
+			svc.AccountResolver = &fakeBatchImageAccountResolver{account: account}
+			svc.ConcurrencyService = concurrency
+
+			switch operation {
+			case "item":
+				stream, err := svc.OpenItemContent(context.Background(), testBatchImageOwner(), job.BatchID, "cover/../001", 0)
+				require.NoError(t, err)
+				content, err := io.ReadAll(stream.Reader)
+				require.NoError(t, err)
+				require.Equal(t, []byte("first"), content)
+				require.NoError(t, stream.Reader.Close())
+			case "zip":
+				var output bytes.Buffer
+				result, err := svc.StreamZip(context.Background(), testBatchImageOwner(), job.BatchID, BatchImageZipOptions{}, &output)
+				require.NoError(t, err)
+				require.Equal(t, 3, result.FileCount)
+				readZipFiles(t, output.Bytes())
+			}
+
+			require.Equal(t, 2, openedObjects)
+			require.True(t, allObjectsTracked, "lazy Vertex GCS reads must remain tracked across object boundaries")
+			require.Equal(t, 1, cache.claims)
+			require.Equal(t, 1, cache.releases)
+			require.Empty(t, cache.active)
+			require.Equal(t, 1, limiter.releaseCount)
+		})
+	}
+}
+
+func TestBatchImageDownloadService_ItemAuxiliaryRequestDenialStopsBeforeProvider(t *testing.T) {
+	cache := &auxiliaryRequestTestCache{deny: true}
+	concurrency := NewConcurrencyService(cache)
+	defer concurrency.StopAPIKeyQueue()
+	provider := &batchImageDownloadTrackingProvider{
+		publicBatchImageProvider: &publicBatchImageProvider{name: BatchImageProviderGeminiAPI},
+		body: &batchImageDownloadTrackingBody{
+			Reader: strings.NewReader(batchImageDownloadResultJSONL()),
+		},
+	}
+	svc, _, limiter := newTestBatchImageDownloadService()
+	svc.ProviderRegistry = NewBatchImageProviderRegistry(provider)
+	svc.ConcurrencyService = concurrency
+
+	stream, err := svc.OpenItemContent(context.Background(), testBatchImageOwner(), "imgbatch_download", "cover/../001", 0)
+	require.Nil(t, stream)
+	require.ErrorIs(t, err, ErrBatchImageRouteUnavailable)
+	require.Zero(t, provider.openCalls)
+	require.Equal(t, 1, cache.claims)
+	require.Zero(t, cache.releases)
+	require.Empty(t, cache.active)
+	require.Equal(t, 1, limiter.releaseCount)
+}
+
+func TestBatchImageDownloadService_VertexLazyObjectOpenFailureReleasesAuxiliaryRequest(t *testing.T) {
+	for _, operation := range []string{"item", "zip"} {
+		t.Run(operation, func(t *testing.T) {
+			cache := &auxiliaryRequestTestCache{}
+			concurrency := NewConcurrencyService(cache)
+			defer concurrency.StopAPIKeyQueue()
+
+			outputRef := "gs://managed-bucket/batch-image/test/imgbatch_download/output/"
+			store := &fakeVertexObjectStore{
+				listed:  []string{outputRef + "predictions_1.jsonl"},
+				openErr: errors.New("injected GCS object open failure"),
+			}
+			provider := newTestVertexProvider(&fakeVertexBatchClient{}, store)
+			account := vertexServiceAccount()
+			account.ID = 101
+			svc, repo, limiter := newTestBatchImageDownloadService()
+			job := repo.jobs["imgbatch_download"]
+			job.Provider = BatchImageProviderVertex
+			job.ProviderOutputRef = &outputRef
+			job.RouteFingerprint = provider.RouteFingerprint(account)
+			svc.ProviderRegistry = NewBatchImageProviderRegistry(provider)
+			svc.AccountResolver = &fakeBatchImageAccountResolver{account: account}
+			svc.ConcurrencyService = concurrency
+
+			switch operation {
+			case "item":
+				stream, err := svc.OpenItemContent(context.Background(), testBatchImageOwner(), job.BatchID, "cover/../001", 0)
+				require.Nil(t, stream)
+				require.ErrorIs(t, err, ErrBatchImageDownloadFailed)
+			case "zip":
+				var output bytes.Buffer
+				result, err := svc.StreamZip(context.Background(), testBatchImageOwner(), job.BatchID, BatchImageZipOptions{}, &output)
+				require.NotNil(t, result)
+				require.Zero(t, result.FileCount)
+				require.ErrorIs(t, err, ErrBatchImageDownloadFailed)
+				require.Empty(t, output.Bytes())
+			}
+
+			require.Equal(t, 1, cache.claims)
+			require.Equal(t, 1, cache.releases)
+			require.Empty(t, cache.active)
+			require.Equal(t, 1, limiter.releaseCount)
+		})
+	}
+}
+
+func TestBatchImageDownloadService_AuxiliaryRequestDenialStopsBeforeProvider(t *testing.T) {
+	cache := &auxiliaryRequestTestCache{deny: true}
+	concurrency := NewConcurrencyService(cache)
+	defer concurrency.StopAPIKeyQueue()
+	provider := &batchImageDownloadTrackingProvider{
+		publicBatchImageProvider: &publicBatchImageProvider{name: BatchImageProviderGeminiAPI},
+		body: &batchImageDownloadTrackingBody{
+			Reader: strings.NewReader(batchImageDownloadResultJSONL()),
+		},
+	}
+	svc, _, limiter := newTestBatchImageDownloadService()
+	svc.ProviderRegistry = NewBatchImageProviderRegistry(provider)
+	svc.ConcurrencyService = concurrency
+	var output bytes.Buffer
+
+	result, err := svc.StreamZip(context.Background(), testBatchImageOwner(), "imgbatch_download", BatchImageZipOptions{}, &output)
+	require.Nil(t, result)
+	require.ErrorIs(t, err, ErrBatchImageRouteUnavailable)
+	require.Zero(t, provider.openCalls)
+	require.Equal(t, 1, cache.claims)
+	require.Zero(t, cache.releases)
+	require.Empty(t, output.Bytes())
+	require.Equal(t, 1, limiter.releaseCount)
+}
+
+func TestFindBatchImageLineImagesReadsPastMatchedLine(t *testing.T) {
+	tailErr := errors.New("injected result tail read failure")
+	reader := &batchImageDownloadTailErrorReader{
+		data: []byte(batchImageDownloadResultJSONL() + "{\"key\":\"tail\",\"response\":{\"candidates\":[]}}\n"),
+		err:  tailErr,
+	}
+
+	line, err := findBatchImageLineImages(reader, "cover/../001")
+	require.Nil(t, line)
+	require.ErrorIs(t, err, ErrBatchImageDownloadFailed)
+	require.True(t, reader.tailRead, "a matched line must not short-circuit the result stream")
+}
+
+func TestBatchImageDownloadService_PreservesAdmissionErrorAfterMatchedItem(t *testing.T) {
+	reader := &batchImageDownloadTailErrorReader{
+		data: []byte(`{"key":"cover/../001","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"Zmlyc3Q="}}]}}]}}` + "\n"),
+		err:  ErrBatchImageRouteUnavailable,
+	}
+	provider := &batchImageDownloadTrackingProvider{
+		publicBatchImageProvider: &publicBatchImageProvider{name: BatchImageProviderGeminiAPI},
+		body:                     &batchImageDownloadTrackingBody{Reader: reader},
+	}
+	svc, _, _ := newTestBatchImageDownloadService()
+	svc.ProviderRegistry = NewBatchImageProviderRegistry(provider)
+
+	stream, err := svc.OpenItemContent(context.Background(), testBatchImageOwner(), "imgbatch_download", "cover/../001", 0)
+	require.Nil(t, stream)
+	require.ErrorIs(t, err, ErrBatchImageRouteUnavailable)
+	require.True(t, reader.tailRead)
+}
+
+type batchImageDownloadTrackingBody struct {
+	io.Reader
+	onClose func() error
+}
+
+func (b *batchImageDownloadTrackingBody) Close() error {
+	if b == nil || b.onClose == nil {
+		return nil
+	}
+	return b.onClose()
+}
+
+type batchImageDownloadTrackingProvider struct {
+	*publicBatchImageProvider
+	body      io.ReadCloser
+	openCalls int
+}
+
+func (p *batchImageDownloadTrackingProvider) OpenResult(context.Context, *BatchImageJob, *Account) (io.ReadCloser, string, error) {
+	p.openCalls++
+	return p.body, "application/jsonl", nil
+}
+
+type batchImageDownloadTailErrorReader struct {
+	data     []byte
+	offset   int
+	err      error
+	tailRead bool
+}
+
+func (r *batchImageDownloadTailErrorReader) Read(p []byte) (int, error) {
+	if r.offset < len(r.data) {
+		n := copy(p, r.data[r.offset:])
+		r.offset += n
+		return n, nil
+	}
+	r.tailRead = true
+	return 0, r.err
+}
+
 func TestBatchImageDownloadService_StreamZip(t *testing.T) {
 	ctx := context.Background()
 

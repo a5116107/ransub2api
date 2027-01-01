@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-S32-04 恢复停机过；接验批图下载。PR22免CI待独审。
+S32-04批图子验收/双审与定向复验过，待提交同步。PR#22异支旧PR已合并。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务（65%）
@@ -84,12 +84,12 @@ S32-04 恢复停机过；接验批图下载。PR22免CI待独审。
 |S32-01/02|done|固定基线、510冲突；398保留|
 |S32-03|in_progress|付费退款/初始域名过；独立登录/包/副本待验|
 |441 账号仅流式|done|重选/会话/退避、HTTP、PG、Redis、UI过|
-|S32-04|in_progress|待批图/跨区停旧/改绑/资格/独占/失租/结算|
-|S32-04 池护栏|done|单席/归还/精度/设置/迟写/删除、Live排空重选、目标/旧队列/资金/撤号丢答、停机、451普通断连、计数、OpenAI/Codex/BPS/Gemini清单、缓存变更及恢复停机过|
+|S32-04|in_progress|批图下载、恢复停机过；待跨区停旧/改绑/资格/独占/失租/结算|
+|S32-04 池护栏|done|单席/归还/精度/设置/迟写/删除、Live排空重选、目标/旧队列/资金/撤号丢答、停机、451普通断连、计数、OpenAI/Codex/BPS/Gemini清单、缓存变更/恢复停机、批图下载过|
 |S32-05|in_progress|双减/释放/重放、共享Redis无人重放恢复过；待实支/正式包|
 |S32-05 千问报价|done|状态/内容原价、重放单扣、分站拒绝零账；PG37过|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
-|S32-07|in_progress|PR22草稿免CI；独立审批/发行/上线待办|
+|S32-07|in_progress|当前候选无PR；独立复审/托管审批、发行/上线待办|
 ## 外部等待
 - S32-03：运维验跨副本附件回收，管理员确认预审模型及外发。
 - PR19：直更/跨主机/431/432/434、跨区和其他协议待核。
