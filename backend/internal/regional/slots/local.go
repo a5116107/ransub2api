@@ -405,36 +405,9 @@ func (l *Local) AcquireResourceTx(ctx context.Context, tx *sql.Tx, r Resource, r
 			return false, nil
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT lease_id,slots,COALESCE(grant_payload->'resource'->>'fingerprint','')
- FROM regional_local_slot_grants WHERE kind=$1 AND resource_id=$2 AND region_id=$3 AND state='open'
- AND (grant_payload->>'expires_at')::timestamptz>clock_timestamp() ORDER BY lease_id`, r.Kind, r.ID, l.Region)
+	ids, err := l.openGrantIDs(ctx, tx, r)
 	if err != nil {
 		return false, err
-	}
-	// Existing request IDs have already been pinned above. For new IDs,
-	// do not let a retired grant hide a matching one later in the list.
-	var retired bool
-	var ids []string
-	for rows.Next() {
-		var id, fp string
-		var capacity int
-		if err := rows.Scan(&id, &capacity, &fp); err != nil {
-			_ = rows.Close()
-			return false, err
-		}
-		if fp != r.Fingerprint || !l.AcceptsTarget(r, capacity) {
-			retired = true
-			continue
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	_ = rows.Close()
-	if err != nil {
-		return false, err
-	}
-	if retired && len(ids) == 0 {
-		return false, ErrUnavailable
 	}
 	for _, id := range ids {
 		ok, err := l.AcquireTx(ctx, tx, id, request)
@@ -446,6 +419,72 @@ func (l *Local) AcquireResourceTx(ctx context.Context, tx *sql.Tx, r Resource, r
 		}
 	}
 	return false, nil
+}
+
+// Caller holds the resource budget. The candidate list is only a hint; each
+// operation locks and rechecks the chosen grant before admitting the request.
+func (l *Local) openGrantIDs(ctx context.Context, tx *sql.Tx, r Resource) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT lease_id,slots,COALESCE(grant_payload->'resource'->>'fingerprint','')
+ FROM regional_local_slot_grants WHERE kind=$1 AND resource_id=$2 AND region_id=$3 AND state='open'
+ AND (grant_payload->>'expires_at')::timestamptz>clock_timestamp() ORDER BY lease_id`, r.Kind, r.ID, l.Region)
+	if err != nil {
+		return nil, err
+	}
+	// Do not let a retired grant hide a matching one later in the list.
+	var retired bool
+	var ids []string
+	for rows.Next() {
+		var id, fp string
+		var capacity int
+		if err := rows.Scan(&id, &capacity, &fp); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if fp != r.Fingerprint || !l.AcceptsTarget(r, capacity) {
+			retired = true
+			continue
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if retired && len(ids) == 0 {
+		return nil, ErrUnavailable
+	}
+	return ids, nil
+}
+
+// LockAccountGrantTx proves the subscriber can use this finite account even
+// when every generation seat is occupied. It does not increment used.
+func (l *Local) LockAccountGrantTx(ctx context.Context, tx *sql.Tx, accountID int64) (Grant, error) {
+	r := Resource{Kind: "account", ID: accountID}
+	if l.Targets[r] <= 0 {
+		return Grant{}, ErrUnavailable
+	}
+	ids, err := l.openGrantIDs(ctx, tx, r)
+	if err != nil {
+		return Grant{}, err
+	}
+	for _, id := range ids {
+		g, _, state, err := localGrant(ctx, tx, id, l.Region)
+		if err != nil {
+			return Grant{}, err
+		}
+		if g.LeaseID != id || g.Region != l.Region || g.Resource != r {
+			return Grant{}, ErrConflict
+		}
+		n, err := now(ctx, tx)
+		if err != nil {
+			return Grant{}, err
+		}
+		if state == "open" && l.AcceptsTarget(r, g.Slots) && g.ValidAt(n) {
+			return g, nil
+		}
+	}
+	return Grant{}, ErrUnavailable
 }
 
 func (l *Local) ReleaseResource(ctx context.Context, r Resource, request string) error {

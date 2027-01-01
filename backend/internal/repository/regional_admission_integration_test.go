@@ -199,7 +199,7 @@ func TestRegionalAdmissionUnlimitedOwnership(t *testing.T) {
 			id := newUserLiveLoadAccount(t, 0)
 			acquire := func(request string, want bool) {
 				t.Helper()
-				ok, err := c.AcquireUnlimitedAccount(ctx, id, request, func() (bool, error) { return true, nil })
+				ok, err := c.TrackAccountRequest(ctx, id, request, false, func() (bool, error) { return true, nil })
 				require.NoError(t, err)
 				require.Equal(t, want, ok)
 			}
@@ -254,6 +254,106 @@ func TestRegionalAdmissionUnlimitedOwnership(t *testing.T) {
 	}
 }
 
+func TestRegionalAdmissionAuxiliaryOwner(t *testing.T) {
+	ctx := t.Context()
+	c := userLiveLoadRegionalCache(t, false)
+	id := newUserLiveLoadAccount(t, 0)
+	const request = service.AuxiliaryAccountRequestPrefix + "count"
+	track := func(finite, want bool) {
+		t.Helper()
+		ok, err := c.TrackAccountRequest(ctx, id, request, finite, nil)
+		require.NoError(t, err)
+		require.Equal(t, want, ok)
+	}
+	track(true, false)
+	track(false, true)
+	track(false, false) // a duplicate must not trigger compensation of the real owner
+	defer func() { require.NoError(t, c.ReleaseAccountSlot(ctx, id, request)) }()
+	r := service.LiveLeaseTransferRequest{AccountID: id, AccountRequestID: request, LeaseID: fmt.Sprint(id), UserID: id, APIKeyID: id}
+	ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
+	require.False(t, ok)
+	require.ErrorIs(t, err, service.ErrLiveLeaseSourceLost)
+	require.ErrorIs(t, c.AbortLiveLeaseTransfer(ctx, r), service.ErrLiveLeaseSourceLost)
+	ok, err = c.AcquireAccountSlot(ctx, id, 1, request)
+	require.Error(t, err)
+	require.False(t, ok)
+	var active, retired bool
+	check := func(want bool) {
+		t.Helper()
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT FROM regional_unlimited_account_requests WHERE account_id=$1 AND request_id=$2),
+ EXISTS(SELECT FROM regional_primary_slots WHERE kind='account' AND resource_id=$1 AND request_id=$2)`, id, request).Scan(&active, &retired))
+		require.Equal(t, want, active)
+		require.False(t, retired)
+	}
+	check(true)
+	require.NoError(t, c.ReleaseAccountSlot(ctx, id, request))
+	check(false)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET concurrency=1 WHERE id=$1`, id)
+	require.NoError(t, err)
+	track(false, false)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, id)
+	require.NoError(t, err)
+	track(true, false)
+	check(false)
+}
+
+func TestRegionalAdmissionAuxiliarySubscriberGrant(t *testing.T) {
+	ctx := t.Context()
+	c := userLiveLoadRegionalCache(t, true)
+	id := newUserLiveLoadAccount(t, 1)
+	r := slots.Resource{Kind: "account", ID: id}
+	const request = service.AuxiliaryAccountRequestPrefix + "count"
+	allow := func() (bool, error) { return true, nil }
+	track := func(request string, check func() (bool, error), want bool) {
+		t.Helper()
+		ok, err := c.TrackAccountRequest(ctx, id, request, true, check)
+		require.NoError(t, err)
+		require.Equal(t, want, ok)
+	}
+	c.subscriberAccounts = map[int64]bool{id: true}
+	c.local.Targets = map[slots.Resource]int{r: 1}
+	track(request, allow, false) // assignment is not a grant
+	now := slotGrantTime(t)
+	install := func(name string, start, end time.Time) string {
+		t.Helper()
+		lease := fmt.Sprintf("%s-%d", name, id)
+		require.NoError(t, c.local.Install(ctx, slots.Grant{LeaseID: lease, Region: c.region(), Resource: r, Slots: 1, Revision: 1, IssuedAt: start, ExpiresAt: end}))
+		return lease
+	}
+	install("expired", now.Add(-time.Hour), now)
+	install("future", now.Add(time.Hour), now.Add(2*time.Hour))
+	track(request, allow, false)
+	lease := install("valid", now, now.Add(time.Hour))
+	c.local.Targets[r] = 2
+	track(request, allow, false)
+	c.local.Targets[r] = 1
+	c.subscriberAccounts[id] = false
+	track(request, allow, false)
+	c.subscriberAccounts[id] = true
+	track(request, nil, false)
+	track(request, func() (bool, error) { return false, nil }, false)
+	ok, err := c.local.Acquire(ctx, lease, "generation")
+	require.NoError(t, err)
+	require.True(t, ok)
+	track(request, allow, true)
+	defer func() { require.NoError(t, c.ReleaseAccountSlot(ctx, id, request)) }()
+	require.NoError(t, c.local.Drain(ctx, lease))
+	track(request+"-late", allow, false)
+	require.NoError(t, c.local.Release(ctx, lease, "generation"))
+	receipt, err := c.local.Close(ctx, lease)
+	require.ErrorIs(t, err, slots.ErrUnavailable)
+	require.Empty(t, receipt)
+	require.NoError(t, c.ReleaseAccountSlot(ctx, id, request))
+	receipt, err = c.local.Close(ctx, lease)
+	require.NoError(t, err)
+	require.Equal(t, lease, receipt.LeaseID)
+	var leftover bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM regional_slot_cancellations
+ WHERE kind='account' AND region_id=$1 AND resource_id=$2 AND request_id LIKE 'aux:%')`, c.region(), id).Scan(&leftover))
+	require.False(t, leftover)
+}
+
 func TestRegionalAdmissionUnlimitedCloseRequiresLocalDrain(t *testing.T) {
 	ctx := t.Context()
 	c := userLiveLoadRegionalCache(t, true)
@@ -266,7 +366,7 @@ func TestRegionalAdmissionUnlimitedCloseRequiresLocalDrain(t *testing.T) {
 	require.NoError(t, err)
 	other := userLiveLoadRegionalCache(t, true)
 	for _, owner := range []*regionalConcurrencyCache{c, other} {
-		ok, err := owner.AcquireUnlimitedAccount(ctx, id, "ordinary", func() (bool, error) { return true, nil })
+		ok, err := owner.TrackAccountRequest(ctx, id, "ordinary", false, func() (bool, error) { return true, nil })
 		require.NoError(t, err)
 		require.True(t, ok)
 		t.Cleanup(func() { require.NoError(t, owner.ReleaseAccountSlot(context.Background(), id, "ordinary")) })

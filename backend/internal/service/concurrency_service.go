@@ -347,10 +347,14 @@ type UserLoadInfo struct {
 	LoadRate           int // 0-100+ (percent)
 }
 
-// UnlimitedAccountTracker records ordinary in-flight ownership without consuming
-// capacity. Only subscribers invoke checkLocal, while holding the budget lock.
-type UnlimitedAccountTracker interface {
-	AcquireUnlimitedAccount(context.Context, int64, string, func() (bool, error)) (bool, error)
+// AuxiliaryAccountRequestPrefix separates one-shot, non-generation requests
+// from ordinary ownership. These IDs are never exposed for a Live handoff.
+const AuxiliaryAccountRequestPrefix = "aux:"
+
+// AccountRequestTracker records in-flight ownership without consuming a seat.
+// Subscribers recheck their signed view under the account budget lock.
+type AccountRequestTracker interface {
+	TrackAccountRequest(ctx context.Context, id int64, request string, finite bool, checkLocal func() (bool, error)) (bool, error)
 }
 
 // TracksAccountRequests means an ordinary account release also certifies drain.
@@ -359,7 +363,7 @@ func (s *ConcurrencyService) TracksAccountRequests() bool {
 	if s == nil {
 		return false
 	}
-	_, tracked := s.cache.(UnlimitedAccountTracker)
+	_, tracked := s.cache.(AccountRequestTracker)
 	return tracked
 }
 
@@ -400,8 +404,7 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 	// SQL regions must prove drain even without a finite slot. The callback
 	// is local-only: a subscriber rechecks its signed view under the budget
 	// lock without borrowing another SQL connection or consulting Redis.
-	regional, tracksUnlimited := s.cache.(UnlimitedAccountTracker)
-	if maxConcurrency <= 0 && !tracksUnlimited {
+	if maxConcurrency <= 0 && !s.TracksAccountRequests() {
 		if guard, ok := s.cache.(interface {
 			AllowUnlimitedAccount(context.Context, int64) (bool, error)
 		}); ok {
@@ -419,18 +422,44 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
 	}
 
-	// Generate unique request ID for this slot
-	requestID := generateRequestID()
+	return s.acquireAccountRequest(ctx, accountID, maxConcurrency, false)
+}
 
+// beginAuxiliaryAccountRequest protects the entire outbound operation, not
+// just receipt of HTTP headers. It never queues or takes a generation seat.
+func (s *ConcurrencyService) beginAuxiliaryAccountRequest(ctx context.Context, account *Account) (func(), error) {
+	if !s.TracksAccountRequests() {
+		return func() {}, nil
+	}
+	if account == nil {
+		return nil, errors.New("missing account for auxiliary request")
+	}
+	got, err := s.acquireAccountRequest(ctx, account.ID, account.Concurrency, true)
+	if err != nil {
+		return nil, err
+	}
+	if !got.Acquired {
+		return nil, errors.New("account unavailable for auxiliary request")
+	}
+	return got.ReleaseFunc, nil
+}
+
+func (s *ConcurrencyService) acquireAccountRequest(ctx context.Context, accountID int64, maxConcurrency int, auxiliary bool) (*AcquireResult, error) {
+	requestID := generateRequestID()
+	if auxiliary {
+		requestID = AuxiliaryAccountRequestPrefix + requestID
+	}
 	var acquired bool
 	var err error
-	if maxConcurrency <= 0 {
-		acquired, err = regional.AcquireUnlimitedAccount(ctx, accountID, requestID, func() (bool, error) {
+	if auxiliary || maxConcurrency <= 0 {
+		finite := maxConcurrency > 0
+		tracker := s.cache.(AccountRequestTracker)
+		acquired, err = tracker.TrackAccountRequest(ctx, accountID, requestID, finite, func() (bool, error) {
 			local, ok := s.performancePauses.(localPerformancePauseReader)
 			if !ok {
 				return false, ErrLocalSchedulerSnapshotUnavailable
 			}
-			blocked, err := local.blocked(ctx, []int64{accountID}, true)
+			blocked, err := local.blocked(ctx, []int64{accountID}, &finite)
 			return err == nil && !blocked[accountID], err
 		})
 	} else {

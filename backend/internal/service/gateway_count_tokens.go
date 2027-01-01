@@ -50,6 +50,19 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	}
 	parsed = prepared
 
+	// Bedrock 不支持 count_tokens 端点
+	if account != nil && account.IsBedrock() {
+		s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for Bedrock")
+		return nil
+	}
+
+	release, err := s.concurrencyService.beginAuxiliaryAccountRequest(ctx, account)
+	if err != nil {
+		s.countTokensError(c, http.StatusServiceUnavailable, "admission_unavailable", "Account eligibility changed; please retry")
+		return err
+	}
+	defer release()
+
 	if account != nil && account.IsAnthropicAPIKeyPassthroughEnabled() {
 		passthroughBody := parsed.Body.Bytes()
 		passthroughModel := parsed.Model
@@ -61,12 +74,6 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 			}
 		}
 		return s.forwardCountTokensAnthropicAPIKeyPassthrough(ctx, c, account, passthroughBody, passthroughModel)
-	}
-
-	// Bedrock 不支持 count_tokens 端点
-	if account != nil && account.IsBedrock() {
-		s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for Bedrock")
-		return nil
 	}
 
 	body := parsed.Body.Bytes()

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
@@ -31,6 +32,9 @@ const readRegionalLive = `SELECT identity, CASE WHEN state='active' AND identity
 // All multi-resource mutations lock the handoff first, then sorted budgets.
 func (c *regionalConcurrencyCache) lockLive(ctx context.Context, tx *sql.Tx, r service.LiveLeaseTransferRequest, create bool) (service.LiveLeaseTransferRequest, string, error) {
 	var old service.LiveLeaseTransferRequest
+	if strings.HasPrefix(r.AccountRequestID, service.AuxiliaryAccountRequestPrefix) {
+		return old, "", service.ErrLiveLeaseSourceLost
+	}
 	if r.LeaseID == "" || len(r.LeaseID) > 120 || r.AccountID <= 0 || r.UserID <= 0 || r.APIKeyID <= 0 || r.AccountMax < 0 || r.UserMax < 0 || r.APIKeyMax < 0 {
 		return old, "", errors.New("invalid regional Live identity")
 	}
@@ -91,7 +95,7 @@ func (c *regionalConcurrencyCache) moveLiveMember(ctx context.Context, tx *sql.T
 		return service.ErrLiveLeaseSourceLost
 	}
 	if !m.Limited {
-		held, err := c.takeUnlimitedTx(ctx, tx, m.Resource.ID, m.Source)
+		held, err := c.takeAccountRequestTx(ctx, tx, m.Resource.ID, m.Source)
 		if err != nil {
 			return err
 		}
@@ -472,7 +476,7 @@ func (c *regionalConcurrencyCache) finishLive(ctx context.Context, r service.Liv
 	}
 	if abort {
 		if r.AccountMax == 0 && r.AccountRequestID != "" {
-			if _, err := c.takeUnlimitedTx(ctx, tx, r.AccountID, r.AccountRequestID); err != nil {
+			if _, err := c.takeAccountRequestTx(ctx, tx, r.AccountID, r.AccountRequestID); err != nil {
 				return err
 			}
 		}

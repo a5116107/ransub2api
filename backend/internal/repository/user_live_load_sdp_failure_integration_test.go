@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/regional"
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -225,6 +227,7 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 		{"old-unlimited-snapshot", false}, {"old-unlimited-snapshot", true},
 		{"unlimited-revoked", false}, {"unlimited-revoked", true},
 		{"unlimited-current", false}, {"unlimited-current", true},
+		{"count-revoked", false}, {"count-unlimited", false},
 		{"unlimited-ordinary-revoked", false}, {"unlimited-ordinary-finite", false},
 		{"drain", false}, {"drain", true},
 		{"expired", false}, {"expired", true},
@@ -327,6 +330,44 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 			snapshot.SetLocalSnapshotReader(reader)
 			concurrency := service.ProvideConcurrencyService(transfer, nil, &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}, snapshot)
 			defer concurrency.StopAPIKeyQueue()
+			if strings.HasPrefix(tc.change, "count-") {
+				transfer.local.Targets = map[slots.Resource]int{{Kind: "account", ID: ids[0]}: 1}
+				upstream := &userLiveLoadSDPFailure{mode: "bad-gateway"}
+				gateway := service.NewUserLiveLoadGatewayForTest(nil, concurrency, snapshot, upstream)
+				selected := *accounts[0]
+				count := func() (bool, error) {
+					rec := httptest.NewRecorder()
+					gc, _ := gin.CreateTestContext(rec)
+					gc.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses/input_tokens", nil)
+					err := gateway.ForwardResponsesInputTokens(ctx, gc, &selected, []byte(`{"model":"gpt-5.4","input":"hi"}`))
+					if err != nil && rec.Code == http.StatusServiceUnavailable && strings.Contains(rec.Body.String(), "admission_unavailable") {
+						return false, nil
+					}
+					return true, err
+				}
+				// With a valid signed account the request reaches the synthetic supplier.
+				_, err := count()
+				require.Error(t, err)
+				require.Equal(t, 1, upstream.calls)
+				locker, err := c.database().BeginTx(ctx, nil)
+				require.NoError(t, err)
+				defer func() { _ = locker.Rollback() }()
+				_, err = locker.ExecContext(ctx, `SELECT 1 FROM regional_local_slot_grants WHERE region_id=$1 AND kind='account' AND resource_id=$2 FOR UPDATE`, c.region(), ids[0])
+				require.NoError(t, err)
+				rejectAfterBudgetWait(t, ctx, locker, pid, count, func() {
+					if tc.change == "count-unlimited" {
+						accounts[0].Concurrency = 0
+						publish(accounts)
+					} else {
+						publish([]*service.Account{})
+					}
+				})
+				require.Equal(t, 1, upstream.calls)
+				var held bool
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM regional_unlimited_account_requests WHERE account_id=$1)`, ids[0]).Scan(&held))
+				require.False(t, held)
+				return
+			}
 			if strings.HasPrefix(tc.change, "unlimited-ordinary-") {
 				locker, err := c.database().BeginTx(ctx, nil)
 				require.NoError(t, err)

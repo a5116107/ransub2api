@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -133,10 +134,10 @@ func (c *ordinaryReplyLost) AcquireAccountSlot(ctx context.Context, id int64, li
 	return false, context.DeadlineExceeded
 }
 
-func (c *ordinaryReplyLost) AcquireUnlimitedAccount(ctx context.Context, id int64, request string, check func() (bool, error)) (bool, error) {
-	regional := c.ConcurrencyCache.(service.UnlimitedAccountTracker)
+func (c *ordinaryReplyLost) TrackAccountRequest(ctx context.Context, id int64, request string, finite bool, check func() (bool, error)) (bool, error) {
+	regional := c.ConcurrencyCache.(service.AccountRequestTracker)
 	var err error
-	c.acquired, err = regional.AcquireUnlimitedAccount(ctx, id, request, check)
+	c.acquired, err = regional.TrackAccountRequest(ctx, id, request, finite, check)
 	if err != nil || !c.acquired {
 		return false, err
 	}
@@ -424,6 +425,97 @@ func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
 		tryPool(t, c, false)
 		require.NoError(t, west.Close(ctx, g.Region, receipt))
 		tryPool(t, c, true)
+	})
+	t.Run("remote token count drains without a generation seat or bill", func(t *testing.T) {
+		var sends atomic.Int32
+		started, finish := make(chan struct{}), make(chan struct{})
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/v1/responses/input_tokens", r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			w.(http.Flusher).Flush()
+			if sends.Add(1) == 1 {
+				close(started)
+			}
+			select {
+			case <-finish:
+				_, _ = w.Write([]byte(`{"input_tokens":42}`))
+			case <-r.Context().Done():
+			}
+		}))
+		defer upstream.Close()
+		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET type='apikey',concurrency=1,extra='{}',
+ credentials=jsonb_build_object('api_key','supplier-fixture','base_url',$2::text) WHERE id=$1`, a, upstream.URL)
+		require.NoError(t, err)
+		selected, err := f.repo[0].GetByID(ctx, a)
+		require.NoError(t, err)
+		cache, err := repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(f.redis[0], 15, 30), west, nil)
+		require.NoError(t, err)
+		svc := service.NewConcurrencyService(cache)
+		defer svc.StopAPIKeyQueue()
+		cfg := &config.Config{}
+		cfg.Security.URLAllowlist.AllowPrivateHosts = true
+		cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+		cfg.Gateway.UpstreamKeyConcurrency = config.UpstreamKeyConcurrencyConfig{Revision: 1, Limits: map[string]int{config.UpstreamKeyFingerprint("supplier-fixture"): 1}}
+		require.NoError(t, west.PublishUpstreamPolicy(ctx, cfg.Gateway.UpstreamKeyConcurrency))
+		gw := service.NewOpenAIGatewayService(f.repo[0], nil, nil, nil, nil, nil, nil, repository.NewGatewayCache(f.redis[0]), cfg,
+			nil, svc, nil, nil, nil, repository.ProvideHTTPUpstream(cfg, nil, f.redis[0], cache), nil, nil, nil, nil, nil, nil, nil, nil)
+		defer gw.CloseOpenAIWSPool()
+		defer gw.StopOpenAICodexTicketHarvester()
+		count := func(rec *httptest.ResponseRecorder) error {
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages/count_tokens", nil)
+			return gw.ForwardCountTokensAsAnthropic(ctx, c, selected, []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}]}`), "gpt-5.4")
+		}
+		check := func(active, seats int) {
+			t.Helper()
+			var aux, generation, keys, bills int
+			require.NoError(t, eastDB.QueryRowContext(ctx, `SELECT
+ (SELECT count(*) FROM regional_unlimited_account_requests WHERE account_id=$1 AND request_id LIKE 'aux:%'),
+ (SELECT primary_used FROM regional_slot_budgets WHERE kind='account' AND resource_id=$1),
+ (SELECT count(*) FROM regional_primary_slots WHERE kind='upstream_key' AND NOT released),
+ (SELECT count(*) FROM usage_logs WHERE account_id=$1)+(SELECT count(*) FROM usage_billing_dedup)`, a).Scan(&aux, &generation, &keys, &bills))
+			require.Equal(t, active, aux, "count ownership")
+			require.Equal(t, seats, generation)
+			require.Equal(t, active, keys, "shared supplier key")
+			require.Zero(t, bills)
+		}
+		seat, err := svc.AcquireAccountSlot(ctx, a, 1)
+		require.NoError(t, err)
+		require.True(t, seat.Acquired)
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		var result error
+		go func() { defer close(done); result = count(rec) }()
+		respond := sync.OnceFunc(func() { close(finish); <-done })
+		defer respond()
+		select {
+		case <-started:
+		case <-done:
+			t.Fatalf("expected outbound count, got %d: %v", rec.Code, result)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		check(1, 1)
+		seat.ReleaseFunc()
+		bind(t, a)
+		check(1, 0)
+		tryPool(t, a, false)
+		respond()
+		require.NoError(t, result)
+		require.JSONEq(t, `{"input_tokens":42}`, rec.Body.String())
+		check(0, 0)
+		tryPool(t, a, true)
+		// The same stale account must not open another connection after binding.
+		rec = httptest.NewRecorder()
+		require.Error(t, count(rec))
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		rec = httptest.NewRecorder()
+		local, _ := gin.CreateTestContext(rec)
+		local.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses/input_tokens", nil)
+		require.NoError(t, gw.ForwardResponsesInputTokens(ctx, local, selected, []byte(`{"model":"gpt-5.4","input":"hi"}`)))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, int32(1), sends.Load())
+		check(0, 0)
 	})
 	t.Run("client disconnect cannot open a new pool before HTTP forwarding returns", func(t *testing.T) {
 		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET schedulable=(id=$1)`, a)

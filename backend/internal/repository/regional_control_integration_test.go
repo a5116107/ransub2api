@@ -382,17 +382,17 @@ func TestRegionalControlTargetRestart(t *testing.T) {
 	})
 	t.Run("no-grant-does-not-permit-unlimited", func(t *testing.T) {
 		for _, id := range []int64{oldID, currentID} {
-			ok, err := after.AcquireUnlimitedAccount(ctx, id, "stale-unlimited", func() (bool, error) { return true, nil })
+			ok, err := after.TrackAccountRequest(ctx, id, "stale-unlimited", false, func() (bool, error) { return true, nil })
 			require.NoError(t, err)
 			require.False(t, ok)
 			ok, err = after.AcquireLiveLease(ctx, id, 0, 1, 0, 2, 0, "stale-unlimited", false)
 			require.ErrorIs(t, err, service.ErrLiveAccountIneligible)
 			require.False(t, ok)
 		}
-		ok, err := after.AcquireUnlimitedAccount(ctx, unlimitedID, "ordinary", nil)
+		ok, err := after.TrackAccountRequest(ctx, unlimitedID, "ordinary", false, nil)
 		require.NoError(t, err)
 		require.False(t, ok)
-		ok, err = after.AcquireUnlimitedAccount(ctx, unlimitedID, "ordinary", func() (bool, error) { return true, nil })
+		ok, err = after.TrackAccountRequest(ctx, unlimitedID, "ordinary", false, func() (bool, error) { return true, nil })
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.NoError(t, after.ReleaseAccountSlot(ctx, unlimitedID, "ordinary"))

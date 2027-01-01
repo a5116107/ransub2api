@@ -59,7 +59,7 @@ func acquireUnlimitedLiveSource(t *testing.T, c *regionalConcurrencyCache, r *se
 	t.Helper()
 	id := newUserLiveLoadAccount(t, 0)
 	request := fmt.Sprintf("ordinary-%d", id)
-	ok, err := c.AcquireUnlimitedAccount(t.Context(), id, request, func() (bool, error) { return true, nil })
+	ok, err := c.TrackAccountRequest(t.Context(), id, request, false, func() (bool, error) { return true, nil })
 	require.NoError(t, err)
 	require.True(t, ok)
 	t.Cleanup(func() { require.NoError(t, c.ReleaseAccountSlot(context.Background(), id, request)) })

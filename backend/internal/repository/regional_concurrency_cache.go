@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -77,19 +78,18 @@ func (c *regionalConcurrencyCache) subscriberAllowsUnlimited(id int64) bool {
 	return (c.subscriberAccounts == nil || c.subscriberAccounts[id]) && c.local.Targets[slots.Resource{Kind: "account", ID: id}] == 0
 }
 
-func (c *regionalConcurrencyCache) unlimitedOwner() (epoch, instance string) {
+func (c *regionalConcurrencyCache) accountRequestOwner() (epoch, instance string) {
 	if c.runtimeConfig == nil {
 		return "", ""
 	}
 	return c.runtimeConfig.Epoch, c.runtimeConfig.Instance
 }
 
-// AcquireUnlimitedAccount records drain ownership, not a seat. Claim the
-// ordinary ID as permanently retired in the same transaction: neither a
-// release that arrived first nor a later finite retry can revive it.
-func (c *regionalConcurrencyCache) AcquireUnlimitedAccount(ctx context.Context, id int64, request string, checkLocal func() (bool, error)) (bool, error) {
-	if request == "" || len(request) > 128 {
-		return false, errors.New("invalid unlimited account request id")
+// TrackAccountRequest records drain ownership, not a generation seat.
+func (c *regionalConcurrencyCache) TrackAccountRequest(ctx context.Context, id int64, request string, finite bool, checkLocal func() (bool, error)) (bool, error) {
+	auxiliary := strings.HasPrefix(request, service.AuxiliaryAccountRequestPrefix)
+	if request == "" || len(request) > 128 || request == service.AuxiliaryAccountRequestPrefix || (finite && !auxiliary) {
+		return false, errors.New("invalid account request identity")
 	}
 	if c.runtimeFailed.Load() {
 		return false, errors.New("regional runtime unavailable")
@@ -102,46 +102,62 @@ func (c *regionalConcurrencyCache) AcquireUnlimitedAccount(ctx context.Context, 
 	if err = slots.LockAccountCapacity(ctx, tx, id); err != nil {
 		return false, err
 	}
-	var claim sql.Result
 	if c.primary != nil {
-		var limit int
-		limit, err = independentAccountLimit(ctx, tx, id)
+		limit, err := independentAccountLimit(ctx, tx, id)
 		if errors.Is(err, errRegionalPoolBinding) || errors.Is(err, errRegionalAccountPaused) || errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
-		if err != nil || limit > 0 {
+		if err != nil || (limit > 0) != finite {
 			return false, err
 		}
-		claim, err = tx.ExecContext(ctx, `INSERT INTO regional_primary_slots(kind,resource_id,request_id,released)
- VALUES('account',$1,$2,true) ON CONFLICT DO NOTHING`, id, request)
 	} else {
-		if !c.subscriberAllowsUnlimited(id) || checkLocal == nil {
+		if checkLocal == nil || (auxiliary && !c.subscriberAccounts[id]) || (!finite && !c.subscriberAllowsUnlimited(id)) {
 			return false, nil
 		}
-		var draining bool
-		draining, err = slots.AccountPoolDraining(ctx, tx, id, 0)
+		draining, err := slots.AccountPoolDraining(ctx, tx, id, 0)
 		if err != nil || draining {
 			return false, err
 		}
-		claim, err = tx.ExecContext(ctx, `INSERT INTO regional_slot_cancellations(region_id,kind,resource_id,request_id)
- SELECT $1,'account',$2,$3::varchar WHERE NOT EXISTS (SELECT FROM regional_local_slots
- WHERE kind='account' AND resource_id=$2 AND request_id=$3) ON CONFLICT DO NOTHING`, c.region(), id, request)
 	}
+	// Ordinary IDs can be handed to Live, cancelled early, or retried as
+	// finite. Auxiliary IDs are private to one synchronous call; only their
+	// active row is needed, not a permanent retirement record on every count.
+	if !auxiliary {
+		claimed, err := c.retireOrdinaryTx(ctx, tx, id, request)
+		if err != nil || !claimed {
+			return false, err
+		}
+	}
+	epoch, instance := c.accountRequestOwner()
+	active, err := tx.ExecContext(ctx, `INSERT INTO regional_unlimited_account_requests
+ (account_id,region_id,request_id,epoch,instance_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, id, c.region(), request, epoch, instance)
 	if err != nil {
 		return false, err
 	}
-	if n, err := claim.RowsAffected(); err != nil || n != 1 {
+	if n, err := active.RowsAffected(); err != nil || n != 1 {
 		return false, err
 	}
-	epoch, instance := c.unlimitedOwner()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO regional_unlimited_account_requests
- (account_id,region_id,request_id,epoch,instance_id) VALUES($1,$2,$3,$4,$5)`, id, c.region(), request, epoch, instance); err != nil {
-		return false, err
-	}
-	// A signed view can expire while waiting for either the lock or the write.
+	// The write and grant lock may wait. Recheck the signed scheduler after
+	// both, then validate the admission window on the database clock.
 	if c.local != nil {
+		var grant slots.Grant
+		if finite {
+			grant, err = c.local.LockAccountGrantTx(ctx, tx, id)
+			if errors.Is(err, slots.ErrUnavailable) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+		}
 		if allowed, err := checkLocal(); err != nil || !allowed {
 			return false, err
+		}
+		if finite {
+			var now time.Time
+			if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil || !grant.ValidAt(now) {
+				return false, err
+			}
 		}
 	}
 	if c.runtimeFailed.Load() {
@@ -153,10 +169,28 @@ func (c *regionalConcurrencyCache) AcquireUnlimitedAccount(ctx context.Context, 
 	return true, nil
 }
 
+func (c *regionalConcurrencyCache) retireOrdinaryTx(ctx context.Context, tx *sql.Tx, id int64, request string) (bool, error) {
+	var claim sql.Result
+	var err error
+	if c.primary != nil {
+		claim, err = tx.ExecContext(ctx, `INSERT INTO regional_primary_slots(kind,resource_id,request_id,released)
+ VALUES('account',$1,$2,true) ON CONFLICT DO NOTHING`, id, request)
+	} else {
+		claim, err = tx.ExecContext(ctx, `INSERT INTO regional_slot_cancellations(region_id,kind,resource_id,request_id)
+ SELECT $1,'account',$2,$3::varchar WHERE NOT EXISTS (SELECT FROM regional_local_slots
+ WHERE kind='account' AND resource_id=$2 AND request_id=$3) ON CONFLICT DO NOTHING`, c.region(), id, request)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := claim.RowsAffected()
+	return n == 1, err
+}
+
 // The account budget is locked by ordinary release or lockLive. A missing
 // owner is an idempotent release, but never a valid source for a new handoff.
-func (c *regionalConcurrencyCache) takeUnlimitedTx(ctx context.Context, tx *sql.Tx, id int64, request string) (bool, error) {
-	epoch, instance := c.unlimitedOwner()
+func (c *regionalConcurrencyCache) takeAccountRequestTx(ctx context.Context, tx *sql.Tx, id int64, request string) (bool, error) {
+	epoch, instance := c.accountRequestOwner()
 	res, err := tx.ExecContext(ctx, `DELETE FROM regional_unlimited_account_requests
  WHERE account_id=$1 AND region_id=$2 AND request_id=$3 AND epoch=$4 AND instance_id=$5`, id, c.region(), request, epoch, instance)
 	if err != nil {
@@ -167,6 +201,9 @@ func (c *regionalConcurrencyCache) takeUnlimitedTx(ctx context.Context, tx *sql.
 }
 
 func (c *regionalConcurrencyCache) AcquireAccountSlot(ctx context.Context, id int64, maxConcurrency int, request string) (bool, error) {
+	if strings.HasPrefix(request, service.AuxiliaryAccountRequestPrefix) {
+		return false, errors.New("auxiliary request cannot own an account seat")
+	}
 	ok, err := c.acquire(ctx, "account", id, request, maxConcurrency)
 	if errors.Is(err, errRegionalPoolBinding) || errors.Is(err, errRegionalAccountPaused) {
 		return false, nil
@@ -182,10 +219,15 @@ func (c *regionalConcurrencyCache) ReleaseAccountSlot(ctx context.Context, id in
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := c.releaseTx(ctx, tx, slots.Resource{Kind: "account", ID: id}, request); err != nil {
+	if strings.HasPrefix(request, service.AuxiliaryAccountRequestPrefix) {
+		err = slots.LockAccountCapacity(ctx, tx, id)
+	} else {
+		err = c.releaseTx(ctx, tx, slots.Resource{Kind: "account", ID: id}, request)
+	}
+	if err != nil {
 		return err
 	}
-	if _, err := c.takeUnlimitedTx(ctx, tx, id, request); err != nil {
+	if _, err := c.takeAccountRequestTx(ctx, tx, id, request); err != nil {
 		return err
 	}
 	return tx.Commit()

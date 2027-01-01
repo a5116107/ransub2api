@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-S32-04 普通无限同库排空过。续辅助直连（先计数），免CI；PR22草稿待独立审批。
+S32-04 计数排空过；接验模型清单刷新。免CI，PR22待独立审批。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务（65%）
@@ -85,11 +85,11 @@ S32-04 普通无限同库排空过。续辅助直连（先计数），免CI；PR
 |S32-03|in_progress|付费退款/初始域名过；独立登录/包/副本待验|
 |441 账号仅流式|done|重选/会话/退避、HTTP、PG、Redis、UI过|
 |S32-04|in_progress|待辅助直连/跨区停旧/改绑/资格/独占/失租/结算|
-|S32-04 池护栏|done|单席/归还/精度/设置/迟写/删除、Live排空重选、目标/旧队列/资金/撤号丢答、停机、普通无限451/断连双网关过|
+|S32-04 池护栏|done|单席/归还/精度/设置/迟写/删除、Live排空重选、目标/旧队列/资金/撤号丢答、停机、451普通断连及远端计数双网关过|
 |S32-05|in_progress|双减/释放/重放、共享Redis无人重放恢复过；待实支/正式包|
 |S32-05 千问报价|done|状态/内容原价、重放单扣、分站拒绝零账；PG37过|
 |S32-06|pending|候选运营实走待池管理；复用原模型检测|
-|S32-07|in_progress|PR22草稿免CI；待独立审批/发行/上线|
+|S32-07|in_progress|PR22草稿免CI；独立审批/发行/上线待办|
 ## 外部等待
 - S32-03：运维验跨副本附件回收，管理员确认预审模型及外发。
 - PR19：直更/跨主机/431/432/434、跨区和其他协议待核。

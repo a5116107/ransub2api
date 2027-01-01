@@ -19,18 +19,20 @@
 
 配置按启动时读取，不热更新。每代使用不可变文件，先停旧实例、停主控旧目标签发和续期；不得新旧配置混跑。没有账号席的请求仍须受签名快照约束。单实例停用不代表其他区域或在途无限请求已排空；未收齐各区同轮回执前不得改绑。回退前停新准入，核清待办与旧授权，旧版可能重放已移出的申请，不能直接带队列回退。
 
-### 账号并发不限时，怎样确认还有没有请求？
+### 换池前，怎样确认还有没有请求？
 
-迁移 451 只新增在途表。升级前先停旧入口、确认所有旧请求结束；旧实例没有登记记录，空表不证明它们已排空。新版无需新增配置。停新准入后在主库和各区域库分别查询：
+区域 SQL 的迁移 451 记录普通无限账号请求，以及有限和无限账号的远端令牌计数（`aux:`）。后者不扣生成席，满席仍可计数；本地估算不登记。计数请求在上游响应关闭后才归还，收到响应头不代表结束。无需新增配置。升级前停旧入口并确认旧请求已结束，旧版本可能只登记了普通请求。停新准入后在主库和各区域库分别查询：
 
 ```sql
-SELECT account_id, region_id, epoch, instance_id, count(*) AS in_flight, min(started_at) AS oldest
+SELECT account_id, region_id, epoch, instance_id,
+       CASE WHEN request_id LIKE 'aux:%' THEN 'auxiliary' ELSE 'ordinary' END AS kind,
+       count(*) AS in_flight, min(started_at) AS oldest
 FROM regional_unlimited_account_requests
-GROUP BY account_id, region_id, epoch, instance_id
+GROUP BY account_id, region_id, epoch, instance_id, kind
 ORDER BY oldest;
 ```
 
-主控的 `region_id` 为空。查到记录时，按原实例和请求编号核对转发、普通释放或 Live 交接结果；先让原持有者重试归还。断联或进程退出、记录较老、并发用量为零都不是结束凭据；结果不明则保留并停止切换。普通请求交给 Live 后继续查交接及未确认媒体。回退前停流并核清上述各项、授权和待办；使用识别 451 的兼容制品，不清表、不改迁移日志。单库无记录不是全区回执，仍不开放成员改绑。
+主控的 `region_id` 为空。按原实例和请求编号核对转发及归还结果，先让原持有者重试。断联或进程退出、记录较老、生成席用量为零都不是结束凭据；结果不明则保留记录并停止切换。辅助请求不移交 Live；普通请求交给 Live 后继续查交接及未确认媒体。回退前停流，核清上述各项、授权和待办；使用识别 451 的兼容制品，不清表、不改迁移日志。单库无记录不是全区回执，仍不开放成员改绑。
 
 ### 已撤账号的授权丢答
 

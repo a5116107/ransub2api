@@ -68,6 +68,12 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 		writeOpenAIResponsesInputTokensFallback(c, account, prepared, 0, "custom_relay")
 		return nil
 	}
+	release, err := s.concurrencyService.beginAuxiliaryAccountRequest(ctx, account)
+	if err != nil {
+		writeOpenAIResponsesInputTokensError(c, http.StatusServiceUnavailable, "admission_unavailable", "Account eligibility changed; please retry")
+		return err
+	}
+	defer release()
 	proxyCtx, releaseProxy, proxyErr := s.beginOpenAIRequestProxy(ctx, c, account)
 	if proxyErr != nil {
 		return proxyErr
@@ -307,6 +313,12 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		writeAnthropicCountTokensError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return err
 	}
+	release, err := s.concurrencyService.beginAuxiliaryAccountRequest(ctx, account)
+	if err != nil {
+		writeAnthropicCountTokensError(c, http.StatusServiceUnavailable, "admission_unavailable", "Account eligibility changed; please retry")
+		return err
+	}
+	defer release()
 	proxyCtx, releaseProxy, proxyErr := s.beginOpenAIRequestProxy(ctx, c, account)
 	if proxyErr != nil {
 		return proxyErr

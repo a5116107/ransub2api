@@ -335,7 +335,7 @@ type regionalHandlerSlots struct {
 	unlimitedID      string
 }
 
-func (s *regionalHandlerSlots) AcquireUnlimitedAccount(_ context.Context, _ int64, request string, _ func() (bool, error)) (bool, error) {
+func (s *regionalHandlerSlots) TrackAccountRequest(_ context.Context, _ int64, request string, _ bool, _ func() (bool, error)) (bool, error) {
 	s.unlimitedID = request
 	return true, nil
 }
