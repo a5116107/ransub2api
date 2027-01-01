@@ -9406,3 +9406,7 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 单图与 ZIP 复用共享 `ConcurrencyService`；仅区域 SQL 的 451 `AccountRequestTracker` 记 `aux:` 请求，普通 Redis 不承诺跨区排空。登记拒绝在 Provider 前返回 503；Gemini metadata/正文及 Vertex 列表/惰性对象读取均在登记期内。单图扫描命中后读到 EOF，保留尾部准入错误；ZIP 先读完和关闭 Provider Body、再写 manifest/封口，辅助登记覆盖封口。EOF 后 Body.Close 错误只影响资源清理，不否定完整内容；Vertex 对象同理。无新配置或迁移。
 - Astra 首轮复审提出普通 Redis 范围、单图准入错误降级及 ZIP/Vertex close 语义。按现有“仅区域 SQL”合同限定范围，修复尾部准入错误为原始 503，明确 EOF close 语义并补 service、handler、Vertex 测试。Wire 由 `go generate ./cmd/server` 重生成。
 - 本地 service 定向 race `ok .../internal/service 10.155s`、handler 定向 race `ok .../internal/handler 3.373s`；区域 SQL/Redis tracker 定向 race `ok .../internal/repository 11.466s`；unit vet 退出码 0。Tracker 集成只验证 451 登记本身，不是下载服务接真实 SQL 的端到端；未运行 CI 或真实 GCS。gpt-6.3-astra、gpt-6.1-sol 独立复审无发现；按反馈补多对象、单图拒绝及 Vertex 惰性打开失败（单图/ZIP）清理覆盖。PR #22 是异支历史合并，不是本候选的审批。当前集成分支无关联 PR；正式托管审批、发行与生产验收仍未开始。
+
+## 2027-01-01 · S32-04 批图下载接区域 SQL tracker（集成验收）
+- 新增仓储集成测试，使用真实 `BatchImageRepository`、区域并发 cache、PG tracker 和集成 Redis 前缀，调用生产 `BatchImageDownloadService.OpenItemContent`。PG 记录在 Provider Body 打开、读取、关闭时均存在，完成后归零；DB 权威拒绝时 Provider 调用数和辅助记录均为零。
+- `go test -race -tags=integration ./internal/repository -run '^TestBatchImageDownloadRegionalAuxiliaryLifecycle$' -count=1`：`ok .../internal/repository 9.909s`；`go vet -tags=integration ./internal/repository` 退出码 0。gpt-6.3-astra 复审无已证实缺陷。此前“tracker 集成不含下载服务”的缺口已补；fake Provider 未发起真实 HTTP/GCS 出站，真实 GCS 仍未验。未运行 CI；S32-04 父项、托管审批、发行与生产验收仍未完成。
