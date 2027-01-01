@@ -92,5 +92,9 @@ func (h *AccountHandler) ListUpstreamPools(c *gin.Context) {
 			ids = ids[n:]
 		}
 	}
-	response.Success(c, gin.H{"items": ps, "bindings": bindings})
+	result := gin.H{"items": ps, "bindings": bindings}
+	if h.upstreamBillingProbe.CanEditPoolSettings(h.concurrencyService) {
+		result["can_edit_settings"] = true
+	}
+	response.Success(c, result)
 }

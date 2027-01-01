@@ -131,6 +131,7 @@ func TestUpstreamPoolListCurrentBindingHTTP(t *testing.T) {
 		require.Contains(t, out.Data.Bindings, aid)
 		return out.Data.Bindings[aid]
 	}
+	require.NotContains(t, get().Body.String(), `"can_edit_settings":true`)
 	binding := read(0, nil, false)
 	require.Zero(t, binding.ChannelID)
 	regularKey, liveKey := fmt.Sprintf("concurrency:account:%d", aid), fmt.Sprintf("concurrency:live:account:%d", aid)
@@ -166,6 +167,7 @@ func TestUpstreamPoolListCurrentBindingHTTP(t *testing.T) {
 	primaryCache, err := repository.NewRegionalConcurrencyCache(base, primary, nil)
 	require.NoError(t, err)
 	router = newRouter(primaryCache)
+	require.Contains(t, get().Body.String(), `"can_edit_settings":true`)
 	zero, one := 0, 1
 	require.Equal(t, binding, read(0, &zero, false), "no committed seats is a measured zero, not the saved count or two Redis slots")
 	// An independent SQL seat is not a seat in this pool.

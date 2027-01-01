@@ -168,8 +168,8 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 			}
 			require.Equal(t, map[string]string{"GET": poolListTestPath, "PUT": poolListTestPath + "/:id"}, poolRoutes)
 			if tc.status != 401 && tc.status != 403 {
-				query := mock.ExpectQuery("SELECT id,revision,config FROM upstream_pools WHERE ($1::bigint=0 OR id=$1) ORDER BY id").WithArgs(0)
-				rows := sqlmock.NewRows([]string{"id", "revision", "config"})
+				query := mock.ExpectQuery("SELECT id,revision,name,config FROM upstream_pools WHERE ($1::bigint=0 OR id=$1) ORDER BY id").WithArgs(0)
+				rows := sqlmock.NewRows([]string{"id", "revision", "name", "config"})
 				switch tc.name {
 				case "pool query fails":
 					query.WillReturnError(poolListReadError)
@@ -177,14 +177,14 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 					query.WillReturnRows(rows)
 				case "100 pools sharing accounts":
 					for id := int64(1); id <= 100; id++ {
-						rows.AddRow(id, 1, fmt.Sprintf(`{"lines":[{"account_id":12},{"account_id":%d},{"account_id":12}]}`, 100+id))
+						rows.AddRow(id, 1, fmt.Sprint(id), fmt.Sprintf(`{"lines":[{"account_id":12},{"account_id":%d},{"account_id":12}]}`, 100+id))
 					}
 					query.WillReturnRows(rows)
 				case "bad document":
-					query.WillReturnRows(rows.AddRow(3, 7, `{"lines":[null],"name":true}`))
+					query.WillReturnRows(rows.AddRow(3, 7, "invalid", `{"lines":[null],"name":true}`))
 				default:
 					doc := `{"id":99,"revision":99,"name":"saved pool","base_url":"https://supplier.test.invalid/api","in_use":999,"upstream_channel_id":999,"lines":[{"account_id":11,"in_use":999,"api_key":"synthetic-import-key","initial_models":["synthetic-import-model"],"provenance":{"secret":"synthetic-provenance"}},{"account_id":12},{"account_id":11}]}`
-					rows.AddRow(3, 7, doc)
+					rows.AddRow(3, 7, "current pool", doc)
 					if channels.failAt != 0 {
 						lines := []service.UpstreamLine{}
 						for id := int64(20); id < 130; id++ {
@@ -192,7 +192,7 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 						}
 						raw, err := json.Marshal(service.UpstreamPool{Lines: lines})
 						require.NoError(t, err)
-						rows.AddRow(5, 1, raw)
+						rows.AddRow(5, 1, "another pool", raw)
 					}
 					query.WillReturnRows(rows)
 				}
@@ -279,6 +279,7 @@ func TestUpstreamPoolListRegisteredRoute(t *testing.T) {
 			p := out.Data.Items[0]
 			require.EqualValues(t, 3, p.ID)
 			require.EqualValues(t, 7, p.Revision)
+			require.Equal(t, "current pool", p.Name)
 			require.Equal(t, "https://supplier.test.invalid/api", p.BaseURL)
 			require.Nil(t, p.InUse)
 			require.Len(t, p.Lines, 3)

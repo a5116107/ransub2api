@@ -148,22 +148,34 @@ var (
 	ErrUpstreamPoolBusy         = infraerrors.Conflict("UPSTREAM_POOL_BUSY", "Wait until the current requests finish before lowering the limit")
 )
 
+type poolSettingsWriter interface {
+	UpdateUpstreamPoolSettings(context.Context, *sql.DB, int64, PoolSettings) (PoolSettings, error)
+}
+
+// This is a runtime capability, not a guarantee that a particular edit will pass.
+func (s *UpstreamBillingProbeService) poolWriter(slots *ConcurrencyService) poolSettingsWriter {
+	if s == nil || s.db == nil || slots == nil {
+		return nil
+	}
+	authority, ok := slots.cache.(interface{ OwnsUpstreamPoolCapacity(*sql.DB) bool })
+	if !ok || !authority.OwnsUpstreamPoolCapacity(s.db) {
+		return nil
+	}
+	writer, _ := s.accountRepo.(poolSettingsWriter)
+	return writer
+}
+
+func (s *UpstreamBillingProbeService) CanEditPoolSettings(slots *ConcurrencyService) bool {
+	return s.poolWriter(slots) != nil
+}
+
 func (s *UpstreamBillingProbeService) UpdatePoolSettings(ctx context.Context, slots *ConcurrencyService, id int64, in PoolSettings) (PoolSettings, error) {
 	in.Name = strings.TrimSpace(in.Name)
 	if id <= 0 || in.Revision <= 0 || in.Name == "" || len(in.Name) > 200 || strings.ContainsRune(in.Name, 0) || in.Concurrency < 1 || in.Concurrency > 1_000_000 {
 		return PoolSettings{}, infraerrors.BadRequest("UPSTREAM_POOL_INVALID", "Check the pool name, concurrency limit and revision")
 	}
-	if s == nil || s.db == nil || slots == nil {
-		return PoolSettings{}, ErrUpstreamPoolUnavailable
-	}
-	authority, ok := slots.cache.(interface{ OwnsUpstreamPoolCapacity(*sql.DB) bool })
-	if !ok || !authority.OwnsUpstreamPoolCapacity(s.db) {
-		return PoolSettings{}, ErrUpstreamPoolUnavailable
-	}
-	repo, ok := s.accountRepo.(interface {
-		UpdateUpstreamPoolSettings(context.Context, *sql.DB, int64, PoolSettings) (PoolSettings, error)
-	})
-	if !ok {
+	repo := s.poolWriter(slots)
+	if repo == nil {
 		return PoolSettings{}, ErrUpstreamPoolUnavailable
 	}
 	return repo.UpdateUpstreamPoolSettings(ctx, s.db, id, in)
@@ -173,7 +185,7 @@ func (s *UpstreamBillingProbeService) Pools(ctx context.Context, id int64) ([]Up
 	if s == nil || s.db == nil {
 		return nil, infraerrors.ServiceUnavailable("UPSTREAM_POOL_UNAVAILABLE", "Upstream pool storage unavailable")
 	}
-	query := "SELECT id,revision,config FROM upstream_pools WHERE ($1::bigint=0 OR id=$1) ORDER BY id"
+	query := "SELECT id,revision,name,config FROM upstream_pools WHERE ($1::bigint=0 OR id=$1) ORDER BY id"
 	rows, err := s.db.QueryContext(ctx, query, id)
 	if err != nil {
 		return nil, err
@@ -184,13 +196,14 @@ func (s *UpstreamBillingProbeService) Pools(ctx context.Context, id int64) ([]Up
 		var raw []byte
 		var p UpstreamPool
 		var pid, rev int64
-		if err = rows.Scan(&pid, &rev, &raw); err != nil {
+		var name string
+		if err = rows.Scan(&pid, &rev, &name, &raw); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		p.ID, p.Revision = pid, rev
+		p.ID, p.Revision, p.Name = pid, rev, name
 		// Legacy rows may predate the official configuration validator. Do not
 		// echo invalid URLs or user info, query or fragment back to the panel.
 		u, err := url.Parse(p.BaseURL)

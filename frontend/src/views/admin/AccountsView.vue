@@ -15,6 +15,8 @@
         </div>
         <div class="flex flex-wrap gap-3 text-sm">
           <button class="btn btn-primary" type="button" data-testid="edit-located" :disabled="readingAccount" @click="readLocated(true)">{{ t('common.edit') }}</button>
+          <UpstreamPools v-if="authStore.isAdmin" :groups="located.groups" :direct-account="!!located.extra?.upstream_pool_id && !hasOrigin && !route?.query.group_id"
+            @open="onLocatedPoolOpen" @changed="refreshLocatedOnClose = true" />
           <a v-if="channelLocation(located)" id="located-channel" @click="journey.openTool($event, located.id, 'channel')" class="btn btn-secondary" :href="channelLocation(located)">{{ located.upstream_channel_binding?.channel?.name || t('channelConfig.title') }}</a>
           <a v-if="authStore.isAdmin && toolVisible('/admin/account-quality')" id="located-quality" @click="journey.openTool($event, located.id, 'quality')" class="btn btn-secondary" :href="`/admin/account-quality?account_id=${located.id}`">{{ t('qualityOps.title') }}</a>
         </div>
@@ -56,6 +58,7 @@
             @create="showCreate = true"
           >
             <template #after>
+              <UpstreamPools v-if="authStore.isAdmin" :groups="groups" @open="showUpstreamPools = $event" @changed="reload" />
               <a v-if="authStore.isAdmin && toolVisible('/admin/channel-config')" href="/admin/upstream-channels" class="btn btn-secondary" data-testid="manage-upstream-channels">{{ t('upstreamEntities.manage') }}</a>
               <!-- Auto Refresh Dropdown -->
               <div class="relative" ref="autoRefreshDropdownRef" data-testid="account-auto-refresh">
@@ -661,6 +664,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import UpstreamPools from '@/components/admin/operations/UpstreamPools.vue'
 import { getSupplyAccountImpact, supplyImpactLimit } from '@/api/admin/supplyOverview'
 import { guardRestoreReason, validAccountImpact } from '@/utils/supplyOverview'
 import AccountSupplyImpact from '@/components/admin/account/AccountSupplyImpact.vue'
@@ -813,6 +817,15 @@ const newAPIConfigAccount = ref<Account | null>(null)
 const handleConfigureNewAPIUpstream = (account: Account) => {
   if (authStore.isAdmin && (account.type === 'apikey' || (account.type === 'gateway' && account.credentials?.upstream_kind === 'new_api'))) {
     newAPIConfigAccount.value = account
+  }
+}
+const showUpstreamPools = ref(false)
+let refreshLocatedOnClose = false
+function onLocatedPoolOpen(open: boolean) {
+  showUpstreamPools.value = open
+  if (!open && refreshLocatedOnClose) {
+    refreshLocatedOnClose = false
+    if (locating.value && authStore.isAdmin && located.value) void readLocated(false, true)
   }
 }
 const showCreate = ref(false)
@@ -1770,6 +1783,7 @@ const isAnyModalOpen = computed(() => {
     performanceAccount.value !== null ||
     switchPreview.value !== null ||
     newAPIConfigAccount.value !== null ||
+    showUpstreamPools.value ||
     showCreate.value ||
     showEdit.value ||
     showSync.value ||
@@ -3176,13 +3190,13 @@ const handleClickOutside = (event: MouseEvent) => {
 
 // Resolve the exact account independently of list pagination or saved filters.
 // Refresh the same object and its membership before handing it to the original editor.
-async function readLocated(edit = false) {
+async function readLocated(edit = false, refresh = false) {
   detailRequest?.abort()
   const signal = (detailRequest = new AbortController()).signal
   const id = positiveRouteID(route?.query.account_id), group = positiveRouteID(route?.query.group_id)
   locatingError.value = ''
   readingAccount.value = true
-  if (!edit) { located.value = null; showAccountImpact.value = false }
+  if (!edit && !refresh) { located.value = null; showAccountImpact.value = false }
   try {
     if (!authStore.isAdmin) { locatingError.value = 'forbidden'; return }
     if (!id || (route?.query.group_id !== undefined && !group)) { locatingError.value = 'invalid'; return }
@@ -3202,7 +3216,7 @@ async function readLocated(edit = false) {
       showEdit.value = true
     } else {
       await nextTick()
-      if (!signal.aborted) {
+      if (!signal.aborted && !showUpstreamPools.value) {
         const pos = journey.position()
         const tool = pos?.account === id && !pos.plan && (pos.detail === 'quality' || pos.detail === 'channel') ? pos.detail : ''
         const link = tool ? document.getElementById(`located-${tool}`) : null
@@ -3222,6 +3236,7 @@ async function readLocated(edit = false) {
 }
 
 function enterAccountPage() {
+  refreshLocatedOnClose = false
   detailRequest?.abort()
   performanceAccount.value = null
   showEdit.value = false; edAcc.value = null; located.value = null
