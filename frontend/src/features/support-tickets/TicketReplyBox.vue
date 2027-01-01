@@ -35,7 +35,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SUPPORT_TICKET_DEFAULT_MAX_MESSAGE_CHARS, supportTicketLength } from '@/api/supportTickets'
 import TicketAttachmentPicker, { type TicketAttachmentPickerState } from './TicketAttachmentPicker.vue'
@@ -73,9 +73,11 @@ function submit() {
   if (canSend.value) emit('submit', body.value.trim(), pickerState.value.ids)
 }
 
-// The parent clears the draft after a successful send; the picker follows so
-// the sent images do not linger in the next draft.
-watch(body, (value) => {
-  if (value === '') picker.value?.clear()
-})
+// Removing text is not a send receipt. Only a successful reply binds the files.
+function clearSent() {
+  picker.value?.clear()
+  body.value = ''
+}
+
+defineExpose({ clearSent })
 </script>

@@ -54,6 +54,7 @@
             type="button"
             class="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
             :aria-label="t('supportTickets.attachments.remove')"
+            :disabled="disabled"
             data-testid="ticket-attachment-remove"
             @click="removeItem(item)"
           >
@@ -78,6 +79,7 @@ import {
   uploadTicketAttachment,
   type SupportTicketAttachment,
 } from '@/api/supportTickets'
+import { getStoredUserID } from '@/api/tokenRefresh'
 import { supportTicketErrorMessage } from './supportTickets'
 
 export interface TicketAttachmentPickerState {
@@ -91,6 +93,8 @@ export interface TicketAttachmentPickerState {
 
 interface PickerItem {
   key: number
+  owner: number | null
+  admin: boolean
   file: File
   previewUrl: string
   status: 'uploading' | 'ready' | 'error'
@@ -135,6 +139,7 @@ function isAcceptedImage(file: File): boolean {
 
 /** Adds files from any source: file dialog, clipboard paste or drag & drop. */
 function addFiles(files: Iterable<File>) {
+  if (props.disabled) return
   errorText.value = ''
   for (const file of files) {
     if (!isAcceptedImage(file)) {
@@ -149,39 +154,47 @@ function addFiles(files: Iterable<File>) {
       errorText.value = t('supportTickets.attachments.tooMany', { max: maxPerMessage.value })
       break
     }
-    const item: PickerItem = { key: nextKey++, file, previewUrl: URL.createObjectURL(file), status: 'uploading' }
+    const item: PickerItem = {
+      key: nextKey++, file, previewUrl: URL.createObjectURL(file), status: 'uploading',
+      owner: getStoredUserID(), admin: props.admin,
+    }
     items.value.push(item)
     publish()
-    void upload(item)
+    void upload(items.value[items.value.length - 1])
   }
 }
 
+async function release(item: PickerItem, attachment = item.attachment) {
+  if (!attachment || !item.owner || getStoredUserID() !== item.owner) return
+  // A submitted upload may already be bound. Only the server decides deletion.
+  await deleteTicketAttachment(attachment.id, item.admin).catch(() => {})
+}
+
 async function upload(item: PickerItem) {
-  // Mutate through the reactive array element: writing to the raw object
-  // captured in this closure would not trigger a re-render.
-  const target = items.value.find((candidate) => candidate.key === item.key) ?? item
   try {
-    target.attachment = await uploadTicketAttachment(item.file, props.admin)
-    target.status = 'ready'
+    const attachment = await uploadTicketAttachment(item.file, item.admin)
+    if (!items.value.includes(item)) {
+      // The composer discarded this file while the upload was in flight.
+      await release(item, attachment)
+      return
+    }
+    if (item.owner !== getStoredUserID()) return
+    item.attachment = attachment
+    item.status = 'ready'
   } catch (err) {
-    target.status = 'error'
+    if (!items.value.includes(item) || item.owner !== getStoredUserID()) return
+    item.status = 'error'
     errorText.value = supportTicketErrorMessage(err, t)
   }
   publish()
 }
 
 async function removeItem(item: PickerItem) {
+  if (props.disabled) return
   items.value = items.value.filter((candidate) => candidate.key !== item.key)
   URL.revokeObjectURL(item.previewUrl)
   publish()
-  if (item.attachment) {
-    // Best effort: an unbound upload the user dropped should not linger.
-    try {
-      await deleteTicketAttachment(item.attachment.id, props.admin)
-    } catch {
-      // Already bound or already gone; the server quotas bound leftovers anyway.
-    }
-  }
+  await release(item)
 }
 
 function onPick(event: Event) {
@@ -204,23 +217,31 @@ function onDrop(event: DragEvent) {
   if (files.length) addFiles(files)
 }
 
-/** Clears the strip locally (after a successful send the uploads are bound). */
-function clear() {
-  for (const item of items.value) URL.revokeObjectURL(item.previewUrl)
+function detach() {
+  const previous = items.value
   items.value = []
+  for (const item of previous) URL.revokeObjectURL(item.previewUrl)
   errorText.value = ''
+  return previous
+}
+
+/** After a successful send the uploads belong to the message. */
+function clear() {
+  detach()
   publish()
 }
 
-/** Clears the strip and deletes still-unbound uploads (composer abandoned). */
+/** Drop unsent uploads, without racing a message that is still being sent. */
 async function discard() {
-  const uploaded = items.value.filter((item) => item.attachment)
-  clear()
-  await Promise.allSettled(uploaded.map((item) => deleteTicketAttachment(item.attachment!.id, props.admin)))
+  if (props.disabled) return
+  const previous = detach()
+  publish()
+  await Promise.all(previous.map(item => release(item)))
 }
 
 onBeforeUnmount(() => {
-  for (const item of items.value) URL.revokeObjectURL(item.previewUrl)
+  const previous = detach()
+  if (!props.disabled) for (const item of previous) void release(item)
 })
 
 defineExpose({ addFiles, handlePaste, handleDrop: onDrop, clear, discard })

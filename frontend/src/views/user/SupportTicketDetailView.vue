@@ -53,6 +53,7 @@
         </div>
         <div v-else class="card p-5">
           <TicketReplyBox
+            ref="replyBox"
             v-model="reply"
             :placeholder="t('supportTickets.detail.replyPlaceholder')"
             :sending="busy"
@@ -105,6 +106,7 @@ const loading = ref(false)
 const loadError = ref('')
 const busy = ref(false)
 const reply = ref('')
+const replyBox = ref<InstanceType<typeof TicketReplyBox> | null>(null)
 const confirmClose = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
 
@@ -143,7 +145,8 @@ async function run(action: () => Promise<SupportTicketDetail>, successKey: strin
 }
 
 async function send(body: string, attachmentIds: number[]) {
-  if (await run(() => replyMyTicket(ticketId.value, body, attachmentIds), 'supportTickets.detail.sent')) reply.value = ''
+  const composer = replyBox.value
+  if (await run(() => replyMyTicket(ticketId.value, body, attachmentIds), 'supportTickets.detail.sent') && composer === replyBox.value) composer?.clearSent()
 }
 
 async function close() {
@@ -160,6 +163,7 @@ function poll() {
 }
 
 watch(ticketId, () => {
+  reply.value = ''
   detail.value = null
   load()
 })

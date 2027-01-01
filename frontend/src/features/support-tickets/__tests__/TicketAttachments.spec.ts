@@ -6,6 +6,7 @@ import TicketReplyBox from '../TicketReplyBox.vue'
 import type { SupportTicketAttachment } from '@/api/supportTickets'
 
 const mocks = vi.hoisted(() => ({
+  owner: vi.fn(),
   upload: vi.fn(),
   remove: vi.fn(),
   fetchBlob: vi.fn(),
@@ -16,6 +17,7 @@ vi.mock('vue-i18n', async () => ({
   ...(await vi.importActual<typeof import('vue-i18n')>('vue-i18n')),
   useI18n: () => ({ t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key) }),
 }))
+vi.mock('@/api/tokenRefresh', () => ({ getStoredUserID: mocks.owner }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: mocks.success, showError: mocks.error }) }))
 vi.mock('@/api/supportTickets', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/supportTickets')>()),
@@ -30,8 +32,16 @@ const uploaded = (id: number): SupportTicketAttachment => ({
   url: `/api/v1/support-tickets/attachments/${id}`, created_at: '2026-10-07T06:00:00Z',
 })
 
+function pendingUpload() {
+  let resolve!: (attachment: SupportTicketAttachment) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<SupportTicketAttachment>((ok, fail) => { resolve = ok; reject = fail })
+  return { promise, resolve, reject }
+}
+
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
+  mocks.owner.mockReturnValue(1)
   mocks.remove.mockResolvedValue(undefined)
   let counter = 0
   URL.createObjectURL = vi.fn(() => `blob:mock-${++counter}`)
@@ -99,6 +109,71 @@ describe('ticket attachment picker', () => {
     expect(wrapper.emitted('change')?.at(-1)).toEqual([{ ids: [], pending: false, failed: false }])
   })
 
+  it.each(['remove', 'discard', 'unmount'])('reclaims a late upload once after %s without updating a new draft', async action => {
+    const pending = pendingUpload()
+    mocks.upload.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(uploaded(8))
+    const w = mount(TicketAttachmentPicker, { props: { admin: true } })
+    const vm = w.vm as unknown as { addFiles(files: File[]): void; discard(): Promise<void> }
+    vm.addFiles([pngFile()])
+    await w.vm.$nextTick()
+    if (action === 'remove') await w.get('[data-testid="ticket-attachment-remove"]').trigger('click')
+    else if (action === 'discard') await vm.discard()
+    else w.unmount()
+    if (action !== 'unmount') {
+      vm.addFiles([pngFile('second.png')])
+      await flushPromises()
+    }
+    const changes = w.emitted('change')?.length
+    pending.resolve(uploaded(7))
+    await flushPromises()
+    expect(mocks.remove).toHaveBeenCalledTimes(1)
+    expect(mocks.remove).toHaveBeenCalledWith(7, true)
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(w.emitted('change')?.length).toBe(changes)
+    if (action !== 'unmount') expect(w.emitted('change')?.at(-1)).toEqual([{ ids: [8], pending: false, failed: false }])
+  })
+
+  it('ignores a discarded upload error and never deletes under a replacement login', async () => {
+    const first = pendingUpload()
+    const second = pendingUpload()
+    mocks.upload.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const w = mount(TicketAttachmentPicker)
+    const vm = w.vm as unknown as { addFiles(files: File[]): void; discard(): Promise<void> }
+    vm.addFiles([pngFile(), pngFile()]); await vm.discard()
+    first.reject(new Error('late error')); await flushPromises()
+    expect(w.find('[data-testid="ticket-attachment-error"]').exists()).toBe(false)
+    mocks.owner.mockReturnValue(2)
+    second.resolve(uploaded(9)); await flushPromises()
+    expect(mocks.remove).not.toHaveBeenCalled()
+  })
+
+  it('protects images being sent from removal, drop and unmount cleanup', async () => {
+    mocks.upload.mockResolvedValueOnce(uploaded(10))
+    const w = mount(TicketAttachmentPicker)
+    const vm = w.vm as unknown as { addFiles(files: File[]): void }
+    vm.addFiles([pngFile()]); await flushPromises()
+    await w.setProps({ disabled: true })
+    await w.get('[data-testid="ticket-attachment-remove"]').trigger('click')
+    vm.addFiles([pngFile()])
+    w.unmount(); await flushPromises()
+    expect(mocks.remove).not.toHaveBeenCalled()
+    expect(mocks.upload).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not confuse erasing reply text with a successful send', async () => {
+    mocks.upload.mockResolvedValueOnce(uploaded(21))
+    const w = mount(TicketReplyBox, { props: { modelValue: 'reply', placeholder: 'p' } })
+    const picker = w.getComponent(TicketAttachmentPicker)
+    ;(picker.vm as unknown as { addFiles(files: File[]): void }).addFiles([pngFile()])
+    await flushPromises()
+    await w.setProps({ modelValue: '' })
+    expect(w.find('[data-status="ready"]').exists()).toBe(true)
+    expect(mocks.remove).not.toHaveBeenCalled()
+    w.unmount(); await flushPromises()
+    expect(mocks.remove).toHaveBeenCalledTimes(1)
+    expect(mocks.remove).toHaveBeenCalledWith(21, false)
+  })
+
   it('blocks sending while an upload is in flight or failed', async () => {
     let resolveUpload: (value: SupportTicketAttachment) => void = () => {}
     mocks.upload.mockImplementation(() => new Promise<SupportTicketAttachment>((resolve) => { resolveUpload = resolve }))
@@ -114,6 +189,11 @@ describe('ticket attachment picker', () => {
     expect(wrapper.get('[data-testid="ticket-reply-send"]').attributes('disabled')).toBeUndefined()
     await wrapper.get('form').trigger('submit')
     expect(wrapper.emitted('submit')).toEqual([['hello', [9]]])
+    wrapper.vm.clearSent()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ticket-attachment-item"]').exists()).toBe(false)
+    wrapper.unmount()
+    expect(mocks.remove).not.toHaveBeenCalled()
   })
 })
 

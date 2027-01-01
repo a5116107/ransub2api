@@ -1,5 +1,5 @@
 <template>
-  <BaseDialog :show="show" :title="t('supportTickets.form.title')" width="normal" @close="emit('close')">
+  <BaseDialog :show="show" :title="t('supportTickets.form.title')" width="normal" :close-on-escape="!submitting" :show-close-button="!submitting" @close="emit('close')">
     <form id="support-ticket-create-form" class="space-y-4" data-testid="ticket-create-form" @submit.prevent="submit" @drop.prevent="picker?.handleDrop($event)">
       <p
         v-if="summary?.notice"
@@ -63,7 +63,7 @@
     </form>
     <template #footer>
       <div class="flex justify-end gap-2">
-        <button type="button" class="btn btn-secondary" @click="emit('close')">{{ t('common.cancel') }}</button>
+        <button type="button" class="btn btn-secondary" :disabled="submitting" @click="emit('close')">{{ t('common.cancel') }}</button>
         <button type="submit" form="support-ticket-create-form" class="btn btn-primary" :disabled="!canSubmit" data-testid="ticket-submit">
           {{ submitting ? t('supportTickets.form.submitting') : t('supportTickets.form.submit') }}
         </button>

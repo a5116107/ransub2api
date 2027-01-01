@@ -39,6 +39,7 @@
           </div>
           <div v-else class="card p-5">
             <TicketReplyBox
+              ref="replyBox"
               v-model="reply"
               :placeholder="t('supportTickets.detail.adminReplyPlaceholder')"
               :sending="busy"
@@ -258,6 +259,7 @@ const loading = ref(false)
 const loadError = ref('')
 const busy = ref(false)
 const reply = ref('')
+const replyBox = ref<InstanceType<typeof TicketReplyBox> | null>(null)
 const replyStatus = ref<SupportTicketReplyStatus>('replied')
 const confirmDelete = ref(false)
 const confirmBan = ref(false)
@@ -320,8 +322,9 @@ async function run(action: () => Promise<SupportTicketDetail>, successKey: strin
 }
 
 async function send(body: string, attachmentIds: number[]) {
-  if (await run(() => replyTicket(ticketId.value, body, replyStatus.value, attachmentIds), 'supportTickets.detail.sent')) {
-    reply.value = ''
+  const composer = replyBox.value
+  if (await run(() => replyTicket(ticketId.value, body, replyStatus.value, attachmentIds), 'supportTickets.detail.sent') && composer === replyBox.value) {
+    composer?.clearSent()
     replyStatus.value = 'replied'
   }
 }
@@ -415,6 +418,8 @@ function poll() {
 }
 
 watch(ticketId, () => {
+  reply.value = ''
+  replyStatus.value = 'replied'
   detail.value = null
   load()
 })
