@@ -5,12 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/Wei-Shaw/sub2api/internal/regional/video"
 	"reflect"
-	"sort"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
+	"github.com/Wei-Shaw/sub2api/internal/regional/video"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -338,12 +336,8 @@ func (s *httpUpstreamService) finishRegionalAsyncVideoKeyRelease(ctx context.Con
 	if !record.Fenced {
 		return false, service.ErrUpstreamKeyLease
 	}
-	resources := append([]service.PersistentUpstreamKeyResource(nil), record.Lease.Resources...)
-	sort.Slice(resources, func(i, j int) bool { return resources[i].ResourceID < resources[j].ResourceID })
-	for _, resource := range resources {
-		if err := store.releaseTx(ctx, tx, slots.Resource{Kind: "upstream_key", ID: resource.ResourceID, Fingerprint: resource.Fingerprint}, record.Member); err != nil {
-			return false, err
-		}
+	if err := store.releaseMediaKeyTx(ctx, tx, record.Lease); err != nil {
+		return false, err
 	}
 	if store.hasAsyncVideoDirectory() && record.State == asyncVideoLeaseStateBound {
 		ownerJSON, err := json.Marshal(record.Owner)

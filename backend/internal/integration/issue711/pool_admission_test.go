@@ -130,6 +130,157 @@ func (c *ordinaryReplyLost) AcquireAccountSlot(ctx context.Context, id int64, li
 	return false, context.DeadlineExceeded
 }
 
+func TestIssue711RegionalPoolDrainBeforeAdmission(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	eastDB := f.driver[1].DB()
+	f.db.SetMaxOpenConns(1)
+	eastDB.SetMaxOpenConns(1)
+	west, east := repository.NewRegionalSlotAuthority(f.db), repository.NewRegionalSlotAuthority(eastDB)
+	a, b, c := f.ids[0], f.ids[1], f.ids[2]
+	var pool int64
+	require.NoError(t, f.db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('pool-drain',
+ jsonb_build_object('concurrency',2,'lines',jsonb_build_array(jsonb_build_object('account_id',$1::bigint),
+ jsonb_build_object('account_id',$2::bigint),jsonb_build_object('account_id',$3::bigint)))) RETURNING id`, a, b, c).Scan(&pool))
+	bind := func(t *testing.T, id int64) {
+		t.Helper()
+		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=3,extra=jsonb_build_object('upstream_pool_id',$2::bigint,'upstream_pool_concurrency',2) WHERE id=$1`, id, pool)
+		require.NoError(t, err)
+	}
+	// A refused attempt must not consume either budget or retire its request ID.
+	tryPool := func(t *testing.T, id int64, want bool) {
+		t.Helper()
+		request := fmt.Sprintf("drain-%d", id)
+		ok, err := east.AcquirePooledAccount(ctx, id, pool, request, 3)
+		require.NoError(t, err)
+		if ok {
+			require.NoError(t, east.Release(ctx, slots.Resource{Kind: "account", ID: id}, request))
+		} else {
+			var exists bool
+			require.NoError(t, eastDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM regional_primary_slots WHERE request_id=$1)`, request).Scan(&exists))
+			require.False(t, exists)
+		}
+		require.Equal(t, want, ok, "pool admission for account %d", id)
+		var used int
+		require.NoError(t, eastDB.QueryRowContext(ctx, `SELECT primary_used FROM regional_slot_budgets WHERE kind='account' AND resource_id=$1`, id).Scan(&used))
+		require.Zero(t, used)
+		counts, err := east.CountUpstreamPools(ctx, []int64{pool})
+		require.NoError(t, err)
+		require.Zero(t, counts[pool])
+	}
+	t.Run("unmetered Live owns only the current attached account", func(t *testing.T) {
+		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=0 WHERE id IN ($1,$2)`, a, b)
+		require.NoError(t, err)
+		cache, err := repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(f.redis[0], 15, 30), west, nil)
+		require.NoError(t, err)
+		transfer := cache.(service.LiveLeaseTransferCache)
+		live := cache.(service.LiveConcurrencyCache)
+		r := service.LiveLeaseTransferRequest{AccountID: a, UserID: a, APIKeyID: a, LeaseID: "pool-live-drain"}
+		ok, err := transfer.AcquireLiveLeaseTransferring(ctx, r, nil)
+		require.NoError(t, err)
+		require.True(t, ok)
+		_, err = f.db.ExecContext(ctx, `UPDATE regional_live_handoffs SET identity=jsonb_set(identity,'{_user_stats_expires_at}','0') WHERE lease_id=$1`, r.LeaseID)
+		require.NoError(t, err)
+		bind(t, a)
+		// A Live writer may already hold this row while waiting for the budget.
+		// Reading ownership must not take the locks in the opposite order.
+		tx, err := f.db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, `SELECT lease_id FROM regional_live_handoffs WHERE lease_id=$1 FOR UPDATE`, r.LeaseID)
+		require.NoError(t, err)
+		tryPool(t, a, false)
+		require.NoError(t, tx.Rollback())
+		next := r
+		next.AccountID = b
+		ok, err = transfer.MigrateLiveLeaseAccount(ctx, next)
+		require.ErrorIs(t, err, service.ErrLiveLeaseSourceLost, "migration must identify the previous account")
+		require.False(t, ok)
+		for range 2 {
+			require.NoError(t, transfer.ReleaseLiveLeaseAccount(ctx, a, r.LeaseID))
+		}
+		ok, err = live.RefreshLiveLease(ctx, a, a, a, r.LeaseID)
+		require.NoError(t, err)
+		require.False(t, ok)
+		ok, err = transfer.AcquireLiveLeaseTransferring(ctx, r, nil)
+		require.ErrorIs(t, err, service.ErrLiveLeaseTransferFenced)
+		require.False(t, ok)
+		tryPool(t, a, true)
+		next.ReplacedAccountID = a
+		ok, err = transfer.MigrateLiveLeaseAccount(ctx, next)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.ErrorIs(t, transfer.ReleaseLiveLeaseAccount(ctx, a, r.LeaseID), slots.ErrConflict)
+		require.ErrorIs(t, transfer.AbortLiveLeaseTransfer(ctx, r), slots.ErrConflict, "stale abort must not close B")
+		bind(t, b)
+		tryPool(t, b, false)
+		ok, err = live.RefreshLiveLease(ctx, b, a, a, r.LeaseID)
+		require.NoError(t, err)
+		require.True(t, ok)
+		media := cache.(service.LiveMediaFinalizer)
+		call := &service.LiveCallRecord{MediaAuthority: media.LiveMediaAuthority(), AccountID: b, UserID: a, APIKeyID: a, LeaseID: r.LeaseID}
+		// Fail the first SQL release on a real handoff lock. No ownership
+		// may disappear on timeout, including after the statistics expired.
+		lock, err := eastDB.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = lock.Rollback() }()
+		_, err = lock.ExecContext(ctx, `SELECT 1 FROM regional_live_handoffs WHERE lease_id=$1 FOR UPDATE`, r.LeaseID)
+		require.NoError(t, err)
+		short, stop := context.WithTimeout(ctx, 150*time.Millisecond)
+		defer stop()
+		require.Error(t, media.FinishLiveMedia(short, call, false))
+		require.ErrorIs(t, short.Err(), context.DeadlineExceeded)
+		require.NoError(t, lock.Rollback())
+		tryPool(t, b, false)
+		require.NoError(t, media.FinishLiveMedia(ctx, call, false))
+		ok, err = live.RefreshLiveLease(ctx, b, a, a, r.LeaseID)
+		require.NoError(t, err)
+		require.False(t, ok, "local lease must close even when remote media is unknown")
+		require.NoError(t, live.ReleaseLiveLease(ctx, b, a, a, r.LeaseID))
+		tryPool(t, b, false)
+		require.NoError(t, media.FinishLiveMedia(ctx, call, true))
+		require.NoError(t, media.FinishLiveMedia(ctx, call, false))
+		tryPool(t, b, true)
+	})
+	t.Run("region must return the whole grant at the exact revision", func(t *testing.T) {
+		_, err := f.db.ExecContext(ctx, `UPDATE accounts SET concurrency=3 WHERE id=$1`, c)
+		require.NoError(t, err)
+		var now time.Time
+		require.NoError(t, f.db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now))
+		g := slots.Grant{Resource: slots.Resource{Kind: "account", ID: c}, LeaseID: "pool-grant-drain", Region: "east", Revision: 1, Slots: 2, IssuedAt: now, ExpiresAt: now.Add(time.Second)}
+		local := &slots.Local{DB: eastDB, Region: g.Region}
+		require.NoError(t, west.Issue(ctx, g))
+		require.NoError(t, local.Install(ctx, g))
+		for _, request := range []string{"one", "two"} {
+			ok, err := local.Acquire(ctx, g.LeaseID, request)
+			require.NoError(t, err)
+			require.True(t, ok)
+		}
+		bind(t, c)
+		require.NoError(t, local.Release(ctx, g.LeaseID, "one"))
+		tryPool(t, c, false)
+		require.NoError(t, west.BeginDrain(ctx, g.Region, g.LeaseID))
+		require.NoError(t, local.Drain(ctx, g.LeaseID))
+		require.Eventually(t, func() bool {
+			var expired bool
+			return f.db.QueryRowContext(ctx, `SELECT clock_timestamp()>=expires_at FROM regional_slot_grants WHERE lease_id=$1`, g.LeaseID).Scan(&expired) == nil && expired
+		}, 3*time.Second, 20*time.Millisecond)
+		_, err = local.Close(ctx, g.LeaseID)
+		require.ErrorIs(t, err, slots.ErrUnavailable)
+		tryPool(t, c, false)
+		require.NoError(t, local.Release(ctx, g.LeaseID, "two"))
+		receipt, err := local.Close(ctx, g.LeaseID)
+		require.NoError(t, err)
+		wrong := receipt
+		wrong.Revision++
+		require.ErrorIs(t, west.Close(ctx, g.Region, wrong), slots.ErrConflict)
+		tryPool(t, c, false)
+		require.NoError(t, west.Close(ctx, g.Region, receipt))
+		tryPool(t, c, true)
+	})
+}
+
 func TestIssue711RegionalSharedPoolCapacity(t *testing.T) {
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

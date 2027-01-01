@@ -20,6 +20,8 @@ func TestEmbeddedMigrationsExecutionMode(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			content, err := migrations.FS.ReadFile(name)
 			require.NoError(t, err)
+			// Git normalizes SQL to LF; go:embed reads the working tree verbatim.
+			require.False(t, strings.ContainsRune(string(content), '\r'), "use LF before building: embedded migration checksum must match Git")
 			nonTx, err := validateMigrationExecutionMode(name, string(content))
 			require.NoError(t, err)
 			require.Equal(t, strings.HasSuffix(name, nonTransactionalMigrationSuffix), nonTx)

@@ -22,8 +22,14 @@ func liveMembers(r service.LiveLeaseTransferRequest) []regionalLiveMember {
 	return []regionalLiveMember{{slots.Resource{Kind: "account", ID: r.AccountID}, r.AccountRequestID, r.AccountMax > 0}, {slots.Resource{Kind: "api_key", ID: r.APIKeyID}, r.KeyRequestID, r.APIKeyMax > 0}, {slots.Resource{Kind: "user", ID: r.UserID}, r.UserRequestID, r.UserMax > 0}}
 }
 
+// An account-only release leaves the joint Key/user lease active. Keep the
+// last identity for final cleanup, but never acknowledge the old account again.
+// Legacy handoffs have no marker and still own their account until drained.
+const readRegionalLive = `SELECT identity, CASE WHEN state='active' AND identity->'_account_released'='true'::jsonb
+ THEN 'detached' ELSE state END FROM regional_live_handoffs WHERE region_id=$1 AND lease_id=$2`
+
 // All multi-resource mutations lock the handoff first, then sorted budgets.
-func (c *regionalConcurrencyCache) lockLive(ctx context.Context, tx *sql.Tx, r service.LiveLeaseTransferRequest) (service.LiveLeaseTransferRequest, string, error) {
+func (c *regionalConcurrencyCache) lockLive(ctx context.Context, tx *sql.Tx, r service.LiveLeaseTransferRequest, create bool) (service.LiveLeaseTransferRequest, string, error) {
 	var old service.LiveLeaseTransferRequest
 	if r.LeaseID == "" || len(r.LeaseID) > 120 || r.AccountID <= 0 || r.UserID <= 0 || r.APIKeyID <= 0 || r.AccountMax < 0 || r.UserMax < 0 || r.APIKeyMax < 0 {
 		return old, "", errors.New("invalid regional Live identity")
@@ -38,8 +44,8 @@ func (c *regionalConcurrencyCache) lockLive(ctx context.Context, tx *sql.Tx, r s
 	}
 	var state string
 	var data []byte
-	err = tx.QueryRowContext(ctx, "SELECT identity,state FROM regional_live_handoffs WHERE region_id=$1 AND lease_id=$2 FOR UPDATE", c.region(), r.LeaseID).Scan(&data, &state)
-	if errors.Is(err, sql.ErrNoRows) {
+	err = tx.QueryRowContext(ctx, readRegionalLive+" FOR UPDATE", c.region(), r.LeaseID).Scan(&data, &state)
+	if create && errors.Is(err, sql.ErrNoRows) {
 		_, err = tx.ExecContext(ctx, `INSERT INTO regional_live_handoffs(region_id,lease_id,identity,state)
 VALUES($1,$2,$3::jsonb || jsonb_build_object('_user_stats_expires_at',extract(epoch FROM clock_timestamp())+$4),'active')`, c.region(), r.LeaseID, string(raw), liveLeaseTTLSeconds)
 		old = r
@@ -117,12 +123,27 @@ func (c *regionalConcurrencyCache) MigrateLiveLeaseAccount(ctx context.Context, 
 }
 
 // Use the handoff transaction after locking the budgets, never a nested
-// connection. Local subscribers use only their signed scheduler snapshot.
+// connection. Local permission comes only from the signed snapshot.
 func (c *regionalConcurrencyCache) checkLiveAccount(ctx context.Context, tx *sql.Tx, id int64, selectedMax int) error {
 	if c.primary == nil {
+		// A co-located pool reservation can veto a stale snapshot, never grant
+		// eligibility. Separate databases still require fleet-wide draining.
+		draining, err := slots.AccountPoolDraining(ctx, tx, id, 0)
+		if err != nil {
+			return err
+		}
+		if draining {
+			return service.ErrLiveAccountIneligible
+		}
 		return service.RecheckLiveTransferAccount(ctx, id, selectedMax)
 	}
-	currentMax, err := c.primary.Limit(ctx, tx, slots.Resource{Kind: "account", ID: id})
+	var currentMax int
+	var err error
+	if c.primary.AccountAdmission != nil {
+		currentMax, err = independentAccountLimit(ctx, tx, id)
+	} else {
+		currentMax, err = c.primary.Limit(ctx, tx, slots.Resource{Kind: "account", ID: id})
+	}
 	if errors.Is(err, errRegionalPoolBinding) || errors.Is(err, errRegionalAccountPaused) || errors.Is(err, sql.ErrNoRows) || (err == nil && selectedMax <= 0 && currentMax > 0) {
 		return service.ErrLiveAccountIneligible
 	}
@@ -188,11 +209,11 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	old, state, err := c.lockLive(ctx, tx, r)
+	old, state, err := c.lockLive(ctx, tx, r, true)
 	if err != nil {
 		return false, err
 	}
-	if state == "aborted" || state == "closed" {
+	if state == "aborted" || state == "closed" || (state == "detached" && (!migrate || r.AccountID == old.AccountID)) {
 		return false, service.ErrLiveLeaseTransferFenced
 	}
 	if migrate && state != "new" {
@@ -207,25 +228,18 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 		return true, tx.Commit()
 	}
 	if migrate {
-		if state == "new" || old.UserID != r.UserID || old.APIKeyID != r.APIKeyID || (r.ReplacedAccountID != 0 && old.AccountID != r.ReplacedAccountID) {
+		// Account-only release does not erase the previous owner. Using zero
+		// here would make different retry gaps indistinguishable.
+		if state == "new" || old.UserID != r.UserID || old.APIKeyID != r.APIKeyID || r.ReplacedAccountID != old.AccountID || r.AccountID == old.AccountID {
 			return false, service.ErrLiveLeaseSourceLost
 		}
-		if r.ReplacedAccountID == 0 && old.AccountMax > 0 {
-			var held bool
-			if c.primary != nil {
-				err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM regional_primary_slots WHERE kind='account' AND resource_id=$1 AND request_id=$2 AND NOT released AND upstream_pool_id IS NULL)", old.AccountID, "live:"+r.LeaseID).Scan(&held)
-			} else {
-				err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM regional_local_slots WHERE kind='account' AND resource_id=$1 AND request_id=$2 AND NOT released)", old.AccountID, "live:"+r.LeaseID).Scan(&held)
-			}
-			if err != nil {
-				return false, err
-			}
-			if held {
-				return false, service.ErrLiveLeaseSourceLost
-			}
-		}
-	} else if state != "new" {
+	} else if state != "new" || r.ReplacedAccountID != 0 {
 		return false, slots.ErrConflict
+	}
+	if state == "detached" {
+		if err := c.clearDetachedLive(ctx, tx, old); err != nil {
+			return false, err
+		}
 	}
 	grants, err := c.lockLiveGrants(ctx, tx, r, migrate)
 	if err != nil {
@@ -238,6 +252,8 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 		if err = c.moveLiveMember(ctx, tx, liveMembers(r)[0], "live:"+r.LeaseID); err != nil {
 			return false, err
 		}
+		// Reconcile the old metered seat even after account-only release.
+		// This is idempotent and locks its grant before the final recheck.
 		if old.AccountMax > 0 {
 			if err = c.releaseTx(ctx, tx, slots.Resource{Kind: "account", ID: old.AccountID}, "live:"+r.LeaseID); err != nil {
 				return false, err
@@ -259,9 +275,9 @@ func (c *regionalConcurrencyCache) transferLive(ctx context.Context, r service.L
 	}
 	// Preserve the original statistics deadline on migration. A retry or a new
 	// account must not revive expired statistics or manufacture a new proof.
-	if _, err = tx.ExecContext(ctx, `UPDATE regional_live_handoffs SET identity=$3::jsonb ||
+	if err = checkLiveMediaWrite(tx.ExecContext(ctx, `UPDATE regional_live_handoffs SET identity=$3::jsonb ||
 jsonb_build_object('_user_stats_expires_at',identity->'_user_stats_expires_at')
-WHERE region_id=$1 AND lease_id=$2`, c.region(), r.LeaseID, string(raw)); err != nil {
+WHERE region_id=$1 AND lease_id=$2 AND NOT (identity ? '_media_key')`, c.region(), r.LeaseID, string(raw))); err != nil {
 		return false, err
 	}
 	// Grant rows are locked, but expiry and signed snapshots can change
@@ -294,7 +310,7 @@ func (c *regionalConcurrencyCache) AcquireLiveLease(ctx context.Context, a int64
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	old, state, err := c.lockLive(ctx, tx, r)
+	old, state, err := c.lockLive(ctx, tx, r, true)
 	if err != nil {
 		return false, err
 	}
@@ -324,7 +340,7 @@ func (c *regionalConcurrencyCache) AcquireLiveLease(ctx context.Context, a int64
 func (c *regionalConcurrencyCache) RefreshLiveLease(ctx context.Context, a, u, k int64, id string) (bool, error) {
 	var raw []byte
 	var state string
-	err := c.database().QueryRowContext(ctx, "SELECT identity,state FROM regional_live_handoffs WHERE region_id=$1 AND lease_id=$2", c.region(), id).Scan(&raw, &state)
+	err := c.database().QueryRowContext(ctx, readRegionalLive, c.region(), id).Scan(&raw, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -344,13 +360,34 @@ func (c *regionalConcurrencyCache) RefreshLiveLease(ctx context.Context, a, u, k
 	}
 	return held, nil
 }
-func (c *regionalConcurrencyCache) finishLive(ctx context.Context, r service.LiveLeaseTransferRequest, abort bool, accountOnly bool) error {
+
+type liveFinish uint8
+
+const (
+	liveRelease liveFinish = iota
+	liveDetach
+	liveAbort
+	liveMediaFinish
+	liveMediaReject
+	liveMediaReplay
+)
+
+func (c *regionalConcurrencyCache) finishLive(ctx context.Context, r service.LiveLeaseTransferRequest, action liveFinish) error {
+	abort, accountOnly := action == liveAbort, action == liveDetach || action == liveMediaReject
 	tx, err := c.database().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	old, state, err := c.lockLive(ctx, tx, r)
+	replay := action == liveMediaReplay
+	if replay {
+		action = liveMediaFinish
+		// Bound each lock wait, not normal work (such as releasing several keys).
+		if _, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout = '150ms'`); err != nil {
+			return err
+		}
+	}
+	old, state, err := c.lockLive(ctx, tx, r, abort)
 	if err != nil {
 		return err
 	}
@@ -371,14 +408,29 @@ func (c *regionalConcurrencyCache) finishLive(ctx context.Context, r service.Liv
 		}
 		return nil
 	}
-	if state == "closed" || state == "aborted" {
-		return commit()
-	}
-	if accountOnly && old.AccountID != r.AccountID {
+	// Recheck after lockLive: a migration may have won after loadLive.
+	// An abort must also clean up an uncertain transfer's original owner.
+	if old.AccountID != r.AccountID && !(abort && r.ReplacedAccountID == old.AccountID) {
 		return slots.ErrConflict
 	}
+	if action == liveMediaFinish || action == liveMediaReject {
+		if state != "active" && !(state == "closed" && !accountOnly) && !(state == "detached" && replay) {
+			return slots.ErrConflict
+		}
+		if err := c.consumeLiveReceipt(ctx, tx, r, state, accountOnly); err != nil {
+			return err
+		}
+	}
+	if state == "closed" || state == "aborted" || (accountOnly && state == "detached") {
+		return commit()
+	}
+	if state == "detached" && !replay {
+		if err := c.clearDetachedLive(ctx, tx, old); err != nil {
+			return err
+		}
+	}
 	for _, m := range liveMembers(old) {
-		if accountOnly && m.Resource.Kind != "account" {
+		if (accountOnly && m.Resource.Kind != "account") || (state == "detached" && m.Resource.Kind == "account") {
 			continue
 		}
 		if m.Limited {
@@ -396,19 +448,33 @@ func (c *regionalConcurrencyCache) finishLive(ctx context.Context, r service.Liv
 			}
 		}
 	}
-	if !accountOnly {
+	if accountOnly {
+		err = checkLiveMediaWrite(tx.ExecContext(ctx, `UPDATE regional_live_handoffs SET identity=jsonb_set(identity-'_media_key','{_account_released}','true')
+ WHERE region_id=$1 AND lease_id=$2 AND ($3 OR NOT (identity ? '_media_key'))`, c.region(), r.LeaseID, action == liveMediaReject))
+		if err != nil {
+			return err
+		}
+		// Also cover a process exit after single-account release but before
+		// the next selection. The old owner is removed atomically on migrate.
+		_, err = tx.ExecContext(ctx, `INSERT INTO regional_live_media_receipts
+ (region_id,lease_id,account_id,user_id,api_key_id,confirmed,retry_at)
+ VALUES($1,$2,$3,$4,$5,true,clock_timestamp()+make_interval(secs=>$6))`,
+			c.region(), old.LeaseID, old.AccountID, old.UserID, old.APIKeyID, liveLeaseTTLSeconds)
+	} else if action != liveMediaFinish {
 		next := "closed"
 		if abort {
 			next = "aborted"
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE regional_live_handoffs SET state=$3 WHERE region_id=$1 AND lease_id=$2", c.region(), r.LeaseID, next); err != nil {
-			return err
-		}
+		err = checkLiveMediaWrite(tx.ExecContext(ctx, `UPDATE regional_live_handoffs SET state=$3
+ WHERE region_id=$1 AND lease_id=$2 AND NOT (identity ? '_media_key')`, c.region(), r.LeaseID, next))
+	}
+	if err != nil {
+		return err
 	}
 	return commit()
 }
 func (c *regionalConcurrencyCache) AbortLiveLeaseTransfer(ctx context.Context, r service.LiveLeaseTransferRequest) error {
-	return c.finishLive(ctx, r, true, false)
+	return c.finishLive(ctx, r, liveAbort)
 }
 func (c *regionalConcurrencyCache) loadLive(ctx context.Context, id string) (service.LiveLeaseTransferRequest, error) {
 	var r service.LiveLeaseTransferRequest
@@ -431,7 +497,7 @@ func (c *regionalConcurrencyCache) ReleaseLiveLease(ctx context.Context, a, u, k
 	if r.AccountID != a || r.UserID != u || r.APIKeyID != k {
 		return slots.ErrConflict
 	}
-	return c.finishLive(ctx, r, false, false)
+	return c.finishLive(ctx, r, liveRelease)
 }
 func (c *regionalConcurrencyCache) ReleaseLiveLeaseAccount(ctx context.Context, a int64, id string) error {
 	r, err := c.loadLive(ctx, id)
@@ -441,8 +507,9 @@ func (c *regionalConcurrencyCache) ReleaseLiveLeaseAccount(ctx context.Context, 
 	if r.AccountID != a {
 		return slots.ErrConflict
 	}
-	return c.finishLive(ctx, r, false, true)
+	return c.finishLive(ctx, r, liveDetach)
 }
 
+var _ service.LiveMediaFinalizer = (*regionalConcurrencyCache)(nil)
 var _ service.LiveConcurrencyCache = (*regionalConcurrencyCache)(nil)
 var _ service.LiveLeaseTransferCache = (*regionalConcurrencyCache)(nil)

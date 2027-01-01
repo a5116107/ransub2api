@@ -566,6 +566,7 @@ func (c *gatewayCache) SaveLiveCall(ctx context.Context, record *service.LiveCal
 		"group_id":           record.GroupID,
 		"subscription_id":    record.SubscriptionID,
 		"lease_id":           record.LeaseID,
+		"media_authority":    record.MediaAuthority,
 		"model":              record.Model,
 		"created_at":         record.CreatedAt.UnixMilli(),
 		"expires_at":         record.ExpiresAt.UnixMilli(),
@@ -615,6 +616,7 @@ func (c *gatewayCache) GetLiveCall(ctx context.Context, callHash string) (*servi
 		GroupID:               parseInt("group_id"),
 		SubscriptionID:        parseInt("subscription_id"),
 		LeaseID:               values["lease_id"],
+		MediaAuthority:        values["media_authority"],
 		Model:                 values["model"],
 		CreatedAt:             createdAt,
 		ExpiresAt:             expiresAt,
@@ -633,12 +635,17 @@ func (c *gatewayCache) ClaimLiveController(ctx context.Context, callHash, contro
 	return result == 1, err
 }
 
-func (c *gatewayCache) GetLiveController(ctx context.Context, callHash string) (string, error) {
-	value, err := c.rdb.HGet(ctx, liveCallKey(callHash), "controller").Result()
-	if err == redis.Nil {
-		return "", service.ErrLiveCallNotFound
+func (c *gatewayCache) GetLiveController(ctx context.Context, callHash string) (string, string, error) {
+	values, err := c.rdb.HMGet(ctx, liveCallKey(callHash), "controller", "controller_owner").Result()
+	if err != nil {
+		return "", "", err
 	}
-	return value, err
+	controller, ok := values[0].(string)
+	if !ok {
+		return "", "", service.ErrLiveCallNotFound
+	}
+	owner, _ := values[1].(string)
+	return controller, owner, nil
 }
 
 func (c *gatewayCache) ReleaseLiveController(ctx context.Context, callHash, owner string) (bool, error) {

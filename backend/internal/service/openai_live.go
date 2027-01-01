@@ -145,8 +145,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 	}
 
 	excluded := make(map[int64]struct{})
-	// Live 按通话时长计费，不属于 token 利润门的语义范围：显式豁免，避免
-	// 防御性装门按文本 D 过滤 Live 账号池且门与计费时刻不同源。
+	// Live 仅记录时长和零金额用量，不按文本 token 计价。
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
 	if snapshot := s.schedulerSnapshot; snapshot != nil && snapshot.localSnapshotReader != nil {
 		check := liveAccountRecheck(func(ctx context.Context, id int64, selectedMax int) error {
@@ -177,20 +176,18 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 	}
 	var lastErr error
 	// joint tracks the Key/user Live members that survive across SDP retry
-	// attempts: accountID is the account member currently held (0 after it was
-	// released for a failover selection). The Key and user members are never
-	// released or re-queued between attempts.
+	// attempts. Retain the last account identity even after account-only
+	// release: a delayed migration must not take over a later retry.
 	type liveJointLease struct {
-		leaseID        string
-		accountID      int64
-		ownerAccountID int64 // last transferred identity, retained after account-only release
+		leaseID   string
+		accountID int64
 	}
 	var joint liveJointLease
 	releaseJoint := func() {
 		if joint.leaseID == "" {
 			return
 		}
-		s.releaseLiveLease(joint.ownerAccountID, identity.UserID, identity.APIKeyID, joint.leaseID)
+		s.releaseLiveLease(joint.accountID, identity.UserID, identity.APIKeyID, joint.leaseID)
 		joint = liveJointLease{}
 	}
 
@@ -288,7 +285,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 				}
 				return nil, ErrLiveConcurrencyFull
 			}
-			joint = liveJointLease{leaseID: leaseID, accountID: account.ID, ownerAccountID: account.ID}
+			joint = liveJointLease{leaseID: leaseID, accountID: account.ID}
 		} else {
 			// Retried SDP: keep the joint Key/user members and migrate only the
 			// account member to the newly selected account. The new ordinary
@@ -324,7 +321,6 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 				return nil, ErrLiveConcurrencyFull
 			}
 			joint.accountID = account.ID
-			joint.ownerAccountID = account.ID
 		}
 		attempts++
 		leaseID := joint.leaseID
@@ -349,7 +345,8 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 				}
 			}
 		}()
-		created, createErr := s.createUpstreamLiveCall(pendingCtx, account, request, attestation)
+		owner := &LiveCallRecord{AccountID: account.ID, UserID: identity.UserID, APIKeyID: identity.APIKeyID, LeaseID: leaseID, MediaAuthority: s.liveMediaAuthority()}
+		created, createErr := s.createUpstreamLiveCall(pendingCtx, account, request, attestation, owner)
 		if errors.Is(context.Cause(pendingCtx), ErrAPIKeySlotLeaseLost) {
 			createErr = errors.Join(createErr, ErrAPIKeySlotLeaseLost)
 		}
@@ -357,10 +354,28 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 		<-pendingDone
 		selection.ReleaseFunc()
 		if createErr != nil {
+			if created != nil || errors.Is(createErr, ErrLiveUpstreamUncertain) {
+				if !s.finishRegionalLiveMedia(owner, false) {
+					releaseJoint()
+				}
+				return nil, createErr
+			}
 			// Release only the failed account member; the joint Key/user members
 			// stay owned by this creation until the SDP retries are exhausted.
-			s.releaseLiveLeaseAccount(account.ID, leaseID)
-			joint.accountID = 0
+			if media, regional := liveCache.(LiveMediaFinalizer); regional && owner.UpstreamKeyLease != nil {
+				cleanup, stop := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
+				rejectErr := media.RejectLiveMediaKey(cleanup, owner)
+				stop()
+				if rejectErr != nil {
+					// A refusal proves there is no media. Fail closed on a lost
+					// detach acknowledgement; the worker finishes the whole lease.
+					s.finishRegionalLiveMedia(owner, true)
+					releaseJoint()
+					return nil, errors.Join(createErr, rejectErr)
+				}
+			} else {
+				s.releaseLiveLeaseAccount(account.ID, leaseID)
+			}
 			if !s.shouldFailoverLiveCreateError(account, createErr) {
 				releaseJoint()
 				return nil, createErr
@@ -384,6 +399,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			GroupID:               liveGroupID(identity.GroupID),
 			SubscriptionID:        liveGroupID(identity.SubscriptionID),
 			LeaseID:               leaseID,
+			MediaAuthority:        owner.MediaAuthority,
 			Model:                 model,
 			CreatedAt:             now,
 			ExpiresAt:             now.Add(s.liveMaxSessionDuration()),
@@ -396,7 +412,9 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 		}
 		mappingTTL := s.liveMaxSessionDuration() + 5*time.Minute
 		if saveErr := store.SaveLiveCall(ctx, record, mappingTTL); saveErr != nil {
-			releaseJoint()
+			if !s.finishRegionalLiveMedia(record, false) {
+				releaseJoint()
+			}
 			return nil, fmt.Errorf("save live call mapping: %w", saveErr)
 		}
 		created.Account = account
@@ -599,6 +617,7 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	account *Account,
 	request *LiveCallRequest,
 	attestation string,
+	owner *LiveCallRecord,
 ) (*LiveCallCreated, error) {
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
@@ -640,10 +659,22 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	upstreamReq.Header.Set(liveAttestationHeader, attestation)
 	applyLiveUpstreamIdentityHeaders(upstreamReq.Header)
 	upstreamReq = bindOpenAIAgentPublicKey(upstreamReq, s.accountRepo, account)
+	cache, _ := s.liveConcurrencyCache()
+	media, regional := cache.(LiveMediaFinalizer)
 	var keyLease *PersistentUpstreamKeyLease
 	keyAuthority, hasAuthority := s.httpUpstream.(PersistentUpstreamKeyConcurrency)
 	if hasAuthority {
-		keyLease, err = keyAuthority.AcquirePersistentUpstreamKeySlots(ctx, upstreamReq)
+		acquireCtx := ctx
+		if regional {
+			if owner == nil || owner.MediaAuthority != media.LiveMediaAuthority() {
+				return nil, ErrLiveIdentityMismatch
+			}
+			acquireCtx = WithLiveMediaKeyOwner(ctx, owner)
+		}
+		keyLease, err = keyAuthority.AcquirePersistentUpstreamKeySlots(acquireCtx, upstreamReq)
+		if regional {
+			owner.UpstreamKeyLease = keyLease
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -653,13 +684,13 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	} else if upstreamKeyAdmissionRequired(s.cfg) {
 		return nil, ErrUpstreamKeyPolicy
 	}
-	releaseKeyLease := func() {
-		if keyLease != nil {
+	releaseRedisKey := func() {
+		if !regional && keyLease != nil {
 			_ = keyAuthority.ReleasePersistentUpstreamKeySlots(context.WithoutCancel(ctx), keyLease)
 		}
 	}
 	uncertain := func(cause error) error {
-		if keyLease == nil {
+		if keyLease == nil && !regional {
 			return cause
 		}
 		// The POST may have created a WebRTC session even without a readable
@@ -667,39 +698,51 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 		return errors.Join(ErrLiveUnavailable, ErrLiveUpstreamUncertain, cause)
 	}
 	if ctx.Err() != nil {
-		releaseKeyLease()
+		releaseRedisKey()
 		return nil, context.Cause(ctx)
 	}
 
 	resp, err := s.doOpenAIUpstream(upstreamReq, resolveAccountProxyURL(account), account)
 	if err != nil {
 		logLiveCreateStageFailure(ctx, account.ID, "upstream_transport", err)
-		if IsUpstreamKeyAdmissionFailure(err) || IsOpenAITurnAdmissionError(err) {
-			releaseKeyLease()
+		if IsUpstreamKeyAdmissionFailure(err) || IsOpenAITurnAdmissionError(err) || IsOpenAIRPMError(err) || errors.Is(err, errOpenAIRequestProxyUnavailable) {
+			releaseRedisKey()
 			return nil, err
 		}
 		return nil, uncertain(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	rejected := resp.StatusCode >= 400 && resp.StatusCode < 500
+	// A definite refusal remains one even when its error body is truncated.
+	// Conversely, a readable gateway error cannot prove the POST was rejected.
+	rejected := resp.StatusCode >= 400 && resp.StatusCode < 500 && (!regional || resp.StatusCode != http.StatusRequestTimeout)
 	if rejected {
-		releaseKeyLease()
-		keyLease = nil
+		releaseRedisKey()
 	}
 	responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, liveUpstreamBodyLimit+1))
-	if readErr != nil {
-		return nil, uncertain(readErr)
-	}
 	if len(responseBody) > liveUpstreamBodyLimit {
-		return nil, uncertain(errors.New("live upstream response is too large"))
+		readErr = errors.New("live upstream response is too large")
+	}
+	if readErr != nil {
+		if !rejected {
+			return nil, uncertain(readErr)
+		}
+		if !regional {
+			// Redis historically retries a failed body read after returning the Key.
+			return nil, readErr
+		}
+		responseBody = nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		logLiveUpstreamFailure(ctx, account.ID, resp.StatusCode, resp.Header, responseBody)
-		return nil, uncertain(&UpstreamFailoverError{
-			StatusCode:      resp.StatusCode,
-			ResponseBody:    responseBody,
-			ResponseHeaders: resp.Header.Clone(),
-		})
+		refusal := &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: responseBody, ResponseHeaders: resp.Header.Clone()}
+		// Keep existing unmetered retries for an explicit invalid-request
+		// refusal wrapped as service unavailable, not arbitrary 5xx bodies.
+		invalidRequest := keyLease == nil && resp.StatusCode == http.StatusServiceUnavailable &&
+			gjson.ValidBytes(responseBody) && gjson.GetBytes(responseBody, "error.type").String() == "invalid_request_error"
+		if rejected || invalidRequest {
+			return nil, refusal
+		}
+		return nil, uncertain(refusal)
 	}
 	callID, err := liveCallIDFromLocation(resp.Header.Get("Location"))
 	if err != nil {
@@ -823,12 +866,23 @@ func (s *OpenAIGatewayService) dialLiveSideband(ctx context.Context, record *Liv
 	if account == nil || !accountAllowedByAPIKeyGroup(ctx, account) || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityLive) {
 		return nil, ErrLiveUnavailable
 	}
+	proxyURL := resolveAccountProxyURL(account)
+	if account.OpenAIRequestProxyEnabled() {
+		route, ok := openAIRequestProxyFromContext(ctx, account.ID)
+		if !ok {
+			return nil, errOpenAIRequestProxyUnavailable
+		}
+		proxyURL = route.proxy
+	}
+	if _, err := ValidateOpenAIRequestProxyEgress(ctx, account.ID, proxyURL); err != nil {
+		return nil, err
+	}
 	headers, err := s.liveSidebandHeaders(ctx, account, record)
 	if err != nil {
 		return nil, err
 	}
 	target := strings.TrimRight(chatGPTLiveSidebandBaseURL, "/") + "/" + url.PathEscape(record.CallID)
-	conn, status, _, err := s.getOpenAIWSPassthroughDialer().Dial(ctx, target, headers, resolveAccountProxyURL(account))
+	conn, status, _, err := s.getOpenAIWSPassthroughDialer().Dial(ctx, target, headers, proxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("dial live sideband (status %d): %w", status, err)
 	}
@@ -838,6 +892,16 @@ func (s *OpenAIGatewayService) dialLiveSideband(ctx context.Context, record *Liv
 		return nil, errors.New("live sideband transport does not support raw frames")
 	}
 	return raw, nil
+}
+
+// A shared Redis directory does not confer the right to take another
+// region's controller. An upstream Key may be absent, so pin the handoff.
+func (s *OpenAIGatewayService) liveMediaAuthority() string {
+	cache, _ := s.liveConcurrencyCache()
+	if media, ok := cache.(LiveMediaFinalizer); ok {
+		return media.LiveMediaAuthority()
+	}
+	return ""
 }
 
 func (s *OpenAIGatewayService) GetLiveCallForIdentity(
@@ -860,7 +924,7 @@ func (s *OpenAIGatewayService) GetLiveCallForIdentity(
 		!apiKeyAllowsAccountID(ctx, record.AccountID) {
 		return nil, ErrLiveIdentityMismatch
 	}
-	if record.Controller == LiveControllerClosed {
+	if record.Controller == LiveControllerClosed || record.MediaAuthority != s.liveMediaAuthority() {
 		return nil, ErrLiveCallNotFound
 	}
 	return record, nil
@@ -872,7 +936,7 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 	record *LiveCallRecord,
 	downstream *coderws.Conn,
 ) error {
-	if record == nil || downstream == nil {
+	if record == nil || downstream == nil || record.MediaAuthority != s.liveMediaAuthority() {
 		return ErrLiveCallNotFound
 	}
 	store, err := s.liveStore()
@@ -922,16 +986,15 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 				errCh <- liveSidebandReadError(readErr)
 				return
 			}
-			if writeErr := downstream.Write(proxyCtx, messageType, payload); writeErr != nil {
-				errCh <- writeErr
+			ended := s.acceptLiveEndFrame(record, messageType, payload)
+			writeErr := downstream.Write(proxyCtx, messageType, payload)
+			if ended {
+				errCh <- errLiveUpstreamSessionEnded
 				return
 			}
-			if messageType == coderws.MessageText {
-				eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
-				if eventType == "session.closed" || eventType == "session.ended" {
-					errCh <- errLiveUpstreamSessionEnded
-					return
-				}
+			if writeErr != nil {
+				errCh <- writeErr
+				return
 			}
 		}
 	}()
@@ -940,7 +1003,9 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 	cancel()
 	_, _ = store.ReleaseLiveController(context.Background(), record.CallHash, owner)
 	if liveSessionEnded(runErr) || !time.Now().Before(record.ExpiresAt) {
-		s.finalizeLiveCall(record, errors.Is(runErr, errLiveUpstreamSessionEnded))
+		if !errors.Is(runErr, errLiveUpstreamSessionEnded) {
+			s.finalizeLiveCall(record, false)
+		}
 		return runErr
 	}
 	go s.observeLiveCall(record)
@@ -989,7 +1054,7 @@ func (s *OpenAIGatewayService) runLiveController(
 }
 
 func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
-	if record == nil {
+	if record == nil || record.MediaAuthority != s.liveMediaAuthority() {
 		return
 	}
 	store, err := s.liveStore()
@@ -1027,10 +1092,10 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 			continue
 		}
 		storeErrStreak = 0
-		record = latest
-		if record.Controller != LiveControllerObserver {
+		if latest.Controller != LiveControllerObserver || latest.ControllerOwner != owner || latest.LeaseID != record.LeaseID || latest.MediaAuthority != record.MediaAuthority {
 			return
 		}
+		record = latest
 		if !time.Now().Before(record.ExpiresAt) {
 			s.finalizeLiveCall(record, false)
 			return
@@ -1048,7 +1113,9 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 			return
 		}
 		if liveSessionEnded(runErr) {
-			s.finalizeLiveCall(record, errors.Is(runErr, errLiveUpstreamSessionEnded))
+			if !errors.Is(runErr, errLiveUpstreamSessionEnded) {
+				s.finalizeLiveCall(record, false)
+			}
 			return
 		}
 		if !s.waitForLiveObserverRetry(record) {
@@ -1057,27 +1124,60 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 	}
 }
 
+// The upstream frame is the receipt. A failed downstream write, a later EOF
+// or cancellation of the caller must not replace it with a local disconnect.
+func (s *OpenAIGatewayService) acceptLiveEndFrame(record *LiveCallRecord, kind coderws.MessageType, payload []byte) bool {
+	if kind != coderws.MessageText {
+		return false
+	}
+	event := gjson.GetBytes(payload, "type").String()
+	if (event != "session.closed" && event != "session.ended") || !gjson.ValidBytes(payload) {
+		return false
+	}
+	s.finalizeLiveCall(record, true)
+	return true
+}
+
+// A proxy may take over and leave a new observer while the old dial is
+// pending. Checking the role alone would mistake the new claim for our own.
+func checkLiveObserver(store LiveCallStore, record *LiveCallRecord) error {
+	ctx, cancel := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
+	defer cancel()
+	controller, owner, err := store.GetLiveController(ctx, record.CallHash)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// A slow directory lookup is retryable, not the media lifetime timer.
+		return errors.New("live observer ownership lookup timed out")
+	}
+	if err != nil {
+		return err
+	}
+	if controller != LiveControllerObserver || owner != record.ControllerOwner {
+		return ErrLiveControllerChanged
+	}
+	return nil
+}
+
 func (s *OpenAIGatewayService) runLiveObserverConnection(record *LiveCallRecord, upstream liveFrameConn) error {
+	store, err := s.liveStore()
+	if err != nil {
+		return err
+	}
+	if err := checkLiveObserver(store, record); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	frameCh := make(chan []byte, 1)
 	errCh := make(chan error, 1)
 	go func() {
 		for {
 			messageType, payload, err := upstream.ReadFrame(ctx)
 			if err != nil {
-				select {
-				case errCh <- liveSidebandReadError(err):
-				case <-ctx.Done():
-				}
+				errCh <- liveSidebandReadError(err)
 				return
 			}
-			if messageType == coderws.MessageText {
-				select {
-				case frameCh <- payload:
-				case <-ctx.Done():
-					return
-				}
+			if s.acceptLiveEndFrame(record, messageType, payload) {
+				errCh <- errLiveUpstreamSessionEnded
+				return
 			}
 		}
 	}()
@@ -1087,29 +1187,30 @@ func (s *OpenAIGatewayService) runLiveObserverConnection(record *LiveCallRecord,
 	defer controllerTicker.Stop()
 	maxTimer := time.NewTimer(time.Until(record.ExpiresAt))
 	defer maxTimer.Stop()
-	store, _ := s.liveStore()
 	for {
 		select {
-		case payload := <-frameCh:
-			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
-			if eventType == "session.closed" || eventType == "session.ended" {
-				return errLiveUpstreamSessionEnded
-			}
 		case err := <-errCh:
+			if !errors.Is(err, errLiveUpstreamSessionEnded) {
+				if changed := checkLiveObserver(store, record); changed != nil {
+					return changed
+				}
+			}
 			return err
 		case <-controllerTicker.C:
-			controller, err := store.GetLiveController(context.Background(), record.CallHash)
-			if err != nil {
+			if err := checkLiveObserver(store, record); err != nil {
 				return err
 			}
-			if controller != LiveControllerObserver {
-				return ErrLiveControllerChanged
-			}
 		case <-refreshTicker.C:
+			if err := checkLiveObserver(store, record); err != nil {
+				return err
+			}
 			if !s.refreshLiveLease(record) {
 				return ErrLiveUnavailable
 			}
 		case <-maxTimer.C:
+			if err := checkLiveObserver(store, record); err != nil {
+				return err
+			}
 			closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = upstream.WriteFrame(closeCtx, coderws.MessageText, []byte(`{"type":"session.close"}`))
 			closeCancel()
@@ -1126,8 +1227,8 @@ func (s *OpenAIGatewayService) waitForLiveObserverRetry(record *LiveCallRecord) 
 	if err != nil {
 		return false
 	}
-	controller, getErr := store.GetLiveController(context.Background(), record.CallHash)
-	if getErr != nil && !errors.Is(getErr, ErrLiveCallNotFound) {
+	getErr := checkLiveObserver(store, record)
+	if getErr != nil && !errors.Is(getErr, ErrLiveCallNotFound) && !errors.Is(getErr, ErrLiveControllerChanged) {
 		// store 报错不等于控制权被接管：返回 true 交回 observeLiveCall 循环顶部，
 		// 由它对 store 故障做有限次重试与 ExpiresAt 兜底 finalize。在这里返回
 		// false 会让 Redis 抖动时会话静默结束、不留记录。
@@ -1135,7 +1236,7 @@ func (s *OpenAIGatewayService) waitForLiveObserverRetry(record *LiveCallRecord) 
 	}
 	// 过期不在此处判定：返回 true 让调用方回到循环顶部的过期分支，由它 finalize
 	// （写 usage log + 释放租约）。在这里直接返回 false 会让会话静默结束、不留记录。
-	return getErr == nil && controller == LiveControllerObserver
+	return getErr == nil
 }
 
 // finalizeLiveCallAfterExpiry 是 store 持续报错、observer 无法继续观察时的兜底：
@@ -1179,9 +1280,46 @@ func (s *OpenAIGatewayService) releaseLiveLease(accountID, userID, apiKeyID int6
 	_ = cache.ReleaseLiveLease(ctx, accountID, userID, apiKeyID, leaseID)
 }
 
+// The return value identifies the owner, not success. Never run the Redis
+// fallback after an ambiguous SQL commit.
+func (s *OpenAIGatewayService) finishRegionalLiveMedia(record *LiveCallRecord, confirmed bool) bool {
+	cache, _ := s.liveConcurrencyCache()
+	media, regional := cache.(LiveMediaFinalizer)
+	if !regional {
+		return false
+	}
+	// Only this idempotent operation is retried, not the POST or settlement.
+	// Split the existing timeout so a short SQL lock need not leak a seat.
+	deadline, cancel := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
+	defer cancel()
+	attempt, stop := context.WithTimeout(deadline, liveRedisOperationTimeout/2)
+	err := media.FinishLiveMedia(attempt, record, confirmed)
+	stop()
+	if err == nil {
+		return true
+	}
+	if err = media.FinishLiveMedia(deadline, record, confirmed); err != nil {
+		logger.L().Warn("openai_live_media_cleanup_failed", zap.Int64("account_id", record.AccountID), zap.Bool("confirmed", confirmed), zap.Error(err))
+	}
+	return true
+}
+
 func (s *OpenAIGatewayService) finalizeLiveCall(record *LiveCallRecord, upstreamEnded bool) {
 	if record == nil {
 		return
+	}
+	// A Redis outage must not discard an upstream receipt. Regional SQL
+	// also owns the exact persistent Key member on confirmed termination.
+	regional := s.finishRegionalLiveMedia(record, upstreamEnded)
+	// Local expiry, controller loss and a sent close frame do not prove the
+	// directly connected media session stopped. Only confirmed upstream closure
+	// releases its persistent member; unknown sessions require reconciliation.
+	if !regional && upstreamEnded && record.UpstreamKeyLease != nil {
+		if authority, ok := s.httpUpstream.(PersistentUpstreamKeyConcurrency); ok {
+			releaseCtx, releaseCancel := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
+			_ = authority.ReleasePersistentUpstreamKeySlots(releaseCtx, record.UpstreamKeyLease)
+			releaseCancel()
+		}
 	}
 	store, err := s.liveStore()
 	if err != nil {
@@ -1193,21 +1331,10 @@ func (s *OpenAIGatewayService) finalizeLiveCall(record *LiveCallRecord, upstream
 	if err != nil {
 		return
 	}
-	// Local expiry, controller loss and a sent close frame do not prove the
-	// directly connected media session stopped. Only confirmed upstream closure
-	// releases its persistent member; unknown sessions require reconciliation.
-	if upstreamEnded && record.UpstreamKeyLease != nil {
-		if authority, ok := s.httpUpstream.(PersistentUpstreamKeyConcurrency); ok {
-			releaseCtx, releaseCancel := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
-			_ = authority.ReleasePersistentUpstreamKeySlots(releaseCtx, record.UpstreamKeyLease)
-			releaseCancel()
-		}
+	if !regional && first {
+		s.releaseLiveLease(record.AccountID, record.UserID, record.APIKeyID, record.LeaseID)
 	}
-	if !first {
-		return
-	}
-	s.releaseLiveLease(record.AccountID, record.UserID, record.APIKeyID, record.LeaseID)
-	if s.usageLogRepo == nil {
+	if !first || s.usageLogRepo == nil {
 		return
 	}
 	duration := int(time.Since(record.CreatedAt).Milliseconds())
@@ -1222,12 +1349,7 @@ func (s *OpenAIGatewayService) finalizeLiveCall(record *LiveCallRecord, upstream
 	if record.SubscriptionID > 0 {
 		billingType = BillingTypeSubscription
 	}
-	// TODO(billing): Live 会话目前不计费：TotalCost/ActualCost 恒为 0，完全绕过
-	// RecordUsage/applyUsageBilling，余额模式下极低余额也能反复开启最长
-	// liveMaxSessionDuration 的会话。若确认按时长计费，应在此接入计费管道；
-	// 若确认有意免费，删除本注释即可（零值行为由
-	// TestFinalizeLiveCallIsIdempotentAndWritesZeroUsage 锁定）。
-	//
+	// 只有 Redis 首次关闭成功才写零金额用量。回收席位不触发结算。
 	// 这是该会话唯一一次落库机会（MarkLiveCallClosed 已标记 first），失败即永久
 	// 丢失，因此走带日志与同步兜底的 writeUsageLogBestEffort（issue #3656）。
 	writeUsageLogBestEffort(context.Background(), s.usageLogRepo, &UsageLog{

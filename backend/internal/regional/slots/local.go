@@ -99,6 +99,14 @@ func (l *Local) Install(ctx context.Context, g Grant) error {
 	}
 	return tx.Commit()
 }
+
+// Read the immutable resource identity before taking the grant row lock.
+func (l *Local) grantResource(ctx context.Context, tx *sql.Tx, id string) (Resource, error) {
+	var r Resource
+	err := tx.QueryRowContext(ctx, "SELECT kind,resource_id FROM regional_local_slot_grants WHERE lease_id=$1 AND region_id=$2", id, l.Region).Scan(&r.Kind, &r.ID)
+	return r, err
+}
+
 func (l *Local) Acquire(ctx context.Context, id, request string) (bool, error) {
 	tx, err := l.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -112,8 +120,8 @@ func (l *Local) Acquire(ctx context.Context, id, request string) (bool, error) {
 	return ok, tx.Commit()
 }
 func (l *Local) AcquireTx(ctx context.Context, tx *sql.Tx, id, request string) (bool, error) {
-	var resource Resource
-	if err := tx.QueryRowContext(ctx, "SELECT kind,resource_id FROM regional_local_slot_grants WHERE lease_id=$1 AND region_id=$2", id, l.Region).Scan(&resource.Kind, &resource.ID); err != nil {
+	resource, err := l.grantResource(ctx, tx, id)
+	if err != nil {
 		return false, err
 	}
 	if err := completeUpstreamResource(ctx, tx, &resource); err != nil {
@@ -130,7 +138,7 @@ func (l *Local) AcquireTx(ctx context.Context, tx *sql.Tx, id, request string) (
 		return false, nil
 	}
 	var prior string
-	err := tx.QueryRowContext(ctx, "SELECT lease_id FROM regional_local_slots WHERE kind=$1 AND resource_id=$2 AND request_id=$3", resource.Kind, resource.ID, request).Scan(&prior)
+	err = tx.QueryRowContext(ctx, "SELECT lease_id FROM regional_local_slots WHERE kind=$1 AND resource_id=$2 AND request_id=$3", resource.Kind, resource.ID, request).Scan(&prior)
 	if err == nil && prior != id {
 		return false, ErrConflict
 	}
@@ -186,8 +194,8 @@ func (l *Local) ReleaseTx(ctx context.Context, tx *sql.Tx, id, request string) e
 	if !validRequest(request) {
 		return errors.New("invalid slot request id")
 	}
-	var resource Resource
-	if err := tx.QueryRowContext(ctx, "SELECT kind,resource_id FROM regional_local_slot_grants WHERE lease_id=$1 AND region_id=$2", id, l.Region).Scan(&resource.Kind, &resource.ID); err != nil {
+	resource, err := l.grantResource(ctx, tx, id)
+	if err != nil {
 		return err
 	}
 	if err := completeUpstreamResource(ctx, tx, &resource); err != nil {
@@ -242,26 +250,50 @@ type DrainReceipt struct {
 }
 
 func (l *Local) Close(ctx context.Context, id string) (DrainReceipt, error) {
-	receipt := DrainReceipt{LeaseID: id, Region: l.Region}
 	tx, err := l.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return receipt, err
+		return DrainReceipt{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// The primary cannot see this database's handoffs. Take the same
+	// budget-before-grant order as local admission, even when used is zero.
+	resource, err := l.grantResource(ctx, tx, id)
+	if err != nil {
+		return DrainReceipt{}, err
+	}
+	if resource.Kind == "account" {
+		if err := lockBudget(ctx, tx, resource); err != nil {
+			return DrainReceipt{}, err
+		}
+	}
 	g, used, state, err := localGrant(ctx, tx, id, l.Region)
 	if err != nil {
-		return receipt, err
+		return DrainReceipt{}, err
 	}
-	receipt.Revision = g.Revision
+	if g.Region != l.Region || g.LeaseID != id || g.Resource.Kind != resource.Kind || g.Resource.ID != resource.ID {
+		return DrainReceipt{}, ErrConflict
+	}
 	if state == "open" || used != 0 {
-		return receipt, ErrUnavailable
+		return DrainReceipt{}, ErrUnavailable
 	}
-	// Keep permanent request identities and closed lease state. Old snapshots
-	// and old process tokens must not resurrect a drained grant.
+	if resource.Kind == "account" {
+		var held bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM regional_live_handoffs WHERE region_id=$2 AND `+liveAccountHeldSQL+`)`, resource.ID, l.Region).Scan(&held); err != nil {
+			return DrainReceipt{}, err
+		}
+		if held {
+			return DrainReceipt{}, ErrUnavailable
+		}
+	}
+	// A receipt exists only after commit. Expiry, a failed check or an
+	// ambiguous commit must never return a usable revision to the caller.
 	if _, err := tx.ExecContext(ctx, `UPDATE regional_local_slot_grants SET state='closed' WHERE lease_id=$1`, id); err != nil {
-		return receipt, err
+		return DrainReceipt{}, err
 	}
-	return receipt, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return DrainReceipt{}, err
+	}
+	return DrainReceipt{LeaseID: id, Region: l.Region, Revision: g.Revision}, nil
 }
 
 // AcquireResource uses any currently held grant for the dimension. An existing

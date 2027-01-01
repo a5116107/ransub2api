@@ -482,6 +482,15 @@ func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
 	_, err = db.Exec(`INSERT INTO users(email,password_hash,balance) VALUES ('hold@example.invalid','fixture',90);
  INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) SELECT 'fixed',id,'bounded',2.5 FROM users`)
 	require.NoError(t, err)
+	// Retain the account identity exactly, including handoffs that were never
+	// counted in the account budget and old completed calls without metadata.
+	_, err = db.Exec(`INSERT INTO regional_live_handoffs(region_id,lease_id,identity,state) VALUES
+ ('','held','{"AccountID":9007199254740993,"AccountMax":0}','active'),
+ ('','old','{"AccountID":9007199254740993,"AccountMax":0}','closed')`)
+	require.NoError(t, err)
+	const calls = `SELECT jsonb_agg(to_jsonb(h) ORDER BY lease_id)::text FROM regional_live_handoffs h`
+	var callsBefore, callsAfter string
+	require.NoError(t, db.QueryRowContext(ctx, calls).Scan(&callsBefore))
 	const account = `SELECT jsonb_agg(to_jsonb(a) - 'stream_only' ORDER BY id)::text FROM accounts a`
 	const oldJournal = `SELECT jsonb_object_agg(filename, to_jsonb(s))::text FROM schema_migrations s WHERE filename=ANY($1)`
 	files := make([]string, 0, len(legacy))
@@ -527,10 +536,22 @@ func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT indisvalid FROM pg_index
  WHERE indexrelid='idx_accounts_upstream_pool'::regclass AND indrelid='accounts'::regclass`).Scan(&indexValid))
 	require.True(t, indexValid)
+	require.NoError(t, db.QueryRowContext(ctx, calls).Scan(&callsAfter))
+	require.Equal(t, callsBefore, callsAfter)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT indisvalid AND indisready AND indpred IS NOT NULL FROM pg_index
+ WHERE indexrelid='regional_live_handoffs_active_account_idx'::regclass AND indrelid='regional_live_handoffs'::regclass`).Scan(&indexValid))
+	require.True(t, indexValid)
 	var added string
 	require.NoError(t, db.QueryRow(`SELECT string_agg(filename, ', ' ORDER BY filename COLLATE "C")
  FROM schema_migrations WHERE NOT filename=ANY($1)`, pq.Array(files)).Scan(&added))
 	require.Contains(t, added, migration)
+	var pending int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM regional_live_media_receipts`).Scan(&pending))
+	require.Zero(t, pending, "upgrade must not invent media receipts")
+	beforeReceipts := historicalMigrations(t, func(name string) bool { return name < "450_" })
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, beforeReceipts), "unknown applied migration(s): 450_regional_live_media_receipts.sql")
+	beforeDrainIndex := historicalMigrations(t, func(name string) bool { return name < "449_" })
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, beforeDrainIndex), "unknown applied migration(s): 449_regional_live_account_drain.sql")
 	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s): "+added+";")
 }
 

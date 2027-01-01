@@ -15,13 +15,28 @@ type AccountAdmission struct {
 	PoolLimit int
 }
 
+// Use a plain snapshot under the account budget lock. Live locks its
+// handoff before this budget, so a locking read would invert that order.
+const liveAccountHeldSQL = `identity->>'AccountID'=$1::bigint::text
+ AND ((state='active' AND identity->'_account_released' IS DISTINCT FROM 'true'::jsonb)
+ OR identity->'_media_unconfirmed'='true'::jsonb)`
+
 // AccountPoolDraining must be called under the account budget lock when
 // authorizing an account member. Existing members may finish in their old pool.
 func AccountPoolDraining(ctx context.Context, tx *sql.Tx, accountID, poolID int64) (bool, error) {
-	var draining bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+	query := `SELECT EXISTS (
  SELECT 1 FROM regional_primary_slots WHERE kind='account' AND resource_id=$1 AND NOT released
- AND upstream_pool_id IS DISTINCT FROM NULLIF($2::bigint,0))`, accountID, poolID).Scan(&draining)
+ AND upstream_pool_id IS DISTINCT FROM NULLIF($2::bigint,0))`
+	if poolID > 0 {
+		// Independent grants persist until an acknowledged drain. Unlimited
+		// Live has no account slot at all; only a committed detach or end
+		// releases it. Never lock the handoff after its budget (inverse order).
+		query += ` OR EXISTS (
+ SELECT 1 FROM regional_slot_budgets WHERE kind='account' AND resource_id=$1 AND granted<>0)
+ OR EXISTS (SELECT 1 FROM regional_live_handoffs WHERE ` + liveAccountHeldSQL + `)`
+	}
+	var draining bool
+	err := tx.QueryRowContext(ctx, query, accountID, poolID).Scan(&draining)
 	return draining, err
 }
 
@@ -73,12 +88,6 @@ func (p *Primary) CountUpstreamPools(ctx context.Context, ids []int64) (map[int6
 }
 
 func (p *Primary) reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID int64, admission AccountAdmission) (bool, error) {
-	// Account grants contain no pool member. Any outstanding independent
-	// grants must drain before this account may use the new pool.
-	var grants int
-	if err := tx.QueryRowContext(ctx, `SELECT granted FROM regional_slot_budgets WHERE kind='account' AND resource_id=$1`, accountID).Scan(&grants); err != nil || grants != 0 {
-		return false, err
-	}
 	if err := LockPoolCapacity(ctx, tx, admission.PoolID); err != nil {
 		return false, err
 	}

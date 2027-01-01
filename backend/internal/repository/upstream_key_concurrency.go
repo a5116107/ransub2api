@@ -447,6 +447,14 @@ func (s *httpUpstreamService) AcquirePersistentUpstreamKeySlots(ctx context.Cont
 		}
 	}
 	lease := &service.PersistentUpstreamKeyLease{Authority: l.persistentAuthority(), Member: member, Fingerprints: fingerprints}
+	if owner := service.LiveMediaKeyOwnerFromContext(ctx); owner != nil {
+		if l.regional == nil || owner.MediaAuthority != lease.Authority || !strings.HasPrefix(member, "live:") {
+			return nil, service.ErrUpstreamKeyPolicy
+		}
+		op, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		return l.regional.acquireLiveMediaKey(op, owner, lease, l.policy.Revision, l.digest)
+	}
 	if l.regional == nil {
 		for _, fingerprint := range lease.Fingerprints {
 			if l.policy.Limits[fingerprint] > 0 {

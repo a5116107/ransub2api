@@ -26,6 +26,7 @@ WHERE region_id=$1 AND lease_id=$2 FOR UPDATE`, c.region(), r.LeaseID).Scan(&lea
 	_, err = tx.ExecContext(refreshCtx, `UPDATE regional_live_handoffs
 SET identity=jsonb_set(identity,'{_user_stats_expires_at}',to_jsonb(extract(epoch FROM clock_timestamp())+$6))
 WHERE region_id=$1 AND lease_id=$2 AND state='active'
+AND identity->'_account_released' IS DISTINCT FROM 'true'::jsonb
 AND (identity->>'AccountID')::bigint=$3 AND (identity->>'UserID')::bigint=$4
 AND (identity->>'APIKeyID')::bigint=$5
 AND (identity->>'_user_stats_expires_at')::numeric>extract(epoch FROM clock_timestamp())`, c.region(), r.LeaseID, r.AccountID, r.UserID, r.APIKeyID, liveLeaseTTLSeconds)

@@ -63,6 +63,23 @@ func readRegionalAccountAdmission(ctx context.Context, tx *sql.Tx, id int64) (sl
 	return account, nil
 }
 
+func independentAccountLimit(ctx context.Context, tx *sql.Tx, id int64) (int, error) {
+	account, err := readRegionalAccountAdmission(ctx, tx, id)
+	if err != nil {
+		return 0, err
+	}
+	// Regional grants and Live do not carry pool ownership. Stop new
+	// independent admissions until any previous pool members drain.
+	if account.PoolID != 0 {
+		return 0, errRegionalPoolBinding
+	}
+	draining, err := slots.AccountPoolDraining(ctx, tx, id, 0)
+	if err == nil && draining {
+		err = errRegionalPoolBinding
+	}
+	return account.Limit, err
+}
+
 // NewRegionalSlotAuthority uses authoritative limits in the SAME transaction
 // as global allocation. Region callers cannot choose or raise the total limit.
 // The runtime must route primary acquisitions through this authority before
@@ -74,20 +91,13 @@ func NewRegionalSlotAuthority(db *sql.DB) *slots.Primary {
 		case "upstream_key":
 			return slots.UpstreamLimit(ctx, tx, r)
 		case "account":
-			account, err := readRegionalAccountAdmission(ctx, tx, r.ID)
-			if err != nil {
-				return 0, err
+			limit, err := independentAccountLimit(ctx, tx, r.ID)
+			// Slot grants use zero to deny new capacity and renewals. Live
+			// must keep the typed pause distinct from an unlimited account.
+			if errors.Is(err, errRegionalAccountPaused) {
+				return 0, nil
 			}
-			// Regional grants and Live do not carry pool ownership. Stop new
-			// independent admissions until any previous pool members drain.
-			if account.PoolID != 0 {
-				return 0, errRegionalPoolBinding
-			}
-			draining, err := slots.AccountPoolDraining(ctx, tx, r.ID, 0)
-			if err == nil && draining {
-				err = errRegionalPoolBinding
-			}
-			return account.Limit, err
+			return limit, err
 		case "user":
 			query = `SELECT concurrency FROM users WHERE id=$1 AND deleted_at IS NULL AND status='active' FOR SHARE`
 		case "api_key":

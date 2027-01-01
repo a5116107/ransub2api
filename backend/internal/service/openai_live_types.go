@@ -71,6 +71,7 @@ type LiveCallRecord struct {
 	GroupID         int64
 	SubscriptionID  int64
 	LeaseID         string
+	MediaAuthority  string
 	Model           string
 	CreatedAt       time.Time
 	ExpiresAt       time.Time
@@ -98,7 +99,7 @@ type LiveCallStore interface {
 	GetLiveCall(ctx context.Context, callHash string) (*LiveCallRecord, error)
 	ClaimLiveController(ctx context.Context, callHash, controller, owner string) (bool, error)
 	ReleaseLiveController(ctx context.Context, callHash, owner string) (bool, error)
-	GetLiveController(ctx context.Context, callHash string) (string, error)
+	GetLiveController(ctx context.Context, callHash string) (controller, owner string, err error)
 	MarkLiveCallClosed(ctx context.Context, callHash string, ttl time.Duration) (bool, error)
 }
 
@@ -116,6 +117,27 @@ type LiveConcurrencyCache interface {
 	) (bool, error)
 	RefreshLiveLease(ctx context.Context, accountID, userID, apiKeyID int64, leaseID string) (bool, error)
 	ReleaseLiveLease(ctx context.Context, accountID, userID, apiKeyID int64, leaseID string) error
+}
+
+// LiveMediaFinalizer separates local lease cleanup from proof that upstream
+// media ended. Repeating a confirmed event must never charge usage again.
+type LiveMediaFinalizer interface {
+	LiveMediaAuthority() string
+	RejectLiveMediaKey(ctx context.Context, record *LiveCallRecord) error
+	FinishLiveMedia(ctx context.Context, record *LiveCallRecord, confirmed bool) error
+}
+
+// Only the local Key allocator sees this context; the transport receives
+// the resulting lease, not the handoff or its caller's identity.
+type liveMediaOwnerKey struct{}
+
+func WithLiveMediaKeyOwner(ctx context.Context, owner *LiveCallRecord) context.Context {
+	return context.WithValue(ctx, liveMediaOwnerKey{}, owner)
+}
+
+func LiveMediaKeyOwnerFromContext(ctx context.Context) *LiveCallRecord {
+	owner, _ := ctx.Value(liveMediaOwnerKey{}).(*LiveCallRecord)
+	return owner
 }
 
 type liveAccountRecheckKey struct{}
@@ -147,9 +169,8 @@ type LiveLeaseTransferRequest struct {
 	APIKeyMax        int
 	KeyRequestID     string
 	LeaseID          string
-	// ReplacedAccountID is the account whose Live member is replaced when an
-	// already-held joint Key/user lease migrates to a new account after a
-	// retryable SDP failure. Zero means no previous account member is held.
+	// ReplacedAccountID is the previous owner, including after account-only
+	// release. Only the initial handoff has no predecessor.
 	ReplacedAccountID int64
 }
 

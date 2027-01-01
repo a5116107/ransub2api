@@ -8,12 +8,15 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/regional"
 	"github.com/Wei-Shaw/sub2api/internal/regional/control"
 	"github.com/Wei-Shaw/sub2api/internal/regional/ledger"
+	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -86,4 +89,54 @@ func TestRegionalControlMTLSScopeAndDurableOutbox(t *testing.T) {
 	var balance string
 	require.NoError(t, integrationDB.QueryRow(`SELECT balance::text FROM users WHERE id=$1`, user).Scan(&balance))
 	require.Equal(t, "9.50000000", balance)
+}
+
+func TestRegionalControlAccountReceiptWaitsForMedia(t *testing.T) {
+	ctx := t.Context()
+	if os.Getenv("SUB2API_REGIONAL_TEST_DSN") == "" {
+		t.Setenv("SUB2API_REGIONAL_TEST_DSN", integrationPostgresDSN)
+	}
+	// A separate database/schema: the primary cannot see local handoffs.
+	local := &slots.Local{DB: regionalKeyTestDB(t), Region: "us"}
+	local.DB.SetMaxOpenConns(1)
+	user, account := regionalLedgerUser(t), newUserLiveLoadAccount(t, 1)
+	lease := regionalLedgerLease(t, fmt.Sprintf("drain-%d", user), user, 1_000_000_000)
+	client := regionalSettlementClient(t, &ledger.Primary{DB: integrationDB}, func(context.Context, *sql.Tx, ledger.Event) error { return nil }, lease, 1, account)
+	now := slotGrantTime(t)
+	g := slots.Grant{LeaseID: fmt.Sprintf("media-%d", account), Region: local.Region, Resource: slots.Resource{Kind: "account", ID: account}, Slots: 1, Revision: 1, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
+	require.NoError(t, client.IssueSlots(ctx, g))
+	require.NoError(t, local.Install(ctx, g))
+	cache, err := NewRegionalConcurrencyCache(NewConcurrencyCache(testRedis(t), 15, 30), nil, local)
+	require.NoError(t, err)
+	c := cache.(*regionalConcurrencyCache)
+	call := &service.LiveCallRecord{MediaAuthority: c.LiveMediaAuthority(), AccountID: account, UserID: user, APIKeyID: 1, LeaseID: g.LeaseID + "-call"}
+	ok, err := c.AcquireLiveLease(ctx, account, 1, user, 0, 1, 0, call.LeaseID, false)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, client.DrainSlots(ctx, g.LeaseID))
+	require.NoError(t, local.Drain(ctx, g.LeaseID))
+	require.NoError(t, c.FinishLiveMedia(ctx, call, false))
+	used, err := local.Count(ctx, g.Resource)
+	require.NoError(t, err)
+	require.Zero(t, used)
+	pending, err := local.Close(ctx, g.LeaseID)
+	require.ErrorIs(t, err, slots.ErrUnavailable, "no local seat does not mean media ended")
+	require.Empty(t, pending)
+	authority := NewRegionalSlotAuthority(integrationDB)
+	used, err = authority.Count(ctx, g.Resource)
+	require.NoError(t, err)
+	require.Equal(t, 1, used)
+	require.NoError(t, c.FinishLiveMedia(ctx, call, true))
+	_, err = local.DB.ExecContext(ctx, `INSERT INTO regional_live_handoffs(region_id,lease_id,identity,state)
+ VALUES ('other',$1,jsonb_build_object('AccountID',$2::bigint),'active'),('us','another',jsonb_build_object('AccountID',$2::bigint+1),'active')`, call.LeaseID, account)
+	require.NoError(t, err)
+	for range 2 {
+		receipt, err := local.Close(ctx, g.LeaseID)
+		require.NoError(t, err)
+		require.Equal(t, g.Revision, receipt.Revision)
+		require.NoError(t, client.CloseSlots(ctx, receipt))
+	}
+	used, err = authority.Count(ctx, g.Resource)
+	require.NoError(t, err)
+	require.Zero(t, used)
 }

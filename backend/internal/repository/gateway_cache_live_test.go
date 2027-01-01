@@ -29,6 +29,7 @@ func TestGatewayCacheLiveCallIdentityAndController(t *testing.T) {
 		UserID:                33,
 		GroupID:               44,
 		LeaseID:               "lease",
+		MediaAuthority:        "regional:local:east",
 		Model:                 "gpt-live-test",
 		AttestationCiphertext: "encrypted-attestation",
 		CreatedAt:             time.Now(),
@@ -41,6 +42,7 @@ func TestGatewayCacheLiveCallIdentityAndController(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, record.CallID, loaded.CallID)
 	require.Equal(t, record.AccountID, loaded.AccountID)
+	require.Equal(t, record.MediaAuthority, loaded.MediaAuthority)
 	require.Equal(t, record.AttestationCiphertext, loaded.AttestationCiphertext)
 
 	claimed, err := cache.ClaimLiveController(context.Background(), record.CallHash, service.LiveControllerObserver, "observer-1")
@@ -49,9 +51,10 @@ func TestGatewayCacheLiveCallIdentityAndController(t *testing.T) {
 	claimed, err = cache.ClaimLiveController(context.Background(), record.CallHash, service.LiveControllerProxy, "proxy-1")
 	require.NoError(t, err)
 	require.True(t, claimed)
-	controller, err := cache.GetLiveController(context.Background(), record.CallHash)
+	controller, owner, err := cache.GetLiveController(context.Background(), record.CallHash)
 	require.NoError(t, err)
 	require.Equal(t, service.LiveControllerProxy, controller)
+	require.Equal(t, "proxy-1", owner)
 
 	released, err := cache.ReleaseLiveController(context.Background(), record.CallHash, "proxy-1")
 	require.NoError(t, err)

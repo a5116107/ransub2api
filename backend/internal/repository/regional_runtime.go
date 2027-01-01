@@ -316,6 +316,13 @@ func (c *regionalConcurrencyCache) RunRegionalRuntime(ctx context.Context) {
 		}
 		_, _ = c.database().ExecContext(cycle, "UPDATE regional_runtime_members SET heartbeat_at=clock_timestamp() WHERE epoch=$1 AND instance_id=$2", c.runtimeConfig.Epoch, c.runtimeConfig.Instance)
 		cancel()
+		// Both authorities can own media. Do not spend the broker/heartbeat
+		// budget or keep one blocked receipt at the head of every batch.
+		recovery, stop := context.WithTimeout(ctx, 2*time.Second)
+		if err := c.recoverLiveMedia(recovery); err != nil && ctx.Err() == nil {
+			slog.Warn("regional live media confirmation pending")
+		}
+		stop()
 		select {
 		case <-ctx.Done():
 			return

@@ -61,10 +61,22 @@ func (s *userLiveLoadSDPFailure) Do(req *http.Request, _ string, _ int64, _ int)
 		s.snapshot.accounts = nil
 	}
 	status := http.StatusServiceUnavailable
-	if s.mode == "nonretryable" {
+	body := `{"error":{"message":"offline refusal","type":"invalid_request_error"}}`
+	switch s.mode {
+	case "timeout":
+		status = http.StatusRequestTimeout
+	case "overloaded":
+		body = `{"error":{"type":"server_error"}}`
+	case "malformed":
+		body = `{"error":{"type":"invalid_request_error"}`
+	case "nonretryable":
 		status = http.StatusBadRequest
+	case "bad-gateway":
+		status = http.StatusBadGateway
+	case "gateway-timeout":
+		status = http.StatusGatewayTimeout
 	}
-	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":{"message":"offline refusal","type":"invalid_request_error"}}`))}, nil
+	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
 func (s *userLiveLoadSDPFailure) DoWithTLS(req *http.Request, proxy string, account int64, max int, _ *tlsfingerprint.Profile) (*http.Response, error) {
@@ -74,7 +86,7 @@ func (s *userLiveLoadSDPFailure) DoWithTLS(req *http.Request, proxy string, acco
 func TestUserLiveLoadRegionalCreateSDPTerminalFailureClosesJoint(t *testing.T) {
 	for _, local := range []bool{false, true} {
 		for _, userMax := range []int{0, 1} {
-			for _, mode := range []string{"nonretryable", "retry-exhausted", "selection-exhausted", "cancel"} {
+			for _, mode := range []string{"nonretryable", "retry-exhausted", "selection-exhausted", "cancel", "bad-gateway", "gateway-timeout", "timeout", "overloaded", "malformed"} {
 				t.Run(fmt.Sprintf("local=%t/userMax=%d/%s", local, userMax, mode), func(t *testing.T) {
 					ctx, cancel := context.WithCancel(context.Background())
 					defer cancel()
@@ -121,6 +133,25 @@ func TestUserLiveLoadRegionalCreateSDPTerminalFailureClosesJoint(t *testing.T) {
 					require.NoError(t, c.database().QueryRow(`SELECT lease_id,state,(identity->>'AccountID')::bigint
 FROM regional_live_handoffs WHERE region_id=$1 AND (identity->>'UserID')::bigint=$2`, c.region(), id).Scan(&leaseID, &state, &owner))
 					require.Equal(t, "closed", state)
+					var pending bool
+					require.NoError(t, c.database().QueryRow(`SELECT identity ? '_media_unconfirmed' FROM regional_live_handoffs WHERE region_id=$1 AND lease_id=$2`, c.region(), leaseID).Scan(&pending))
+					unknown := mode == "cancel" || mode == "bad-gateway" || mode == "gateway-timeout" || mode == "timeout" || mode == "overloaded" || mode == "malformed"
+					require.Equal(t, unknown, pending, "a missing or ambiguous creation reply needs upstream confirmation")
+					if unknown && !local {
+						for _, want := range []bool{true, false} {
+							tx, err := integrationDB.BeginTx(t.Context(), nil)
+							require.NoError(t, err)
+							defer func() { _ = tx.Rollback() }()
+							require.NoError(t, slots.LockAccountCapacity(t.Context(), tx, owner))
+							draining, err := slots.AccountPoolDraining(t.Context(), tx, owner, 1)
+							require.NoError(t, err)
+							require.NoError(t, tx.Rollback())
+							require.Equal(t, want, draining)
+							if want {
+								require.NoError(t, c.FinishLiveMedia(t.Context(), &service.LiveCallRecord{MediaAuthority: c.LiveMediaAuthority(), AccountID: owner, UserID: id, APIKeyID: id, LeaseID: leaseID}, true))
+							}
+						}
+					}
 					assertUserLiveLoad(t, c, id, 0)
 					n, err := c.count(context.Background(), "api_key", id)
 					require.NoError(t, err)
@@ -190,6 +221,7 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 		{"snapshot", false}, {"snapshot", true},
 		{"snapshot-after-grant-wait", false}, {"snapshot-after-grant-wait", true},
 		{"snapshot-during-old-release", true}, {"expired-during-pause", false},
+		{"old-unlimited-snapshot", false}, {"old-unlimited-snapshot", true},
 		{"drain", false}, {"drain", true},
 		{"expired", false}, {"expired", true},
 		{"future", false}, {"future", true},
@@ -245,13 +277,23 @@ func TestUserLiveLoadRegionalRechecksSignedSnapshotAfterBudgetWait(t *testing.T)
 				count++
 			}
 			for i := range count {
-				aid := newUserLiveLoadAccount(t, 1)
-				acquireUserLiveLoadResource(t, c, "account", aid, "setup-account")
-				require.NoError(t, c.ReleaseAccountSlot(ctx, aid, "setup-account"))
+				limit := 1
+				if tc.change == "old-unlimited-snapshot" && i == count-1 {
+					limit = 0
+				}
+				aid := newUserLiveLoadAccount(t, limit)
+				if limit > 0 {
+					acquireUserLiveLoadResource(t, c, "account", aid, "setup-account")
+					require.NoError(t, c.ReleaseAccountSlot(ctx, aid, "setup-account"))
+				} else {
+					// Even an unlimited Live handoff serializes on this row.
+					_, err := c.database().ExecContext(ctx, `INSERT INTO regional_slot_budgets(kind,resource_id) VALUES('account',$1)`, aid)
+					require.NoError(t, err)
+				}
 				ids = append(ids, aid)
 				accounts = append(accounts, &service.Account{
 					ID: aid, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
-					Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: i + 1,
+					Status: service.StatusActive, Schedulable: true, Concurrency: limit, Priority: i + 1,
 					Credentials: map[string]any{"access_token": "offline-token", "chatgpt_account_id": "offline-account"},
 				})
 			}
@@ -350,6 +392,18 @@ FROM pg_stat_activity WHERE pid=$1`, pid, "%"+lockTable+"%").Scan(&waiting)
 					}
 				}
 				publish(eligible)
+			case "old-unlimited-snapshot":
+				// The subscriber still has a valid, signed unlimited account.
+				// A shared database already knows about an outstanding pool seat.
+				_, err := locker.ExecContext(ctx, `UPDATE regional_slot_budgets SET primary_used=1 WHERE kind='account' AND resource_id=$1`, rejected)
+				require.NoError(t, err)
+				_, err = locker.ExecContext(ctx, `INSERT INTO regional_primary_slots(kind,resource_id,request_id,upstream_pool_id) VALUES('account',$1,$2,$3)`, rejected, fmt.Sprintf("prior-pool-%d", rejected), id)
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					require.NoError(t, NewRegionalSlotAuthority(integrationDB).Release(context.Background(), slots.Resource{Kind: "account", ID: rejected}, fmt.Sprintf("prior-pool-%d", rejected)))
+				})
+				_, err = locker.ExecContext(ctx, `INSERT INTO regional_slot_budgets(kind,resource_id,primary_used) VALUES('upstream_pool',$1,1)`, id)
+				require.NoError(t, err)
 			case "drain":
 				require.NoError(t, c.local.Drain(ctx, grantID))
 			case "key-drain":
