@@ -68,6 +68,12 @@ func (g Grant) ValidAt(n time.Time) bool {
 func sameIdentity(a, b Grant) bool {
 	return a.LeaseID == b.LeaseID && a.Region == b.Region && a.Resource == b.Resource && a.Slots == b.Slots && a.IssuedAt.Equal(b.IssuedAt)
 }
+
+// SameVersion compares the immutable identity and both mutable grant fields.
+func (g Grant) SameVersion(other Grant) bool {
+	return sameIdentity(g, other) && g.Revision == other.Revision && g.ExpiresAt.Equal(other.ExpiresAt)
+}
+
 func validRequest(id string) bool { return len(id) > 0 && len(id) <= 128 }
 func lockBudget(ctx context.Context, tx *sql.Tx, r Resource) error {
 	if err := r.Validate(); err != nil {
@@ -135,7 +141,7 @@ func (p *Primary) Issue(ctx context.Context, g Grant) error {
 	}
 	old, state, err := authorityGrant(ctx, tx, g.LeaseID)
 	if err == nil {
-		if !sameIdentity(old, g) || old.Revision != g.Revision || !old.ExpiresAt.Equal(g.ExpiresAt) {
+		if !old.SameVersion(g) {
 			return ErrConflict
 		}
 		if state != "open" {
@@ -429,7 +435,20 @@ func (p *Primary) Renew(ctx context.Context, g Grant) error {
 
 // BeginDrain must stop renewal on the authority before the region drains.
 func (p *Primary) BeginDrain(ctx context.Context, region, id string) error {
-	tx, err := p.DB.BeginTx(ctx, nil)
+	return p.beginDrain(ctx, region, id, nil)
+}
+
+// ConfirmAccountDrain only acknowledges a version already committed here.
+// It never creates, extends or releases a grant.
+func (p *Primary) ConfirmAccountDrain(ctx context.Context, region string, expected Grant) error {
+	if expected.Validate() != nil || expected.Region != region || expected.Resource.Kind != "account" {
+		return ErrConflict
+	}
+	return p.beginDrain(ctx, region, expected.LeaseID, &expected)
+}
+
+func (p *Primary) beginDrain(ctx context.Context, region, id string, expected *Grant) error {
+	tx, err := p.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -443,6 +462,16 @@ func (p *Primary) BeginDrain(ctx context.Context, region, id string) error {
 	}
 	if err := lockBudget(ctx, tx, g.Resource); err != nil {
 		return err
+	}
+	if expected != nil {
+		// A renewal may have committed while we waited for the budget.
+		current, _, err := authorityGrant(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !current.SameVersion(*expected) {
+			return ErrConflict
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE regional_slot_grants SET state='draining' WHERE lease_id=$1 AND state='open'`, id); err != nil {
 		return err

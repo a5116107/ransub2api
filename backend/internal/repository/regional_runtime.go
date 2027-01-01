@@ -27,23 +27,24 @@ import (
 // The provisioned membership describes the complete primary deployment epoch.
 // Revoking its old Redis identity is required before any regional grant.
 type RegionalConcurrencyRuntimeConfig struct {
-	Cutover          *RegionalCutoverConfig
-	Mode             string
-	Region           string
-	Instance         string
-	Epoch            string
-	PrimaryInstances []string
-	LegacyRedisUser  string
-	Listen           string
-	Endpoint         string
-	CAFile           string
-	CertFile         string
-	KeyFile          string
-	ServerPin        string
-	Scope            control.Scope
-	Targets          []RegionalSlotTarget
-	LifetimeSeconds  int
-	VideoForward     *video.ForwardConfig
+	Cutover                *RegionalCutoverConfig
+	Mode                   string
+	Region                 string
+	Instance               string
+	Epoch                  string
+	PrimaryInstances       []string
+	LegacyRedisUser        string
+	Listen                 string
+	Endpoint               string
+	CAFile                 string
+	CertFile               string
+	KeyFile                string
+	ServerPin              string
+	Scope                  control.Scope
+	Targets                []RegionalSlotTarget
+	DrainAccountOperations []string `json:",omitempty"`
+	LifetimeSeconds        int
+	VideoForward           *video.ForwardConfig
 }
 
 func readRegionalConcurrencyConfig(path string) (RegionalConcurrencyRuntimeConfig, error) {
@@ -73,6 +74,13 @@ func readRegionalConcurrencyConfig(path string) (RegionalConcurrencyRuntimeConfi
 	}
 	if c.Mode == "primary" && (len(c.PrimaryInstances) == 0 || c.LegacyRedisUser == "") {
 		return c, errors.New("regional grants require expected primary instances and revoked legacy Redis user")
+	}
+	drains := make(map[string]bool, len(c.DrainAccountOperations))
+	for _, id := range c.DrainAccountOperations {
+		if c.Mode != "regional" || id == "" || len(id) > 128 || strings.TrimSpace(id) != id || drains[id] {
+			return c, errors.New("invalid regional account drain operation")
+		}
+		drains[id] = true
 	}
 	seen := map[string]bool{}
 	for _, id := range c.PrimaryInstances {
@@ -137,11 +145,17 @@ func provideRegionalConcurrencyCache(base service.ConcurrencyCache, rdb *redis.C
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	cache.runtimeConfig = &c
+	cache.subscriberAccounts = accounts
+	// Do not let normal replay run before rejecting a conflicting withdrawal.
+	for _, id := range c.DrainAccountOperations {
+		if _, _, err = cache.readAccountDrain(ctx, db, id); err != nil {
+			return nil, errors.New("account drain requires an original operation outside the current assignment")
+		}
+	}
 	if _, err = db.ExecContext(ctx, "INSERT INTO regional_runtime_members(epoch,instance_id,role) VALUES($1,$2,$3) ON CONFLICT(epoch,instance_id) DO UPDATE SET heartbeat_at=clock_timestamp(),role=EXCLUDED.role", c.Epoch, c.Instance, c.Mode); err != nil {
 		return nil, err
 	}
-	cache.runtimeConfig = &c
-	cache.subscriberAccounts = accounts
 	if err := cache.prepareControl(); err != nil {
 		return nil, err
 	}
@@ -243,6 +257,83 @@ type RegionalSlotTarget struct {
 	Capacity int
 }
 
+// Check the original operation at startup, before contacting the authority,
+// and again under its queue lock. No local connection is held across an RPC.
+func (c *regionalConcurrencyCache) readAccountDrain(ctx context.Context, q sqlQueryer, id string) (slots.Grant, bool, error) {
+	var op, state string
+	var raw []byte
+	if err := scanSingleRow(ctx, q, `SELECT operation,state,payload FROM regional_broker_operations
+ WHERE operation_id=$1 AND operation IN ('slots/issue','slots/renew') AND state IN ('pending','installed') FOR UPDATE`, []any{id}, &op, &state, &raw); err != nil {
+		return slots.Grant{}, false, err
+	}
+	var g slots.Grant
+	if c.local == nil || c.subscriberAccounts == nil || json.Unmarshal(raw, &g) != nil || g.Validate() != nil ||
+		g.Region != c.local.Region || g.Resource.Kind != "account" || (op == "slots/issue") != (g.Revision == 1) ||
+		c.subscriberAccounts[g.Resource.ID] || c.local.Targets[g.Resource] != 0 {
+		return slots.Grant{}, false, slots.ErrConflict
+	}
+	return g, state == "pending", nil
+}
+
+// A successful drain acknowledgement is not a return receipt: persist the
+// exact version first, then let Local.Close recheck holders and Live media.
+func (c *regionalConcurrencyCache) reconcileAccountDrain(ctx context.Context, id string) error {
+	if c.local == nil || c.brokerClient == nil || c.local.Targets == nil {
+		return slots.ErrConflict
+	}
+	// Never charge a network round trip against a SQL lock-wait deadline.
+	const phase = 2 * time.Second
+	lookup, readDone := context.WithTimeout(ctx, phase)
+	g, _, err := c.readAccountDrain(lookup, c.local.DB, id)
+	readDone()
+	if err != nil {
+		return err
+	}
+	confirm, cancel := context.WithTimeout(ctx, phase)
+	err = c.brokerClient.ConfirmAccountDrain(confirm, g)
+	cancel()
+	if err != nil {
+		return err
+	}
+	finish, stop := context.WithTimeout(ctx, phase)
+	defer stop()
+	tx, err := c.local.DB.BeginTx(finish, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	locked, pending, err := c.readAccountDrain(finish, tx, id)
+	if err != nil {
+		return err
+	}
+	if !g.SameVersion(locked) {
+		return slots.ErrConflict
+	}
+	if err = c.local.RecordAccountDrainTx(finish, tx, g, pending); err != nil {
+		return err
+	}
+	if pending {
+		if _, err = tx.ExecContext(finish, `UPDATE regional_broker_operations SET state='installed' WHERE operation_id=$1`, id); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	check, checked := context.WithTimeout(ctx, phase)
+	receipt, err := c.local.Close(check, g.LeaseID)
+	checked()
+	if err != nil {
+		return err
+	}
+	if receipt.Revision != g.Revision {
+		return slots.ErrConflict
+	}
+	send, sent := context.WithTimeout(ctx, phase)
+	defer sent()
+	return c.brokerClient.CloseSlots(send, receipt)
+}
+
 func (c *regionalConcurrencyCache) RunRegionalRuntime(ctx context.Context) {
 	if c.runtimeConfig == nil {
 		return
@@ -286,6 +377,40 @@ func (c *regionalConcurrencyCache) RunRegionalRuntime(ctx context.Context) {
 			c.brokerClient.Close()
 		}
 	}()
+	// A slow return must not delay grant renewal, media recovery or the
+	// heartbeat. Stop the one optional worker before closing its client.
+	if len(c.runtimeConfig.DrainAccountOperations) > 0 {
+		drainCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			drains := append([]string(nil), c.runtimeConfig.DrainAccountOperations...)
+			tick := time.NewTicker(5 * time.Second)
+			defer tick.Stop()
+			for drainCtx.Err() == nil && !c.runtimeFailed.Load() {
+				id := drains[0]
+				if err := c.reconcileAccountDrain(drainCtx, id); err != nil {
+					// A missing authority record must not starve other returns.
+					copy(drains, drains[1:])
+					drains[len(drains)-1] = id
+					if drainCtx.Err() == nil {
+						slog.Warn("regional account drain awaiting confirmation", "remaining", len(drains))
+					}
+				} else {
+					drains = drains[1:]
+					if len(drains) == 0 {
+						return
+					}
+				}
+				select {
+				case <-drainCtx.Done():
+					return
+				case <-tick.C:
+				}
+			}
+		}()
+		defer func() { stop(); <-done }()
+	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -376,7 +501,8 @@ func (c *regionalConcurrencyCache) prepareControl() error {
 		handler := c.withFundsControl(slotsHandler)
 		c.controlServer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientCAs: roots, ClientAuth: tls.RequireAndVerifyClientCert}}
 	} else {
-		if c.local == nil || c.local.Region != cfg.Region || cfg.Endpoint == "" || cfg.Listen != "" || len(cfg.Targets) == 0 || cfg.LifetimeSeconds < 30 || cfg.LifetimeSeconds > 3600 {
+		drainOnly := len(cfg.DrainAccountOperations) > 0 && c.subscriberAccounts != nil && len(c.subscriberAccounts) == 0
+		if c.local == nil || c.local.Region != cfg.Region || cfg.Endpoint == "" || cfg.Listen != "" || (len(cfg.Targets) == 0 && !drainOnly) || cfg.LifetimeSeconds < 30 || cfg.LifetimeSeconds > 3600 {
 			return errors.New("regional broker endpoint and bounded targets required")
 		}
 		targets := make(map[slots.Resource]int, len(cfg.Targets))

@@ -119,6 +119,42 @@ func (l *Local) InstallTx(ctx context.Context, tx *sql.Tx, g Grant) error {
 	return nil
 }
 
+// RecordAccountDrainTx is only for exact grants confirmed draining by the
+// authority. Never install an open grant, reset usage or reopen a closed row.
+func (l *Local) RecordAccountDrainTx(ctx context.Context, tx *sql.Tx, g Grant, pending bool) error {
+	if g.Validate() != nil || g.Region != l.Region || g.Resource.Kind != "account" || l.Targets == nil || l.Targets[g.Resource] != 0 {
+		return ErrConflict
+	}
+	if err := lockBudget(ctx, tx, g.Resource); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	// Only a pending first issue may legitimately lack a local record.
+	if pending && g.Revision == 1 {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO regional_local_slot_grants(lease_id, grant_payload, region_id, kind, resource_id, slots, state)
+ VALUES ($1,$2,$3,'account',$4,$5,'draining') ON CONFLICT DO NOTHING`, g.LeaseID, string(raw), l.Region, g.Resource.ID, g.Slots); err != nil {
+			return err
+		}
+	}
+	old, _, _, err := localGrant(ctx, tx, g.LeaseID, l.Region)
+	if err != nil {
+		return err
+	}
+	exact := g.Revision == old.Revision && g.ExpiresAt.Equal(old.ExpiresAt)
+	lostRenewal := pending && g.Revision-1 == old.Revision && g.ExpiresAt.After(old.ExpiresAt)
+	if !sameIdentity(old, g) || (!exact && !lostRenewal) {
+		return ErrConflict
+	}
+	var id string
+	return tx.QueryRowContext(ctx, `UPDATE regional_local_slot_grants SET grant_payload=$2,
+ state=CASE WHEN state='closed' THEN state ELSE 'draining' END
+ WHERE lease_id=$1 AND region_id=$3 AND kind='account' AND resource_id=$4 AND slots=$5 RETURNING lease_id`,
+		g.LeaseID, string(raw), l.Region, g.Resource.ID, g.Slots).Scan(&id)
+}
+
 // Read the immutable resource identity before taking the grant row lock.
 func (l *Local) grantResource(ctx context.Context, tx *sql.Tx, id string) (Resource, error) {
 	var r Resource
@@ -272,7 +308,7 @@ type DrainReceipt struct {
 }
 
 func (l *Local) Close(ctx context.Context, id string) (DrainReceipt, error) {
-	tx, err := l.DB.BeginTx(ctx, nil)
+	tx, err := l.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return DrainReceipt{}, err
 	}
