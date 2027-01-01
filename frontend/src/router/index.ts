@@ -13,7 +13,7 @@ import { useAdminComplianceStore } from '@/stores/adminCompliance'
 import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
 import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
-import { resolveCompletedSetupRedirectPath } from './setupRedirect'
+import { resolveCompletedSetupRedirectPath, signedInHome } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
 
 /**
@@ -1082,18 +1082,12 @@ router.beforeEach(async (to, _from, next) => {
   if (!requiresAuth) {
     // If already authenticated and trying to access login/register, redirect to appropriate dashboard
     if (authStore.isAuthenticated && (to.path === '/login' || to.path === '/register')) {
-      // In backend mode, non-admin users should NOT be redirected away from login
-      // (they are blocked from all protected routes, so redirecting would cause a loop)
-      if (appStore.backendModeEnabled && !authStore.isAdmin) {
-        if (authStore.isObserver) {
-          next('/admin/accounts')
-        } else {
-          next()
-        }
-        return
+      // A customer has no protected home in backend-only mode.
+      if (appStore.backendModeEnabled && !authStore.isAdmin && !authStore.isObserver) {
+        next()
+      } else {
+        next(signedInHome(authStore.isAdmin, authStore.isObserver))
       }
-      // Admin users go to admin dashboard, regular users go to user dashboard
-      next(authStore.isAdmin ? '/admin/dashboard' : authStore.isObserver ? '/admin/accounts' : '/dashboard')
       return
     }
     // Model Plaza:公开路由但受「启用开关 + 可选强制登录」双重控制(后端同口径 fail-closed)

@@ -2,9 +2,12 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginView from '@/views/auth/LoginView.vue'
 
-const { getPublicSettingsMock, pushMock } = vi.hoisted(() => ({
+const { getPublicSettingsMock, pushMock, auth, query, requires2FA } = vi.hoisted(() => ({
   getPublicSettingsMock: vi.fn(),
-  pushMock: vi.fn()
+  pushMock: vi.fn(),
+  auth: { isAdmin: false, isObserver: false, login: vi.fn(), loginWithPasskey: vi.fn(), login2FA: vi.fn() },
+  query: {} as { redirect?: string | string[] },
+  requires2FA: vi.fn(() => false)
 }))
 
 const publicSettings = {
@@ -33,7 +36,7 @@ const publicSettings = {
 vi.mock('vue-router', () => ({
   useRouter: () => ({
     push: pushMock,
-    currentRoute: { value: { query: {} } }
+    currentRoute: { value: { query } }
   })
 }))
 
@@ -49,11 +52,7 @@ vi.mock('vue-i18n', () => ({
 }))
 
 vi.mock('@/stores', () => ({
-  useAuthStore: () => ({
-    login: vi.fn(),
-    loginWithPasskey: vi.fn(),
-    login2FA: vi.fn()
-  }),
+  useAuthStore: () => auth,
   useAppStore: () => ({
     showError: vi.fn(),
     showSuccess: vi.fn(),
@@ -64,7 +63,7 @@ vi.mock('@/stores', () => ({
 vi.mock('@/api/auth', () => ({
   buildOAuthLoginStartURL: vi.fn(),
   getPublicSettings: (...args: unknown[]) => getPublicSettingsMock(...args),
-  isTotp2FARequired: vi.fn(() => false),
+  isTotp2FARequired: requires2FA,
   isWeChatWebOAuthEnabled: vi.fn(() => false),
   startOAuthLogin: vi.fn()
 }))
@@ -81,7 +80,7 @@ function mountLogin() {
         LoginAgreementPrompt: true,
         OidcOAuthSection: true,
         RouterLink: { template: '<a><slot /></a>' },
-        TotpLoginModal: true,
+        TotpLoginModal: { template: `<button data-test="verify" @click="$emit('verify', '123456')" />`, methods: { setVerifying: vi.fn(), setError: vi.fn() } },
         TurnstileWidget: true,
         WechatOAuthSection: true,
         transition: false
@@ -90,10 +89,13 @@ function mountLogin() {
   })
 }
 
-describe('LoginView registration entry', () => {
+describe('LoginView', () => {
   beforeEach(() => {
     getPublicSettingsMock.mockReset()
     pushMock.mockReset()
+    delete query.redirect
+    Object.assign(auth, { isAdmin: false, isObserver: false })
+    auth.login.mockResolvedValue({})
     getPublicSettingsMock.mockResolvedValue(publicSettings)
   })
 
@@ -114,5 +116,59 @@ describe('LoginView registration entry', () => {
     await flushPromises()
 
     expect(wrapper.text()).not.toContain('auth.signUp')
+  })
+
+  it.each([
+    ['admin', undefined, '/admin/dashboard'],
+    ['observer', undefined, '/admin/accounts'],
+    ['user', undefined, '/dashboard'],
+    ['admin', '/admin/upstream-channels?channel_id=7#check', '/admin/upstream-channels?channel_id=7#check'],
+    ['observer', ['/one', '/two'], '/admin/accounts'],
+    ['admin', '//example.invalid', '/admin/dashboard']
+  ] as const)('routes %s after password login with redirect %j', async (role, redirect, path) => {
+    auth.isAdmin = role === 'admin'
+    auth.isObserver = role === 'observer'
+    query.redirect = typeof redirect === 'object' ? [...redirect] : redirect
+    const wrapper = mountLogin()
+    await flushPromises()
+    await wrapper.get('#email').setValue('test@example.org')
+    await wrapper.get('#password').setValue('sample-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(pushMock).toHaveBeenCalledWith(path)
+    wrapper.unmount()
+  })
+
+  it('waits for the second factor before choosing the observer home', async () => {
+    requires2FA.mockReturnValueOnce(true)
+    auth.login.mockResolvedValueOnce({ temp_token: 'test' })
+    const wrapper = mountLogin()
+    await flushPromises()
+    await wrapper.get('#email').setValue('test@example.org')
+    await wrapper.get('#password').setValue('sample-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(pushMock).not.toHaveBeenCalled()
+    auth.isObserver = true
+    await wrapper.get('[data-test="verify"]').trigger('click')
+    await flushPromises()
+    expect(pushMock).toHaveBeenCalledWith('/admin/accounts')
+    wrapper.unmount()
+  })
+
+  it('uses the same role home after passkey login', async () => {
+    vi.stubGlobal('PublicKeyCredential', class {})
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, passkey_enabled: true })
+    auth.isAdmin = true
+    const wrapper = mountLogin()
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(b => b.text() === 'auth.passkeySignIn')!.trigger('click')
+      await flushPromises()
+      expect(pushMock).toHaveBeenCalledWith('/admin/dashboard')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
   })
 })

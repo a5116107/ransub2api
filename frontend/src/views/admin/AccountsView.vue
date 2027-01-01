@@ -1493,11 +1493,13 @@ const performanceAccount = ref<Account | null>(null)
 // undefined means unavailable; null is an explicitly disabled Ops threshold.
 const performanceErrorThreshold = ref<number | null | undefined>(undefined)
 const loadPerformanceErrorThreshold = async () => {
+  performanceErrorThreshold.value = undefined
+  if (!authStore.isAdmin) return
   try {
     const thresholds = await adminAPI.ops.getMetricThresholds()
-    if (!accountViewDisposed) performanceErrorThreshold.value = thresholds.upstream_error_rate_percent_max ?? null
+    if (!accountViewDisposed && authStore.isAdmin) performanceErrorThreshold.value = thresholds.upstream_error_rate_percent_max ?? null
   } catch {
-    if (!accountViewDisposed) performanceErrorThreshold.value = undefined
+    // Leave the threshold unavailable; never interpret a failed read as disabled.
   }
 }
 let performanceAbort: AbortController | null = null

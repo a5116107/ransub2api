@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
+import { signedInHome } from '@/router/setupRedirect'
 import { journeyOwner } from '@/router/upstreamWorkbench'
 import { smartToolAllowed, smartToolVisibility } from '@/utils/smartOpsSidebar'
-import { computed, onMounted, onBeforeUnmount, provide, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, provide, ref, watch } from 'vue'
+import EmptyState from '@/components/common/EmptyState.vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
@@ -95,7 +97,38 @@ watch(
   }
 )
 
+function checkAdminStatus() {
+  // An unavailable status has a retry action, not a partially loaded admin page.
+  void adminComplianceStore.fetchStatus().catch(() => {})
+}
+
+const adminId = computed(() => authStore.isAdmin ? authStore.user?.id : undefined)
+watch(adminId, (id, previous) => {
+  if (previous !== undefined) adminComplianceStore.reset()
+  if (id !== undefined && !adminComplianceStore.initialized) checkAdminStatus()
+}, { immediate: true })
+
+// Wait only at entry. A later 423 must not discard a form or replay a write.
+const waitingForConfirmation = ref(false)
+const confirmed = computed(() => adminComplianceStore.initialized && !adminComplianceStore.shouldShow)
+watch([() => route.path, adminId, confirmed], ([path, id, ready], [previous, owner]) => {
+  if (ready || path !== previous || id !== owner) {
+    waitingForConfirmation.value = !ready && id !== undefined &&
+      !!(route.meta.requiresAdmin || route.meta.requiresAccountManagement)
+  }
+}, { immediate: true })
+
+// A profile refresh can remove access without triggering a navigation guard.
+const lostAccess = computed(() => (route.meta.requiresAdmin && !authStore.isAdmin) ||
+  (route.meta.requiresAccountManagement && !authStore.canManageAccounts))
+watch(lostAccess, denied => {
+  if (denied) {
+    void router.replace(authStore.isAuthenticated ? signedInHome(authStore.isAdmin, authStore.isObserver) : '/login')
+  }
+}, { immediate: true })
+
 function onAdminComplianceRequired(event: Event) {
+  if (!authStore.isAdmin) return
   const detail = (event as CustomEvent<Record<string, string>>).detail || {}
   adminComplianceStore.requireAcknowledgement(detail)
 }
@@ -124,11 +157,6 @@ watch(
   (isAuthenticated, oldValue, onCleanup) => {
     if (isAuthenticated) {
       void claimLotteryInvitation()
-      if (authStore.isAdmin) {
-        adminComplianceStore.fetchStatus().catch((error) => {
-          console.error('Failed to fetch admin compliance status:', error)
-        })
-      }
 
       // User logged in: preload subscriptions and start polling (skipped when the
       // subscription feature is switched off; see the flag watcher below)
@@ -161,7 +189,6 @@ watch(
       // User logged out: clear data and stop polling
       subscriptionStore.clear()
       announcementStore.reset()
-      adminComplianceStore.reset()
       supportTicketStore.reset()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
@@ -206,7 +233,11 @@ onMounted(async () => {
 
 <template>
   <NavigationProgress />
-  <RouterView />
+  <RouterView v-if="!lostAccess && !waitingForConfirmation" :key="route.meta.requiresAccountManagement ? adminId : undefined" />
+  <EmptyState v-else-if="!lostAccess && !adminComplianceStore.initialized"
+    :title="adminComplianceStore.loading ? $t('common.loading') : $t('adminCompliance.statusFailed')"
+    :action-text="adminComplianceStore.loading ? undefined : $t('common.tryAgain')"
+    :action-icon="false" @action="checkAdminStatus" />
   <Toast />
   <AnnouncementPopup />
   <AdminComplianceDialog />

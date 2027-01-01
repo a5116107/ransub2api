@@ -30,6 +30,22 @@ describe('scheduled fingerprint conclusions', () => {
     expect(wrapper.get(history).text()).toBe(original)
     wrapper.unmount()
   })
+  it.each(['zh', 'en'])('counts only samples attempted in the selected scope in %s', async locale => {
+    const { run } = modelTraceScheduledFixture()
+    const wrapper = mount(ModelTraceScheduledResult, { global: { plugins: [createI18n({ legacy: false, locale, messages: { zh, en } })] } })
+    expect(wrapper.text()).not.toContain('/ 3')
+    await wrapper.setProps({ result: { ...run, samples: [] } })
+    expect(wrapper.text()).not.toContain('/ 3')
+    await wrapper.setProps({ result: { ...run, samples: run.samples.map(s => ({ ...s, accepted: false })) } })
+    expect(wrapper.text()).toContain('0 / 3')
+    await wrapper.setProps({ result: run, scopeStatus: 'matching' })
+    expect(wrapper.text()).toContain('3 / 3')
+    for (const scopeStatus of ['different', 'unknown']) {
+      await wrapper.setProps({ scopeStatus })
+      expect(wrapper.text()).not.toContain('/ 3')
+    }
+    wrapper.unmount()
+  })
   it('keeps a real mismatch and its lifetime without calling the comparison a pass', () => {
     const { run, validity, at } = modelTraceScheduledFixture()
     run.assessment!.candidate_alignment = 'different'

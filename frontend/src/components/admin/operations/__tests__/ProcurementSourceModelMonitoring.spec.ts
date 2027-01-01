@@ -77,6 +77,16 @@ describe('source model existing-monitoring read', () => {
     expect(saveProcurementManagement).toHaveBeenCalledWith(42,expect.objectContaining({version:2,mode:'review',scopes:[selection]}),expect.any(AbortSignal))
     expect(w.emitted('scopeChanged')).toEqual([[42, 'saving'], [42, saved]])
   })
+  it('does not turn an unobserved fingerprint into a historical result', async () => {
+    const data = result()
+    data.result.modeltrace_observation = { version: 1, status: 'not_observed', scope_status: 'unknown' }
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view()
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="source-monitoring-conclusion"]').exists()).toBe(true)
+    expect(w.find('[data-testid="source-modeltrace"]').exists()).toBe(false)
+  })
   it('shows same-scope v6 separately and withdraws it on refresh failure or selection change', async () => {
     const data = result(), { run, validity, at } = modelTraceScheduledFixture()
     const selected = { ...entry(), service_tier: 'unspecified', reasoning_effort: 'low' }

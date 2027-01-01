@@ -142,6 +142,7 @@ export default {
   },
 
   adminCompliance: {
+    statusFailed: 'Could not load the compliance status',
     title: 'Deployment and Operation Compliance Acknowledgment',
     blockingNotice: 'Deployment and operation compliance acknowledgment is required before continuing to use the console.',
     riskNotice: 'This acknowledgment provides clear, conspicuous, and reproducible notice of compliance obligations and operation risks for self-hosted instances.',

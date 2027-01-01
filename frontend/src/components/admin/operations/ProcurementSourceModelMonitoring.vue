@@ -121,7 +121,7 @@
           </details>
         </template>
       </section>
-      <ModelTraceScheduledResult v-if="state === 'matching' && snapshot.result.modeltrace_observation" :result="snapshot.result.modeltrace_observation.run" :model="entry.model" :validity="snapshot.result.modeltrace_observation.validity" :scope-status="snapshot.result.modeltrace_observation.scope_status" :observed-now="observedNow" data-testid="source-modeltrace" />
+      <ModelTraceScheduledResult v-if="state === 'matching' && snapshot.result.modeltrace_observation?.status === 'historical'" :result="snapshot.result.modeltrace_observation.run" :model="entry.model" :validity="snapshot.result.modeltrace_observation.validity" :scope-status="snapshot.result.modeltrace_observation.scope_status" :observed-now="observedNow" data-testid="source-modeltrace" />
       <section v-if="state === 'matching' && snapshot.result.tool_call_observation" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600">
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="text-sm font-medium">{{ t(p + '.toolTitle') }}</h4>
