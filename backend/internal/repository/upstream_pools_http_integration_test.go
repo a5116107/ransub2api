@@ -41,19 +41,12 @@ func TestUpstreamPoolListCurrentBindingHTTP(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	var uid, aid, pid, emptyPID int64
-	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role) VALUES ('pool-admin@test.invalid','fixture','admin') RETURNING id`).Scan(&uid))
+	var aid, pid, emptyPID int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials,concurrency) VALUES ('live line','openai','apikey','{"api_key":"not-for-pool-read"}',3) RETURNING id`).Scan(&aid))
 	doc := fmt.Sprintf(`{"name":"parent","base_url":"https://user:fixture-url-credential@supplier.test.invalid/?key=fixture-url-query#fixture-url-fragment","concurrency":5,"in_use":99,"lines":[{"account_id":%d,"name":"obsolete","platform":"obsolete","group_ids":[997],"concurrency":98,"can_probe":true,"can_trace":true,"in_use":99,"initial_models":["import-only"],"provenance":{"key":"import-only"}}]}`, aid)
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('parent',$1::jsonb) RETURNING id`, doc).Scan(&pid))
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO upstream_pools(name,config) VALUES('empty','{"in_use":88,"lines":[]}') RETURNING id`).Scan(&emptyPID))
-	userRepo := repository.NewUserRepository(client, db)
-	u, err := userRepo.GetByID(ctx, uid)
-	require.NoError(t, err)
-	cfg := &config.Config{JWT: config.JWTConfig{Secret: "pool-http-isolated-test", ExpireHour: 1}}
-	auth := service.NewAuthService(client, userRepo, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
-	token, err := auth.GenerateToken(ctx, u)
-	require.NoError(t, err)
+	adminRouter, tokens := workbenchRoleSessions(ctx, t, db, client)
 	clients, _ := repository.SharedConcurrencyRedisClients(t, 1)
 	cache := clients[0]
 	base := repository.NewConcurrencyCache(cache, 15, 30)
@@ -69,24 +62,28 @@ func TestUpstreamPoolListCurrentBindingHTTP(t *testing.T) {
 		t.Cleanup(concurrency.StopAPIKeyQueue)
 		accounts := admin.NewAccountHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, concurrency, nil, nil, nil, nil)
 		accounts.SetUpstreamBillingProbeService(probe)
-		router := gin.New()
-		routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: accounts, Channel: admin.NewChannelHandler(channels, nil, nil)}}, middleware.NewAdminAuthMiddleware(auth, service.NewUserService(userRepo, nil, nil, nil), nil, nil), middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), nil, nil, nil)
-		return router
+		return adminRouter(&handler.AdminHandlers{Account: accounts, Channel: admin.NewChannelHandler(channels, nil, nil)})
 	}
 	router := newRouter(base)
-	get := func() *httptest.ResponseRecorder {
+	request := func(role string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequestWithContext(ctx, "GET", "/api/v1/admin/accounts/upstream-pools", nil)
-		req.Header.Set("Authorization", "Bearer "+token)
+		if role != "" {
+			req.Header.Set("Authorization", "Bearer "+tokens[role])
+		}
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
-		require.Equal(t, 200, w.Code, w.Body.String())
+		require.Equal(t, want, w.Code, role)
 		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 		for _, value := range []string{"not-for-pool-read", "import-only", "obsolete", "fixture-url-"} {
 			require.NotContains(t, w.Body.String(), value)
 		}
 		return w
 	}
+	for role, status := range map[string]int{"": 401, service.RoleUser: 403, service.RoleObserver: 403} {
+		require.NotContains(t, request(role, status).Body.String(), "live line")
+	}
+	get := func() *httptest.ResponseRecorder { return request(service.RoleAdmin, 200) }
 	read := func(wantLoad int, wantPool *int, noLines bool) service.UpstreamChannelBinding {
 		t.Helper()
 		w := get()

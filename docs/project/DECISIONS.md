@@ -9420,3 +9420,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 用本地 TLS 服务接生产 Gemini 元数据/下载和 Vertex 列表/分对象客户端，真实账号仓储与 PG 451、Redis 用户下载限额同测。拒绝零出站，途中撤销不发下一跳，已命中后截断不返回成功。隔离库模拟已持久化的新池绑定：旧下载未结束时取席失败，单图转本地读取后允许取席但仍占下载额度，ZIP 封口成功或写入失败后均可取席，结束后两种占用归零。曾因用例共用请求号触发 `regional slot lease identity conflict`，改为按账号唯一的请求号，保留 446 全局防重。
 - Windows Go 1.27.4 `go test -race`：service/handler 定向 100 根（319 通过事件），10.270s/3.393s；仓储 integration 4 根重复两轮 12.202s，补断言失败清理后重跑 11.444s，含 14 个下载场景×2，零跳过。unit 两包、integration 仓储 vet 均 0。真实云端 GCS 和跨区停旧未验。Linux 复用缓存首次离线缺模块，改挂本机只读模块下载缓存，原 handler 批图及符号链接用例 2.141s 通过；Windows 原符号链接用例仍因权限跳过，未改用例或宿主权限。
 - Sol/Astra 静态技术复审通过，按反馈移除写失败恒真断言，单图关闭兜底先于下载限额归零检查执行。非 GitHub 托管审批，未跑 CI。S32-06 已开始验证（前端 142 项，PG 权限/池设置等 7 根 32 事件通过），未将角色测试当成运营实走；40 项仍完成 26，在办 14，待开始 0。
+
+## 2027-01-02 · S32-06 工作台角色登录及池/监测 API（本地子验收完成）
+- [工作台](monitor-driven-scheduling-design.md#upstream-v2323)：原监测预算草稿、采购监测预览/应用及池列表测试直接签发令牌，部分自建路由。改为共用正式注册的认证与管理路由，在隔离 PG/Redis 用三种临时角色登录、核对双令牌和 `/auth/me`。测试管理员首次访问池列表为 423，仅在测试库完成首次确认后访问；池列表、监测预览和应用按原权限检查匿名 401、用户及观察员 403、管理员正常访问。拒绝响应不缓存池清单，不调整生产权限。
+- Sol 指出池列表 20 秒时限未传给新登录步骤；建用户、登录、身份读回和首次确认现继承调用方上下文，修后 Sol 和本轮 Astra 技术复审批准。`go test -race -tags=integration ./internal/repository` 定向联合批图、准入及工作台 11 根 50 事件 72.988s、零跳过，仓储 vet 0。`pnpm --dir frontend test:run upstream-workbench ProcurementSourceModelMonitoring ProcurementSharedMonitoringPreview`：3 文件 142 通过，含旧入口、切换模型撤证、无样本及糖果/动画/指纹历史；前端用模拟 API，未实采供应商数据。
+- 上述为进程内 HTTP、数据库与组件验证，非完整浏览器/公网角色旅程、跨副本演练或 S32-03 分站独立登录。S32-06 仍须在候选页面核对运营身份和混站同组模型、完整池管理。统一统计 40 项，完成 26，在办 14，待开始 0；免 CI，独立托管审批及生产交付仍待办。

@@ -1,6 +1,6 @@
 # 项目状态与恢复检查点
 <!-- resume:start -->
-S32-04批图本地过；核S32-06，禁CI。
+批图/角色API过；#22待实走，禁CI。
 <!-- resume:end -->
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [上游同步](monitor-driven-scheduling-design.md#upstream-v2323) · [历史](DECISIONS.md)
 ## 任务 65%
@@ -88,7 +88,7 @@ S32-04批图本地过；核S32-06，禁CI。
 |S32-04 池护栏|done|单席/归还/精度/设置/迟写/删除、Live排空重选、目标/旧队列/资金/撤号丢答、停机、451断连/计数、四类清单、缓存变更/恢复停机|
 |S32-05|in_progress|双减/释放/重放、共享Redis无人重放恢复过；待实支/正式包|
 |S32-05 千问报价|done|状态/内容原价、重放单扣、分站拒绝零账；PG37过|
-|S32-06|in_progress|UI142/PG7过；待登录实走/池管理|
+|S32-06|in_progress|UI142/PG7、三角色登录过；待运营实走/池管理|
 |S32-07|in_progress|#22草稿；待锁版复审/独立托管审批/发行上线|
 ## 外部等待
 - S32-03：运维验跨副本附件回收，管理员确认预审模型及外发。
