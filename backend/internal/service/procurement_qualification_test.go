@@ -347,7 +347,7 @@ func TestProcurementCurrentSupplySeparatesQualificationMembershipAndCapacity(t *
 }
 
 func TestProcurementCurrentSupplyRejectsExpiredAndDifferentScope(t *testing.T) {
-	for _, scenario := range []string{"expired", "backwards-clock", "future-evidence", "expired-evidence", "policy", "product", "account", "public-model", "protocol", "effort", "mapping", "dispatchable", "duplicate-check", "missing-check", "duplicate-account", "missing-member"} {
+	for _, scenario := range []string{"expired", "backwards-clock", "future-evidence", "expired-evidence", "policy", "product", "account", "public-model", "protocol", "effort", "mapping", "dispatchable", "pool-preview", "duplicate-check", "missing-check", "duplicate-account", "missing-member"} {
 		t.Run(scenario, func(t *testing.T) {
 			out, product, accounts, capacity := procurementSupplyFixture(t)
 			e := out.Reconciliation.Changes[0].Checks[0].Review.QualificationEvidence
@@ -376,6 +376,8 @@ func TestProcurementCurrentSupplyRejectsExpiredAndDifferentScope(t *testing.T) {
 				out.Scopes[0].SourceMapping.Revision++
 			case "dispatchable":
 				e.Dispatchable = true
+			case "pool-preview":
+				e.ReviewedPoolID = 9
 			case "duplicate-check":
 				change := &out.Reconciliation.Changes[0]
 				change.Checks = append(change.Checks, change.Checks[0])

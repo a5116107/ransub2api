@@ -616,6 +616,8 @@ export default {
     cacheThreshold: "Required: at least {rate}% cached input tokens · {rounds} warm rounds",
     cacheMeasured: "Measured: {rate}% · {rounds} warm rounds",
     cacheBoundary: "Synthetic measurement for this upstream, not customer-key traffic or proof of cross-key cache sharing.",
+    poolReview: 'Pool #{id} · Preview only, routing off',
+    poolReviewBoundary: 'Checked this model at the default product price. No identity certification or capacity reservation.',
     qualificationTitle: 'Complete supply check',
     qualificationStates: { qualified: 'Qualified · Current evidence complete', blocked: 'Not qualified · Requirements unmet', pending: 'Pending · Requirements not yet met', not_evaluated: 'Complete supply not evaluated' },
     qualificationReasons: { all_supply_evidence_passed: 'All supply checks passed for this source, model and request mode.', evidence_failed: 'At least one check failed. Review the results below.', model_not_allowed: 'The product or account does not allow this model.', evidence_unavailable: 'Required checks are missing or expired; qualification remains pending.', scope_unconfirmed: 'Scope or evidence is not fully matched; qualification remains pending.', expired: 'This conclusion expired. Read again.', not_evaluated: 'Only configured requirements were checked, not overall supply eligibility.' },

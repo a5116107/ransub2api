@@ -31,24 +31,19 @@ var (
 	errRegionalAccountPaused = fmt.Errorf("account is paused: %w", slots.ErrUnavailable)
 )
 
-func readRegionalAccountAdmission(ctx context.Context, tx *sql.Tx, id int64) (slots.AccountAdmission, error) {
+const accountCapacitySQL = `SELECT concurrency, ` + poolBindingSQL + `,
+ CASE WHEN jsonb_typeof(extra->'upstream_pool_id')='number' THEN extra->>'upstream_pool_id' END,
+ CASE WHEN jsonb_typeof(extra->'upstream_pool_concurrency')='number' THEN extra->>'upstream_pool_concurrency' END
+ FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable=true`
+
+// Read the original numeric JSON tokens: the account projection may already
+// have rounded a BIGINT pool ID or lost the distinction between 2 and 2.0.
+func scanAccountCapacity(row *sql.Row) (slots.AccountAdmission, error) {
 	var account slots.AccountAdmission
 	var hasBinding bool
 	var poolID, poolLimit sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT concurrency, `+poolBindingSQL+`,
- CASE WHEN jsonb_typeof(extra->'upstream_pool_id')='number' THEN extra->>'upstream_pool_id' END,
- CASE WHEN jsonb_typeof(extra->'upstream_pool_concurrency')='number' THEN extra->>'upstream_pool_concurrency' END
- FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable=true FOR SHARE`,
-		id).Scan(&account.Limit, &hasBinding, &poolID, &poolLimit)
-	if err != nil {
+	if err := row.Scan(&account.Limit, &hasBinding, &poolID, &poolLimit); err != nil {
 		return account, err
-	}
-	var paused bool
-	if err := tx.QueryRowContext(ctx, `SELECT `+accountAdmissionPausedSQL, id).Scan(&paused); err != nil {
-		return account, err
-	}
-	if paused {
-		return account, errRegionalAccountPaused
 	}
 	if hasBinding {
 		id, idErr := strconv.ParseInt(poolID.String, 10, 64)
@@ -59,6 +54,21 @@ func readRegionalAccountAdmission(ctx context.Context, tx *sql.Tx, id int64) (sl
 			return account, errRegionalPoolBinding
 		}
 		account.PoolID, account.PoolLimit = id, int(limit)
+	}
+	return account, nil
+}
+
+func readRegionalAccountAdmission(ctx context.Context, tx *sql.Tx, id int64) (slots.AccountAdmission, error) {
+	account, err := scanAccountCapacity(tx.QueryRowContext(ctx, accountCapacitySQL+` FOR SHARE`, id))
+	if err != nil {
+		return account, err
+	}
+	var paused bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+accountAdmissionPausedSQL, id).Scan(&paused); err != nil {
+		return account, err
+	}
+	if paused {
+		return account, errRegionalAccountPaused
 	}
 	return account, nil
 }

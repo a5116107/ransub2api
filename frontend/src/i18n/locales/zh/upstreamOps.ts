@@ -616,6 +616,8 @@ export default {
     cacheThreshold: "要求：Token 命中率至少 {rate}% · 至少 {rounds} 轮暖请求",
     cacheMeasured: "本次实测：{rate}% · {rounds} 轮暖请求",
     cacheBoundary: "这是指定上游的合成实测，不是下游 Key 的业务命中率，也不证明跨 Key 缓存共享。",
+    poolReview: '池 #{id} · 仅预演，暂不接单',
+    poolReviewBoundary: '按产品默认价检查当前模型。结果不证明模型身份，也不占用并发。',
     qualificationTitle: '完整供货检查',
     qualificationStates: { qualified: '合格 · 当前证据齐备', blocked: '不合格 · 当前未达标', pending: '待核 · 暂未满足', not_evaluated: '未评估完整供货' },
     qualificationReasons: { all_supply_evidence_passed: '该来源、模型和请求方式的全部供货检查通过。', evidence_failed: '有检查明确未通过，请查看下面的结果。', model_not_allowed: '当前产品或账号未允许此模型。', evidence_unavailable: '所需检查缺失或已过期，暂不认定合格。', scope_unconfirmed: '范围或证据尚未完整对应，暂不认定合格。', expired: '本次结论已到期，请重新读取。', not_evaluated: '本次只核对已配置的要求，不判断能否供货。' },

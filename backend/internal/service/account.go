@@ -334,6 +334,10 @@ func (a *Account) schedulingBlockReasonAt(now time.Time) string {
 	if a.hasUpstreamPoolBinding() {
 		return "shared_capacity_unavailable"
 	}
+	return a.accountLimitsBlockReasonAt(now)
+}
+
+func (a *Account) accountLimitsBlockReasonAt(now time.Time) string {
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
 		return "account_expired"
 	}

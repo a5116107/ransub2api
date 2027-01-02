@@ -34,6 +34,18 @@ beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('source model existing-monitoring read', () => {
+  it('does not offer a supply write while shared capacity is unavailable', async () => {
+    const data = result()
+    data.result.product_procurement = { version: 3, group_id: 42, policy_revision: 1, price_basis: 'group_default', default_d: 1, threshold: .9, state: 'constraints_passed', price_class: 'admitted',
+      candidate: { in_product: true, source_state: 'pass' }, source_approval: { version: 1, mapping_id: item().id, local_group_id: item().local_group_id, state: 'pass' },
+      account_controls: { version: 1, state: 'fail', reason: 'shared_capacity_unavailable', evaluated_at: data.observed_at, valid_until: data.result.source_observation!.valid_until } }
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = mount(Monitoring, { props: { item: item(), entry: entry(), product: { id: 42, name: 'Stable sales', platform: 'openai' }, readOnOpen: true } }); wrappers.push(w)
+    await flushPromises()
+    expect(w.find('[data-testid="source-product-name"]').exists()).toBe(true)
+    expect(w.find('[data-testid="source-scope-authorization"]').exists()).toBe(false)
+    expect(readProcurementManagement).not.toHaveBeenCalled()
+  })
   it('saves the selected scope with explicit review consent and independently reads it back', async () => {
     const data = result(), at = data.observed_at, until = new Date(Date.parse(at)+30000).toISOString()
     data.result.product_procurement = { version: 3, group_id: 42, policy_revision: 1, price_basis: 'group_default', default_d: 1, threshold: .9, state: 'constraints_passed', price_class: 'admitted',

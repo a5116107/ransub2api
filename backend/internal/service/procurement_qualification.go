@@ -9,6 +9,7 @@ import (
 // Evidence eligibility is compiled from the existing same-snapshot gates.
 // It is not membership, a capacity lease, model identity or send permission.
 type ProcurementQualificationPreview struct {
+	ReviewedPoolID  int64                                  `json:"reviewed_pool_id,string,omitempty"`
 	Version         int                                    `json:"version"`
 	State           string                                 `json:"state"`
 	Reason          string                                 `json:"reason"`
@@ -52,6 +53,9 @@ func (r *ProcurementScopeClassification) AssessQualification(command *Procuremen
 	r.QualificationEvidence = e
 	defer func() { r.Qualification = e.State }()
 	p := r.Product
+	if p != nil && p.AccountControls != nil {
+		e.ReviewedPoolID = p.AccountControls.reviewedPoolID
+	}
 	if p != nil && p.CatalogRevision != nil {
 		revision := *p.CatalogRevision
 		e.CatalogRevision = &revision
@@ -245,7 +249,7 @@ func (r *ProcurementManagementPreview) ObserveCurrentSupply(product *Group, acco
 				e := review.QualificationEvidence
 				scope := review.Scope
 				scope.ConnectionScope = ""
-				if e.Version != 1 || e.Dispatchable || e.AccountID != change.AccountID || e.GroupID != product.ID ||
+				if e.Version != 1 || e.Dispatchable || e.ReviewedPoolID != 0 || e.AccountID != change.AccountID || e.GroupID != product.ID ||
 					e.PolicyRevision != product.ProcurementPolicy.Revision || e.PublicModel != selection.Request.PublicModel ||
 					e.Scope != scope || scope != selection.Request.Scope || e.SourceMapping == nil || *e.SourceMapping != selection.SourceMapping ||
 					e.EvaluatedAt.IsZero() || e.EvaluatedAt.After(r.ReadCompletedAt) || review.AccountID != change.AccountID ||

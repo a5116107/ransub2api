@@ -99,6 +99,22 @@ func (p *Primary) reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID 
 	if err != nil || current != admission {
 		return false, err
 	}
+	currentMember, err := AccountPoolMember(ctx, tx, accountID, admission)
+	if err != nil || !currentMember {
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE regional_slot_budgets SET primary_used=primary_used+1
+ WHERE kind=$1 AND resource_id=$2 AND primary_used < $3`, upstreamPoolBudget, admission.PoolID, admission.PoolLimit)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// AccountPoolMember checks only the document and mirror, not seat availability.
+// Admission must hold the pool budget lock; diagnostics use a read-only snapshot.
+func AccountPoolMember(ctx context.Context, tx *sql.Tx, accountID int64, admission AccountAdmission) (bool, error) {
 	// The account mirror is not membership authority. Read the committed pool
 	// document after locking its budget, without locking the document row:
 	// management writes serialize on the document before locking accounts and
@@ -107,7 +123,7 @@ func (p *Primary) reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID 
 	// the pool reader cannot decode as int64. Only expand bounded arrays;
 	// malformed documents are unavailable, not a SQL failure or a new seat.
 	var currentMember bool
-	err = tx.QueryRowContext(ctx, `SELECT CASE
+	err := tx.QueryRowContext(ctx, `SELECT CASE
  WHEN jsonb_typeof(config->'lines') IS DISTINCT FROM 'array' THEN false
  WHEN jsonb_array_length(config->'lines') NOT BETWEEN 1 AND 100 THEN false
  ELSE (SELECT count(*) = count(DISTINCT line->'account_id') FILTER (
@@ -121,16 +137,7 @@ func (p *Primary) reserveAccountPool(ctx context.Context, tx *sql.Tx, accountID 
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil || !currentMember {
-		return false, err
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE regional_slot_budgets SET primary_used=primary_used+1
- WHERE kind=$1 AND resource_id=$2 AND primary_used < $3`, upstreamPoolBudget, admission.PoolID, admission.PoolLimit)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	return currentMember, err
 }
 
 func releaseAccountPool(ctx context.Context, tx *sql.Tx, poolID int64) error {

@@ -157,11 +157,12 @@ const ProcurementPreviewTTL = 30 * time.Second
 // A short-lived snapshot of the original account controls, not a capacity
 // reservation, parent credential check or complete product qualification.
 type ProcurementAccountControlsPreview struct {
-	Version     int        `json:"version"`
-	State       string     `json:"state"`
-	Reason      string     `json:"reason"`
-	EvaluatedAt time.Time  `json:"evaluated_at"`
-	ValidUntil  *time.Time `json:"valid_until"`
+	reviewedPoolID int64
+	Version        int        `json:"version"`
+	State          string     `json:"state"`
+	Reason         string     `json:"reason"`
+	EvaluatedAt    time.Time  `json:"evaluated_at"`
+	ValidUntil     *time.Time `json:"valid_until"`
 }
 
 func procurementAccountControlsAt(account *Account, id int64, at time.Time) *ProcurementAccountControlsPreview {
@@ -211,6 +212,21 @@ func procurementAccountControlsAt(account *Account, id int64, at time.Time) *Pro
 	}
 	out.ValidUntil = &until
 	return out
+}
+
+// ReviewPoolMember is only for the administrator's single-source read.
+// Keep every control ahead of the capacity check, and resume the remaining
+// account checks at the same timestamp. Never change the schedulable account.
+func (p *ProcurementAccountControlsPreview) ReviewPoolMember(account *Account, poolID int64) {
+	if p == nil || poolID <= 0 || account == nil || !account.hasUpstreamPoolBinding() || p.State != "fail" || p.Reason != "shared_capacity_unavailable" {
+		return
+	}
+	p.reviewedPoolID = poolID
+	if reason := account.accountLimitsBlockReasonAt(p.EvaluatedAt); reason != "" {
+		p.Reason = reason
+		return
+	}
+	p.State, p.Reason = "pass", "account_controls_passed"
 }
 
 func (p *ProcurementProductPreview) priceState() string {

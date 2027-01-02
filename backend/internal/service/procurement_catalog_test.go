@@ -359,6 +359,19 @@ func TestProcurementAccountControlsRejectProtectedAccounts(t *testing.T) {
 			require.Equal(t, "constraints_passed", result.Product.State, "price must remain independent of account protection")
 			require.Equal(t, "fail", result.Product.EvaluatedGates.State, "protected accounts must not receive an aggregate pass")
 			require.Equal(t, "not_evaluated", result.Qualification)
+			// The preview may remove only the independent-capacity veto.
+			before := result.Product.AccountControls.Reason
+			a.Extra["upstream_pool_id"] = 7
+			a.Extra["upstream_pool_concurrency"] = 2
+			controls := procurementAccountControlsAt(a, a.ID, at)
+			controls.ReviewPoolMember(a, 7)
+			if before == "shared_capacity_unavailable" {
+				require.Equal(t, "pass", controls.State)
+			} else {
+				require.Equal(t, "fail", controls.State)
+				require.Equal(t, before, controls.Reason)
+			}
+			require.False(t, a.IsSchedulable())
 		})
 	}
 }
