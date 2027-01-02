@@ -49,6 +49,17 @@ type UsageSettlementRepository interface {
 	ApplyUsage(context.Context, *UsageBillingCommand, *UsageLog) (*UsageBillingRecovery, error)
 }
 
+// These receipts describe only cache cleanup, never recoverable monetary work.
+type DirectBalanceCacheReceipt struct {
+	UsageLogID int64
+	UserID     int64
+}
+
+type directBalanceCacheRepository interface {
+	ClaimDirectBalanceCache(context.Context, int) ([]DirectBalanceCacheReceipt, error)
+	AcknowledgeDirectBalanceCache(context.Context, ...int64) error
+}
+
 type imageBillingStageRepository interface {
 	// True only if this call created the journal event and confirmed its commit.
 	StageUsageBillingForReceipt(context.Context, *UsageBillingCommand, *UsageLog) (bool, error)
@@ -191,7 +202,18 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 					auth.InvalidateAuthCacheByKey(finalizeCtx, p.APIKey.Key)
 				}
 			}
-			finalizePostUsageBilling(finalizeCtx, p, deps, &recovered.Result)
+			if finalizePostUsageBilling(finalizeCtx, p, deps, &recovered.Result) && cmd.TeamID == nil && recovered.Result.NewBalance != nil {
+				acknowledgeDirectBalanceCache(finalizeCtx, repo, recovered.Event.Usage.ID)
+			}
+		} else if recovered != nil && recovered.Settled && cmd.TeamID == nil && cmd.BalanceCost > 0 {
+			// An exact replay confirmed canonical usage. Repair its balance
+			// cache even if the original commit or DEL response was lost.
+			// Do not rerun financial, quota or notification side effects.
+			finalizeCtx, cancel := detachedBillingContext(ctx)
+			defer cancel()
+			if invalidateBalanceAfterUsage(finalizeCtx, deps.billingCacheService, cmd.UserID) {
+				acknowledgeDirectBalanceCache(finalizeCtx, repo, recovered.Event.Usage.ID)
+			}
 		}
 	} else {
 		auth, _ := p.APIKeyService.(APIKeyAuthCacheInvalidator)
@@ -242,6 +264,18 @@ func ProvideUsageRecordWorkerPool(cfg *config.Config, billing UsageBillingReposi
 	ctx, cancel := context.WithCancel(context.Background())
 	p.billingRecoveryCancel = cancel
 	p.startBalanceSettlements(ctx, cfg, billing, cache, settings)
+	if direct, ok := billing.(directBalanceCacheRepository); ok && cache != nil && cache.cache != nil {
+		p.startBillingRecovery(ctx, "direct balance cache", func(ctx context.Context) error {
+			return recoverDirectBalanceCache(ctx, direct, cache)
+		})
+	}
+	p.startBillingRecovery(ctx, "durable billing", func(ctx context.Context) error {
+		return recoverUsageBillingBatch(ctx, repo, cache, auth)
+	})
+	return p
+}
+
+func (p *UsageRecordWorkerPool) startBillingRecovery(ctx context.Context, name string, recoverBatch func(context.Context) error) {
 	p.lifecycleWg.Add(1)
 	go func() {
 		defer p.lifecycleWg.Done()
@@ -249,9 +283,9 @@ func ProvideUsageRecordWorkerPool(cfg *config.Config, billing UsageBillingReposi
 		defer ticker.Stop()
 		for {
 			cycle, stop := context.WithTimeout(ctx, 5*time.Second)
-			err := recoverUsageBillingBatch(cycle, repo, cache, auth)
+			err := recoverBatch(cycle)
 			if err != nil && ctx.Err() == nil {
-				logger.LegacyPrintf("usage_billing.recovery", "durable billing cycle incomplete: %v", err)
+				logger.LegacyPrintf("usage_billing.recovery", "%s cycle incomplete: %v", name, err)
 			}
 			stop()
 			select {
@@ -261,7 +295,38 @@ func ProvideUsageRecordWorkerPool(cfg *config.Config, billing UsageBillingReposi
 			}
 		}
 	}()
-	return p
+}
+
+func acknowledgeDirectBalanceCache(ctx context.Context, billing DurableUsageBillingRepository, usageLogID int64) {
+	if repo, ok := billing.(directBalanceCacheRepository); ok && usageLogID > 0 {
+		if err := repo.AcknowledgeDirectBalanceCache(ctx, usageLogID); err != nil {
+			logger.LegacyPrintf("usage_billing.recovery", "direct balance cache acknowledgement failed: %v", err)
+		}
+	}
+}
+
+func recoverDirectBalanceCache(ctx context.Context, repo directBalanceCacheRepository, cache *BillingCacheService) error {
+	receipts, err := repo.ClaimDirectBalanceCache(ctx, 64)
+	if err != nil || len(receipts) == 0 {
+		return err
+	}
+	var failures error
+	ack := make([]int64, 0, len(receipts))
+	for _, receipt := range receipts {
+		if ctx.Err() != nil {
+			failures = errors.Join(failures, ctx.Err())
+			break
+		}
+		if err := cache.InvalidateUserBalance(ctx, receipt.UserID); err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		ack = append(ack, receipt.UsageLogID)
+	}
+	if len(ack) > 0 {
+		failures = errors.Join(failures, repo.AcknowledgeDirectBalanceCache(ctx, ack...))
+	}
+	return failures
 }
 
 func recoverUsageBillingBatch(ctx context.Context, repo DurableUsageBillingRepository, cache *BillingCacheService, auth APIKeyAuthCacheInvalidator) error {

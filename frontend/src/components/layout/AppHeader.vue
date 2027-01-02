@@ -21,12 +21,12 @@
         </div>
       </div>
 
-      <AnnouncementTicker v-if="user" @open="announcementBell?.openDetail($event)" />
+      <AnnouncementTicker v-if="selfServiceOwner" @open="announcementBell?.openDetail($event)" />
 
       <!-- Right: Announcements + Docs + Language + Subscriptions + Balance + User Dropdown -->
       <div class="flex shrink-0 items-center gap-1 sm:gap-3">
         <!-- Announcement Bell -->
-        <AnnouncementBell v-if="user" ref="announcementBell" />
+        <AnnouncementBell v-if="selfServiceOwner" ref="announcementBell" />
 
         <!-- Docs Link -->
         <a
@@ -42,7 +42,7 @@
 
         <!-- Model Plaza Entry (icon only below sm) -->
         <router-link
-          v-if="user && modelPlazaEnabled"
+          v-if="selfServiceOwner && modelPlazaEnabled"
           :to="{ path: '/model-plaza', query: { embedded: '1' } }"
           :title="t('nav.modelPlaza')"
           :aria-label="t('nav.modelPlaza')"
@@ -56,7 +56,7 @@
         <LocaleSwitcher />
 
         <!-- Subscription Progress (for users with active subscriptions; not mounted at all when the feature is off) -->
-        <SubscriptionProgressMini v-if="user && subscriptionFeatureEnabled" />
+        <SubscriptionProgressMini v-if="selfServiceOwner && subscriptionFeatureEnabled" />
 
         <!-- Balance Display -->
         <div
@@ -174,12 +174,12 @@
               </div>
 
               <div class="py-1">
-                <router-link to="/profile" @click="closeDropdown" class="dropdown-item">
+                <router-link v-if="selfServiceOwner" to="/profile" @click="closeDropdown" class="dropdown-item">
                   <Icon name="user" size="sm" />
                   {{ t('nav.profile') }}
                 </router-link>
 
-                <router-link to="/keys" @click="closeDropdown" class="dropdown-item">
+                <router-link v-if="selfServiceOwner" to="/keys" @click="closeDropdown" class="dropdown-item">
                   <Icon name="key" size="sm" />
                   {{ t('nav.apiKeys') }}
                 </router-link>
@@ -271,6 +271,7 @@
 </template>
 
 <script setup lang="ts">
+import { useSelfServiceOwner } from '@/composables/useSelfServiceOwner'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -295,6 +296,7 @@ const route = useRoute()
 const { t, locale } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const selfServiceOwner = useSelfServiceOwner()
 const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
 const { copyToClipboard } = useClipboard()

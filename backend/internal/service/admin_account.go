@@ -321,6 +321,7 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 		Notes:                 cloneAccountValuePointer(source.Notes),
 		Platform:              source.Platform,
 		Type:                  source.Type,
+		StreamOnly:            &source.StreamOnly,
 		Credentials:           credentials,
 		Extra:                 extra,
 		ProxyID:               cloneAccountValuePointer(proxyID),
@@ -475,6 +476,7 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		Notes:                    normalizeAccountNotes(input.Notes),
 		Platform:                 input.Platform,
 		Type:                     input.Type,
+		StreamOnly:               input.StreamOnly != nil && *input.StreamOnly,
 		Credentials:              input.Credentials,
 		Extra:                    accountExtra,
 		ProxyID:                  input.ProxyID,
@@ -1100,6 +1102,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	if input.AutoPauseOnExpired != nil {
 		account.AutoPauseOnExpired = *input.AutoPauseOnExpired
+	}
+	if input.StreamOnly != nil {
+		account.StreamOnly = *input.StreamOnly
 	}
 
 	ctx, err = prepareUpstreamBillingManualApplicability(ctx, account, input.ManualRateApplicability, time.Now())
@@ -1782,20 +1787,46 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 }
 
 func (s *adminServiceImpl) DeleteAccount(ctx context.Context, id int64) error {
-	// 级联删除 spark 影子账号（先删影子，再删母账号）
+	// One parent and its Spark shadow are one deletion, even in a mixed
+	// batch. A scoped administrator has already opened the transaction.
+	if s.entClient != nil && dbent.TxFromContext(ctx) == nil {
+		_, err := s.scopedAdminTransaction(ctx, id, true, func(txctx context.Context) (*Account, error) {
+			return nil, s.DeleteAccount(txctx, id)
+		})
+		return err
+	}
 	shadows, err := s.accountRepo.ListShadowsByParent(ctx, id)
 	if err != nil {
 		return fmt.Errorf("list spark shadows for cascade delete: %w", err)
+	}
+	if len(shadows) > 0 && dbent.TxFromContext(ctx) != nil {
+		// Validate the whole family before touching any shadow's group or
+		// plan. A busy plan must not obscure a binding on the parent.
+		guard, ok := s.accountRepo.(interface {
+			LockAccountDeletion(context.Context, []int64) error
+		})
+		if !ok {
+			return fmt.Errorf("account deletion guard unavailable")
+		}
+		ids := []int64{id}
+		for _, shadow := range shadows {
+			ids = append(ids, shadow.ID)
+		}
+		if err := guard.LockAccountDeletion(ctx, ids); err != nil {
+			return err
+		}
 	}
 	for _, shadow := range shadows {
 		if err := s.accountRepo.Delete(ctx, shadow.ID); err != nil {
 			return fmt.Errorf("cascade delete spark shadow %d: %w", shadow.ID, err)
 		}
+		if dbent.TxFromContext(ctx) != nil {
+			AfterAccountCommit(ctx, func(committed context.Context) {
+				s.publishAccountCommit(committed, shadow.ID)
+			})
+		}
 	}
-	if err := s.accountRepo.Delete(ctx, id); err != nil {
-		return err
-	}
-	return nil
+	return s.accountRepo.Delete(ctx, id)
 }
 
 func (s *adminServiceImpl) ClearAccountError(ctx context.Context, id int64) (*Account, error) {

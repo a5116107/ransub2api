@@ -407,6 +407,45 @@ describe('API Client', () => {
       expect(localStorage.getItem('auth_token')).toBe('active-session')
     })
 
+    it('does not expire a replacement session on a cancelled opening quote’s late 401', async () => {
+      const { subsitesAPI } = await import('@/api/subsites')
+      localStorage.setItem('auth_token', 'previous-session')
+      let start!: () => void
+      const sent = new Promise<void>(resolve => { start = resolve })
+      let rejectResponse!: () => void
+      apiClient.defaults.adapter = config => new Promise((_resolve, reject) => {
+        rejectResponse = () => reject({ config, response: { status: 401, data: { code: 401 } } })
+        start()
+      })
+      const quote = new AbortController()
+      const result = subsitesAPI.openingConfig(quote.signal)
+      await sent
+      localStorage.setItem('auth_token', 'replacement-session')
+      quote.abort()
+      rejectResponse()
+      await expect(result).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+      expect(localStorage.getItem('auth_token')).toBe('replacement-session')
+      expect(sessionStorage.getItem('auth_expired')).toBeNull()
+    })
+
+    it.each([false, true])('leaves the replacement login intact on a late 401 (refresh=%s)', async hasRefresh => {
+      localStorage.setItem('auth_token', 'previous-session')
+      localStorage.setItem('auth_user', JSON.stringify({ id: 1 }))
+      const refresh = await import('@/api/tokenRefresh')
+      const renew = vi.spyOn(refresh, 'refreshAuthTokens').mockRejectedValue(new Error('unexpected refresh'))
+      apiClient.defaults.adapter = async config => {
+        localStorage.setItem('auth_token', 'replacement-session')
+        localStorage.setItem('auth_user', JSON.stringify({ id: 2 }))
+        if (hasRefresh) localStorage.setItem('refresh_token', 'replacement-refresh')
+        throw { config, response: { status: 401, data: { code: 401 } } }
+      }
+      await expect(apiClient.get('/auth/me')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(renew).not.toHaveBeenCalled()
+      expect(localStorage.getItem('auth_token')).toBe('replacement-session')
+      expect(localStorage.getItem('auth_user')).toBe(JSON.stringify({ id: 2 }))
+      expect(sessionStorage.getItem('auth_expired')).toBeNull()
+    })
+
     it('无 refresh_token 时 401 清除 localStorage', async () => {
       localStorage.setItem('auth_token', 'expired-token')
       // 不设置 refresh_token
@@ -543,6 +582,40 @@ describe('API Client', () => {
         expect(localStorage.getItem(key)).toBeNull()
       }
       expect(sessionStorage.getItem('auth_expired')).toBe('1')
+    })
+
+    it('keeps a replacement login independent while the old refresh fails', async () => {
+      const signIn = (id: number) => {
+        localStorage.setItem('auth_user', JSON.stringify({ id }))
+        localStorage.setItem('auth_token', `access-${id}`)
+        localStorage.setItem('refresh_token', `refresh-${id}`)
+      }
+      let rejectOld!: (reason: Error) => void
+      const renew = vi.spyOn(axios, 'post')
+        .mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject }))
+        .mockResolvedValueOnce({ data: { code: 0, data: {
+          access_token: 'renewed', refresh_token: 'rotated', expires_in: 3600, token_type: 'Bearer',
+        } } })
+      apiClient.defaults.adapter = async config => {
+        if (config.headers.Authorization !== 'Bearer renewed') {
+          throw { config, response: { status: 401, data: { code: 401 } } }
+        }
+        return { config, status: 200, data: { code: 0, data: { id: 2 } }, statusText: 'OK', headers: {} }
+      }
+      signIn(1)
+      const first = apiClient.get('/auth/me')
+      await vi.waitFor(() => expect(renew).toHaveBeenCalledOnce())
+      signIn(2)
+      const second = apiClient.get('/auth/me')
+      rejectOld(new Error('previous session ended'))
+      const [previous, current] = await Promise.allSettled([first, second])
+      expect(previous).toMatchObject({ status: 'rejected', reason: { code: 'AUTH_SESSION_CHANGED' } })
+      expect(current).toMatchObject({ status: 'fulfilled', value: { data: { id: 2 } } })
+      expect(renew).toHaveBeenCalledTimes(2)
+      expect(localStorage.getItem('auth_user')).toBe(JSON.stringify({ id: 2 }))
+      expect(localStorage.getItem('auth_token')).toBe('renewed')
+      expect(localStorage.getItem('refresh_token')).toBe('rotated')
+      expect(sessionStorage.getItem('auth_expired')).toBeNull()
     })
 
     it('刷新期间换号时旧请求不会清除新会话', async () => {

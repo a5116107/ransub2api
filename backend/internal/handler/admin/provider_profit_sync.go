@@ -42,7 +42,7 @@ func (h *ChannelHandler) SyncProviderProfitCharges(c *gin.Context) {
 		matureProviderError(c, err)
 		return
 	}
-	if p.SiteType != "sub2api" || p.Revision < 1 {
+	if p.SiteType != "sub2api" || p.AuthMode == service.MatureProviderAuthModeKeyProbe || p.Revision < 1 {
 		response.BadRequest(c, "Usage reconciliation requires a Sub2API provider")
 		return
 	}

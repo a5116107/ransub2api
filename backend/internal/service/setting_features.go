@@ -22,23 +22,32 @@ const (
 )
 
 type CollaborationSettings struct {
-	TeamsEnabled    bool `json:"teams_enabled"`
-	SubsitesEnabled bool `json:"subsites_enabled"`
+	TeamsEnabled             bool     `json:"teams_enabled"`
+	SubsitesEnabled          bool     `json:"subsites_enabled"`
+	PlatformDomainSuffixes   []string `json:"subsite_platform_domain_suffixes"`
+	PlatformReservedPrefixes []string `json:"subsite_platform_reserved_prefixes"`
+	PlatformPrefixMinLength  *int     `json:"subsite_platform_prefix_min_length"`
 }
 
-// GetCollaborationSettings reads both gates in one snapshot, using the same
-// exact comparison as team admission and gateway pricing.
+// GetCollaborationSettings reads the switches and domain settings in one snapshot.
 func (s *SettingService) GetCollaborationSettings(ctx context.Context) (CollaborationSettings, error) {
 	if s == nil || s.settingRepo == nil {
 		return CollaborationSettings{}, ErrServiceUnavailable
 	}
-	values, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyTeamsEnabled, SettingKeySubsitesEnabled})
+	values, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyTeamsEnabled, SettingKeySubsitesEnabled, SettingKeySubsitePlatformDomainSuffixes, SettingKeySubsitePlatformReservedPrefixes, SettingKeySubsitePlatformPrefixMinLength})
 	if err != nil {
 		return CollaborationSettings{}, ErrServiceUnavailable.WithCause(err)
 	}
+	policy, parseErr := ParseSubsitePlatformPolicy(values)
+	if parseErr != nil {
+		// Show the other settings and let administrators replace bad suffixes.
+		delete(values, SettingKeySubsitePlatformDomainSuffixes)
+		policy, _ = ParseSubsitePlatformPolicy(values)
+		policy.Suffixes = nil
+	}
 	return CollaborationSettings{
-		TeamsEnabled:    values[SettingKeyTeamsEnabled] == "true",
-		SubsitesEnabled: values[SettingKeySubsitesEnabled] == "true",
+		TeamsEnabled: values[SettingKeyTeamsEnabled] == "true", SubsitesEnabled: values[SettingKeySubsitesEnabled] == "true",
+		PlatformDomainSuffixes: policy.Suffixes, PlatformReservedPrefixes: policy.ReservedPrefixes, PlatformPrefixMinLength: &policy.MinLength,
 	}, nil
 }
 
@@ -46,10 +55,40 @@ func (s *SettingService) SaveCollaborationSettings(ctx context.Context, v Collab
 	if s == nil || s.settingRepo == nil {
 		return ErrServiceUnavailable
 	}
-	if err := s.settingRepo.SetMultiple(ctx, map[string]string{
+	values := map[string]string{
 		SettingKeyTeamsEnabled:    strconv.FormatBool(v.TeamsEnabled),
 		SettingKeySubsitesEnabled: strconv.FormatBool(v.SubsitesEnabled),
-	}); err != nil {
+	}
+	for _, field := range []struct {
+		key       string
+		entries   []string
+		limit     int
+		normalize func(string) (string, error)
+	}{
+		{SettingKeySubsitePlatformDomainSuffixes, v.PlatformDomainSuffixes, 50, NormalizeSubsiteDomain},
+		{SettingKeySubsitePlatformReservedPrefixes, v.PlatformReservedPrefixes, 200, normalizeSubsitePlatformPrefix},
+	} {
+		if field.entries == nil {
+			continue
+		}
+		clean, err := normalizeSubsitePlatformList(field.entries, field.limit, field.normalize)
+		if err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(clean)
+		if err != nil {
+			return ErrServiceUnavailable.WithCause(err)
+		}
+		values[field.key] = string(encoded)
+	}
+	if v.PlatformPrefixMinLength != nil {
+		min := *v.PlatformPrefixMinLength
+		if min < 1 || min > 63 {
+			return ErrSubsiteInvalid
+		}
+		values[SettingKeySubsitePlatformPrefixMinLength] = strconv.Itoa(min)
+	}
+	if err := s.settingRepo.SetMultiple(ctx, values); err != nil {
 		return ErrServiceUnavailable.WithCause(err)
 	}
 	if s.onUpdate != nil {

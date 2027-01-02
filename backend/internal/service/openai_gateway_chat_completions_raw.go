@@ -88,6 +88,11 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	// drain path that existed before admission was added.
 	latest, admissionErr := s.admitOpenAITurn(context.WithoutCancel(ctx), c, account, originalModel)
 	if admissionErr != nil {
+		// The OpenAI attempt scope distinguishes direct raw dispatch from a
+		// fallback after a Responses send. Other providers do not record it.
+		if account != nil && account.IsOpenAI() {
+			admissionErr = markOpenAIInitialAdmissionError(ctx, admissionErr)
+		}
 		return nil, admissionErr
 	}
 	account = latest

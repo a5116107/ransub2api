@@ -290,7 +290,14 @@ func (s *adminServiceImpl) scopedAdminTransaction(ctx context.Context, id int64,
 	if err = lockScopedAdminAccount(txctx, tx, id); err != nil {
 		return nil, err
 	}
-	if _, err = tx.Client().ExecContext(txctx, "SELECT id FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id); err != nil {
+	lockAccounts := "SELECT id FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR UPDATE"
+	if deleted {
+		// Match pool writers' ascending account order, including imported
+		// shadows whose IDs may precede their parent's.
+		lockAccounts = `SELECT id FROM accounts WHERE deleted_at IS NULL
+ AND (id=$1 OR (parent_account_id=$1 AND quota_dimension='spark')) ORDER BY id FOR UPDATE`
+	}
+	if _, err = tx.Client().ExecContext(txctx, lockAccounts, id); err != nil {
 		return nil, err
 	}
 	if _, err = tx.Client().ExecContext(txctx, "SELECT account_id FROM account_groups WHERE account_id = $1 FOR UPDATE", id); err != nil {
@@ -303,12 +310,16 @@ func (s *adminServiceImpl) scopedAdminTransaction(ctx context.Context, id int64,
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	if repo, ok := s.accountRepo.(interface {
-		ScopedAdminCommitted(context.Context, int64, bool)
-	}); ok {
-		repo.ScopedAdminCommitted(ctx, id, deleted)
-	}
+	s.publishAccountCommit(ctx, id)
 	return result, nil
+}
+
+func (s *adminServiceImpl) publishAccountCommit(ctx context.Context, id int64) {
+	if repo, ok := s.accountRepo.(interface {
+		ScopedAdminCommitted(context.Context, int64)
+	}); ok {
+		repo.ScopedAdminCommitted(ctx, id)
+	}
 }
 
 // scopedAdminMergeGroups 只替换授权关联，保留调用者不可操作的既有分组。
@@ -357,10 +368,6 @@ func (s *adminServiceImpl) scopedAdminCreateTransaction(ctx context.Context, inp
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	if repo, ok := s.accountRepo.(interface {
-		ScopedAdminCommitted(context.Context, int64, bool)
-	}); ok {
-		repo.ScopedAdminCommitted(ctx, account.ID, false)
-	}
+	s.publishAccountCommit(ctx, account.ID)
 	return account, nil
 }

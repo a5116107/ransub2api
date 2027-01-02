@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import adminComplianceAPI, { type AdminComplianceStatus } from '@/api/admin/compliance'
 import { getLocale } from '@/i18n'
 
@@ -8,14 +8,13 @@ const FALLBACK_EN_PHRASE = 'I have read, understood, and agree to the Sub2API De
 
 export const useAdminComplianceStore = defineStore('adminCompliance', () => {
   const status = ref<AdminComplianceStatus | null>(null)
-  const loading = ref(false)
+  const pending = shallowRef<Promise<AdminComplianceStatus> | null>(null)
+  const loading = computed(() => pending.value !== null)
   const submitting = ref(false)
-  const initialized = ref(false)
-  const forceVisible = ref(false)
+  const initialized = computed(() => status.value !== null)
   let stateVersion = 0
 
-  const required = computed(() => status.value?.required === true)
-  const shouldShow = computed(() => required.value || forceVisible.value)
+  const shouldShow = computed(() => status.value?.required === true)
   const currentLocale = computed(() => getLocale())
   const expectedPhrase = computed(() => {
     if (currentLocale.value === 'zh') {
@@ -24,19 +23,17 @@ export const useAdminComplianceStore = defineStore('adminCompliance', () => {
     return status.value?.ack_phrase_en || FALLBACK_EN_PHRASE
   })
 
-  async function fetchStatus(): Promise<AdminComplianceStatus> {
-    const version = stateVersion
-    loading.value = true
-    try {
-      const nextStatus = await adminComplianceAPI.getStatus()
-      if (version !== stateVersion) return nextStatus
-      status.value = nextStatus
-      initialized.value = true
-      forceVisible.value = nextStatus.required
+  // Login and navigation share a read. A 423, acceptance or logout supersedes it.
+  function fetchStatus(): Promise<AdminComplianceStatus> {
+    if (pending.value) return pending.value
+    const request = adminComplianceAPI.getStatus().then(nextStatus => {
+      if (pending.value === request) status.value = nextStatus
       return nextStatus
-    } finally {
-      if (version === stateVersion) loading.value = false
-    }
+    }).finally(() => {
+      if (pending.value === request) pending.value = null
+    })
+    pending.value = request
+    return request
   }
 
   async function accept(phrase: string): Promise<AdminComplianceStatus> {
@@ -48,8 +45,8 @@ export const useAdminComplianceStore = defineStore('adminCompliance', () => {
         language: currentLocale.value
       })
       if (version !== stateVersion) return nextStatus
+      pending.value = null
       status.value = nextStatus
-      forceVisible.value = nextStatus.required
       return nextStatus
     } finally {
       if (version === stateVersion) submitting.value = false
@@ -57,6 +54,7 @@ export const useAdminComplianceStore = defineStore('adminCompliance', () => {
   }
 
   function requireAcknowledgement(partialStatus?: Partial<AdminComplianceStatus>): void {
+    pending.value = null
     status.value = {
       required: true,
       version: partialStatus?.version || status.value?.version || 'v2026.06.10',
@@ -68,17 +66,13 @@ export const useAdminComplianceStore = defineStore('adminCompliance', () => {
       ack_phrase_en: partialStatus?.ack_phrase_en || status.value?.ack_phrase_en || FALLBACK_EN_PHRASE,
       acknowledgement: status.value?.acknowledgement
     }
-    initialized.value = true
-    forceVisible.value = true
   }
 
   function reset(): void {
     stateVersion++
     status.value = null
-    loading.value = false
+    pending.value = null
     submitting.value = false
-    initialized.value = false
-    forceVisible.value = false
   }
 
   return {
@@ -86,7 +80,6 @@ export const useAdminComplianceStore = defineStore('adminCompliance', () => {
     loading,
     submitting,
     initialized,
-    required,
     shouldShow,
     expectedPhrase,
     fetchStatus,

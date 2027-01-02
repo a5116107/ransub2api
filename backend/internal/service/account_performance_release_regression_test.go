@@ -108,6 +108,15 @@ func TestAccountPerformanceRegionalSlotUsesLocalAuthority(t *testing.T) {
 	got, err = s.AcquireAccountSlot(context.Background(), 2, 0)
 	require.NoError(t, err)
 	require.False(t, got.Acquired, "removed accounts cannot reuse old grants")
+	a.StreamOnly = true
+	got, err = s.AcquireAccountSlot(WithRequestStreamMode(t.Context(), RequestStreamModeNonStream), 1, 0)
+	require.True(t, IsStreamOnlyChange(err))
+	require.Nil(t, got)
+	got, err = s.AcquireAccountSlot(WithRequestStreamMode(t.Context(), RequestStreamModeStream), 1, 0)
+	require.NoError(t, err)
+	require.True(t, got.Acquired)
+	got.ReleaseFunc()
+	a.StreamOnly = false
 	a.PerformancePaused = true
 	got, err = s.AcquireAccountSlot(context.Background(), 1, 0)
 	require.NoError(t, err)
@@ -117,6 +126,25 @@ func TestAccountPerformanceRegionalSlotUsesLocalAuthority(t *testing.T) {
 	got, err = s.AcquireAccountSlot(context.Background(), 1, 0)
 	require.ErrorIs(t, err, ErrLocalSchedulerSnapshotUnavailable)
 	require.Nil(t, got)
+}
+
+func TestRegionalPoolAccountCannotUseIndependentGrants(t *testing.T) {
+	a := Account{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Extra: map[string]any{"upstream_pool_concurrency": nil}}
+	b := Account{ID: 2, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true}
+	repo := &performanceExportRepo{accounts: []Account{a, b}}
+	s := NewSchedulerSnapshotService(nil, nil, repo, nil, nil)
+	payload, err := s.ExportRegionalScheduler(t.Context(), []SchedulerBucket{{Platform: PlatformOpenAI, Mode: SchedulerModeSingle}}, []int64{1, 2})
+	require.NoError(t, err)
+	doc, err := decodeRegionalScheduler(payload)
+	require.NoError(t, err)
+	require.Len(t, doc.Buckets[0].Accounts, 1)
+	require.Equal(t, b.ID, doc.Buckets[0].Accounts[0].ID)
+	s.SetLocalSnapshotReader(performanceLocalReader{account: &a})
+	slots := ProvideConcurrencyService(nil, repo, snapshotReaderConfig(), s)
+	defer slots.StopAPIKeyQueue()
+	got, err := slots.AcquireAccountSlot(t.Context(), a.ID, 0)
+	require.NoError(t, err)
+	require.False(t, got.Acquired, "even a pre-existing unlimited local grant must fail closed")
 }
 
 type performanceStartupRepo struct {

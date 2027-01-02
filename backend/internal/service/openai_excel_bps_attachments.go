@@ -79,7 +79,7 @@ func (s *OpenAIGatewayService) uploadExcelBPSAttachment(ctx context.Context, acc
 	}
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	if err != nil {
-		if monitoringProbeDeferral(err, time.Now()) != nil {
+		if IsOpenAITurnAdmissionError(err) || monitoringProbeDeferral(err, time.Now()) != nil {
 			return "", err
 		}
 		return "", excelBPSAttachmentFailure("attachment_transport", transportdiag.Classify(err), 0, err)

@@ -46,6 +46,22 @@ describe('complete supply evidence qualification', () => {
     row.qualification_evidence = { version: 1, state: 'qualified', reason: 'all_supply_evidence_passed', account_id: row.account_id, group_id: p.group_id, policy_revision: p.policy_revision, public_model: row.public_model, source_mapping: { id: 2, revision: 3, group_revision: 4, site_revision: 5 }, scope: { ...row.scope }, evaluated_at: out.observed_at, valid_until: gates.valid_until, unmet_gates: [], model_identity: 'unknown', dispatchable: false }
     return out
   }
+  it('limits pool results to a single-source read and withdraws the verdict on expiry', async () => {
+    const out = completePreview(), row = out.results[0]!, evidence = row.qualification_evidence!
+    evidence.reviewed_pool_id = '9007199254740993'
+    expect(validProcurementQualification(row, out.observed_at)).toBe(false)
+    expect(validProcurementQualification(row, out.observed_at, true)).toBe(true)
+    const w = mount(ProcurementEvaluatedGates, { props: { item: row, observedNow: Date.parse(out.observed_at), sourcePreview: true } }); wrappers.push(w)
+    expect(w.get('h4').text()).toBe(prefix + 'poolReview')
+    expect(w.get('[data-testid="product-qualification-status"]').text()).toBe(prefix + 'qualificationStates.qualified')
+    await w.setProps({ observedNow: Date.parse(evidence.valid_until!) })
+    expect(w.get('[data-testid="product-qualification-status"]').text()).toBe(prefix + 'qualificationStates.pending')
+    expect(w.get('[data-testid="product-qualification-reason"]').text()).toBe(prefix + 'qualificationReasons.expired')
+    for (const bad of [0, 1, null, '', '0', '01', '1.0', '9223372036854775808']) {
+      Object.assign(evidence, { reviewed_pool_id: bad })
+      expect(validProcurementQualification(row, out.observed_at, true)).toBe(false)
+    }
+  })
   it('shows complete evidence separately and withdraws the conclusion at the earliest expiry', async () => {
     const out = completePreview(), row = out.results[0]!
     expect(validEvaluatedGates(row, out.observed_at)).toBe(true)
@@ -1011,7 +1027,7 @@ describe('catalog editing and scope classification in the original operations pa
     await vi.advanceTimersByTimeAsync(300000)
     expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.unknown')
   })
-  it.each(['scheduling_disabled', 'performance_paused', 'account_inactive', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded'])('keeps price and protection independent, then expires the protection snapshot (%s)', async reason => {
+  it.each(['scheduling_disabled', 'performance_paused', 'account_inactive', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded', 'shared_capacity_unavailable'])('keeps price and protection independent, then expires the protection snapshot (%s)', async reason => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)

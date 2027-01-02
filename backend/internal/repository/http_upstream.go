@@ -488,9 +488,14 @@ func (s *httpUpstreamService) httpClientForUpstreamRequest(client *http.Client, 
 	}
 	ctx := req.Context()
 	switch {
-	case service.HTTPUpstreamRedirectsDisabled(ctx):
+	case service.HTTPUpstreamRequiresSingleHop(ctx):
 		clone := *client
-		clone.CheckRedirect = func(*http.Request, []*http.Request) error {
+		clone.CheckRedirect = func(next *http.Request, _ []*http.Request) error {
+			// For 307/308 net/http has already opened a replay body. Only
+			// the previous response stays open for the caller.
+			if next.Body != nil {
+				_ = next.Body.Close()
+			}
 			return http.ErrUseLastResponse
 		}
 		return &clone
@@ -586,7 +591,7 @@ func isGrokCLIAccessDeniedFallbackCandidate(req *http.Request, resp *http.Respon
 		return false
 	}
 	return req != nil && req.URL != nil && req.GetBody != nil && resp != nil &&
-		resp.StatusCode == http.StatusForbidden &&
+		resp.StatusCode == http.StatusForbidden && !service.HTTPUpstreamRequiresSingleHop(req.Context()) &&
 		strings.EqualFold(strings.TrimSpace(req.URL.Hostname()), grokCLIProxyHost) &&
 		strings.EqualFold(strings.TrimSpace(req.Header.Get("X-XAI-Token-Auth")), "xai-grok-cli") &&
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Header.Get("Authorization"))), "bearer ")

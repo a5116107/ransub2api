@@ -34,7 +34,7 @@ func TestGeminiNativeModelsUsesAccountMappings(t *testing.T) {
 					Extra:       map[string]any{"mixed_scheduling": tt.mixed},
 					Credentials: map[string]any{"model_mapping": map[string]any{"gemini-synced-custom": "gemini-3.8-flash-high", "claude-custom": "claude-sonnet-4-6"}}}},
 			}}}
-			h := &GatewayHandler{geminiCompatService: service.NewGeminiMessagesCompatService(repo, nil, nil, nil, nil, nil, nil, nil, nil)}
+			h := &GatewayHandler{geminiCompatService: service.NewGeminiMessagesCompatService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)}
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
@@ -112,7 +112,7 @@ func TestGeminiNativeModelsMergesNativeUpstream(t *testing.T) {
 				{ID: 2, Platform: service.PlatformAntigravity, Extra: map[string]any{"mixed_scheduling": true}, Credentials: map[string]any{"model_mapping": map[string]any{"gemini-synced-custom": "gemini-3.8-flash-high"}}},
 			}}}}
 			upstream := &geminiMixedModelsUpstream{status: tt.status, body: tt.body}
-			h := &GatewayHandler{geminiCompatService: service.NewGeminiMessagesCompatService(repo, nil, nil, nil, nil, nil, upstream, nil, &config.Config{})}
+			h := &GatewayHandler{geminiCompatService: service.NewGeminiMessagesCompatService(repo, nil, nil, nil, nil, nil, upstream, nil, nil, &config.Config{})}
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
@@ -152,14 +152,14 @@ type geminiDeclaredModelsFixture struct {
 	upstream *geminiModelsUpstreamCounter
 }
 
-func newGeminiDeclaredModelsFixture(t *testing.T, accounts []service.Account) *geminiDeclaredModelsFixture {
+func newGeminiDeclaredModelsFixture(t *testing.T, concurrency *service.ConcurrencyService, accounts []service.Account) *geminiDeclaredModelsFixture {
 	groupID := int64(47)
 	repo := &geminiAllowlistAccountRepoStub{gatewayModelsAccountRepoStub: gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{groupID: accounts}}}
 	upstream := &geminiModelsUpstreamCounter{}
 	return &geminiDeclaredModelsFixture{
 		t:        t,
 		groupID:  groupID,
-		handler:  &GatewayHandler{geminiCompatService: service.NewGeminiMessagesCompatService(repo, nil, nil, nil, nil, nil, upstream, nil, &config.Config{})},
+		handler:  &GatewayHandler{geminiCompatService: service.NewGeminiMessagesCompatService(repo, nil, nil, nil, nil, nil, upstream, nil, concurrency, &config.Config{})},
 		upstream: upstream,
 	}
 }
@@ -196,7 +196,7 @@ func (f *geminiDeclaredModelsFixture) get(model string) *httptest.ResponseRecord
 
 // 分组内 Gemini 账号都声明了 model_mapping 时，列表与详情都按声明的模型应答，不透传选中账号的上游列表。
 func TestGeminiNativeModelsUsesDeclaredMappings(t *testing.T) {
-	f := newGeminiDeclaredModelsFixture(t, []service.Account{
+	f := newGeminiDeclaredModelsFixture(t, nil, []service.Account{
 		{ID: 1, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey, Priority: 10, Credentials: map[string]any{"api_key": "a", "model_mapping": map[string]any{"gemini-4-argon": "gemini-4-argon"}}},
 		{ID: 2, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey, Priority: 11, Credentials: map[string]any{"api_key": "b", "model_mapping": map[string]any{"gemini-2.5-flash": "gemini-2.5-flash", "gemini-3.1-pro-preview": "gemini-3.1-pro-preview", "gemini-3.8-*": "gemini-3.8-flash"}}},
 		{ID: 3, Platform: service.PlatformAntigravity, Extra: map[string]any{"mixed_scheduling": true}, Credentials: map[string]any{"model_mapping": map[string]any{"gemini-synced-custom": "gemini-3.8-flash-high"}}},
@@ -230,7 +230,7 @@ func TestGeminiNativeModelsUsesDeclaredMappings(t *testing.T) {
 
 // 分组内有 Gemini 账号未配置映射（接受任意模型）时，模型接口仍由选中账号的上游应答。
 func TestGeminiNativeModelsUnmappedAccountKeepsUpstream(t *testing.T) {
-	f := newGeminiDeclaredModelsFixture(t, []service.Account{
+	f := newGeminiDeclaredModelsFixture(t, nil, []service.Account{
 		{ID: 1, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey, Priority: 10, Credentials: map[string]any{"api_key": "a", "model_mapping": map[string]any{"gemini-4-argon": "gemini-4-argon"}}},
 		{ID: 2, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey, Priority: 11, Credentials: map[string]any{"api_key": "b"}},
 	})

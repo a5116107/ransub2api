@@ -15,6 +15,7 @@ import upstreamEntities from './upstreamEntities'
 import channelConfig from './channelConfig'
 import profitOps from './profitOps'
 import upstreamOps from './upstreamOps'
+import upstreamPools from './upstreamPools'
 import channelOps from './channelOps'
 import ipAudit from './ipAudit'
 import usageApi from './usageApi'
@@ -73,6 +74,7 @@ export default {
   qualityOps,
   channelOps,
   upstreamOps,
+  upstreamPools,
   channelConfig,
   profitOps,
   controlledExperiments,

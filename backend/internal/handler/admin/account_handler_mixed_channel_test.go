@@ -147,6 +147,27 @@ func TestAccountHandlerUpdateMixedChannelConflictSimplifiedResponse(t *testing.T
 	require.False(t, hasRequireConfirmation)
 }
 
+func TestStreamOnlyAccountHTTP(t *testing.T) {
+	svc := newStubAdminService()
+	router := setupAccountMixedChannelRouter(svc)
+	send := func(method, path, body string) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/api/v1/admin/accounts"+path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	send(http.MethodPost, "", `{"name":"stream","platform":"openai","type":"apikey","credentials":{"api_key":"fixture"},"stream_only":true}`)
+	require.Len(t, svc.createdAccounts, 1)
+	require.NotNil(t, svc.createdAccounts[0].StreamOnly)
+	require.True(t, *svc.createdAccounts[0].StreamOnly)
+	send(http.MethodPut, "/42", `{"name":"rename"}`)
+	require.Nil(t, svc.lastUpdateAccountInput.StreamOnly)
+	send(http.MethodPut, "/42", `{"stream_only":false}`)
+	require.NotNil(t, svc.lastUpdateAccountInput.StreamOnly)
+	require.False(t, *svc.lastUpdateAccountInput.StreamOnly)
+}
+
 func TestAccountHandlerUpdateMapsUpstreamBillingRateSyncSettings(t *testing.T) {
 	adminSvc := newStubAdminService()
 	router := setupAccountMixedChannelRouter(adminSvc)

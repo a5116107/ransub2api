@@ -137,19 +137,19 @@ func newSaleHTTPFixture(t *testing.T, platform, providerReply string, beforeRepl
 	f.exec("INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)", account.ID, f.group.ID)
 
 	f.upstream = upstream
-	f.startNode()
+	f.startNode(nil)
 	return f
 }
 
-func (f *saleHTTPFixture) peer() *saleHTTPFixture {
+func (f *saleHTTPFixture) peer(slots service.ConcurrencyCache) *saleHTTPFixture {
 	f.t.Helper()
 	peer := &saleHTTPFixture{t: f.t, TeamFundingHTTPFixture: f.TeamFundingHTTPFixture, upstream: f.upstream,
 		keys: repository.NewAPIKeyRepository(f.Client, f.DB), groups: repository.NewGroupRepository(f.Client, f.DB)}
-	peer.startNode()
+	peer.startNode(slots)
 	return peer
 }
 
-func (f *saleHTTPFixture) startNode() {
+func (f *saleHTTPFixture) startNode(slots service.ConcurrencyCache) {
 	t, client, db := f.t, f.Client, f.DB
 	accounts := repository.NewAccountRepository(client, db, nil)
 	cfg := &config.Config{RunMode: config.RunModeStandard, Gateway: config.GatewayConfig{MaxBodySize: 1 << 20, TextMaxBodySize: 1 << 20}}
@@ -171,7 +171,11 @@ func (f *saleHTTPFixture) startNode() {
 	usage := repository.NewUsageLogRepository(client, db)
 	f.ledger = repository.NewUsageBillingRepository(client, db)
 	pricing := service.NewBillingService(cfg, nil)
-	concurrency := service.NewConcurrencyService(repository.NewConcurrencyCache(f.Redis, 1, 60))
+	if slots == nil {
+		slots = repository.NewConcurrencyCache(f.Redis, 1, 60)
+	}
+	concurrency := service.NewConcurrencyService(slots)
+	t.Cleanup(concurrency.StopAPIKeyQueue)
 	sticky := repository.NewGatewayCache(f.Redis)
 	transport := teamFundingTestTransport{f.upstream}
 	deferred := &service.DeferredService{}
@@ -181,7 +185,7 @@ func (f *saleHTTPFixture) startNode() {
 		pricing, nil, billing, transport, deferred, nil, nil, nil, nil, nil, nil, limits)
 	t.Cleanup(oa.StopOpenAICodexTicketHarvester)
 	t.Cleanup(oa.CloseOpenAIWSPool)
-	gemini := service.NewGeminiMessagesCompatService(accounts, f.groups, sticky, snapshot, nil, nil, transport, nil, cfg)
+	gemini := service.NewGeminiMessagesCompatService(accounts, f.groups, sticky, snapshot, nil, nil, transport, nil, concurrency, cfg)
 	h := &handler.Handlers{
 		Gateway: handler.ProvideGatewayHandler(gateway, oa, gemini, nil, nil, concurrency, billing, nil, f.keySvc, nil, nil, nil, nil, cfg, nil, nil,
 			service.NewGeminiCachedContentService(repository.NewGeminiCachedContentRepository(db), gemini, cfg)),
@@ -393,7 +397,7 @@ func TestGatewaySaleCacheBoundSharedWalletHTTP(t *testing.T) {
 					}
 				}
 			})
-			peer := f.peer()
+			peer := f.peer(nil)
 			f.cfg.Billing.InflightReservation.TTLSeconds = 1
 			failure := &saleRedisFailure{scopeOnly: true}
 			f.Redis.AddHook(failure)
@@ -625,6 +629,74 @@ func TestGatewaySaleCacheBoundBeforeSendHTTP(t *testing.T) {
 	require.Equal(t, 4.5, usage, "settlement must use the live window, not the cached unlimited key")
 }
 
+func TestGatewaySaleCacheRegionalRefusalHTTP(t *testing.T) {
+	ctx := t.Context()
+	f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, nil)
+	record := f.seedGeminiCache()
+	slots, err := repository.NewRegionalConcurrencyCache(repository.NewConcurrencyCache(f.Redis, 1, 60), repository.NewRegionalSlotAuthority(f.DB), nil)
+	require.NoError(t, err)
+	peer := f.peer(slots)
+	path := "/v1beta/cachedContents/" + record.PublicID
+	expiry := record.ExpireTime.Add(time.Hour)
+	patch := func() *httptest.ResponseRecorder {
+		return peer.send(ctx, http.MethodPatch, saleMainHost, path+"?updateMask=expireTime",
+			fmt.Sprintf(`{"expireTime":%q}`, expiry.Format(time.RFC3339Nano)), f.key.Key, nil)
+	}
+	// This account can no longer admit independent requests. The route and key
+	// are unchanged, so a rejected extension has already acquired its SQL hold.
+	bind := func() {
+		f.exec(`UPDATE accounts SET extra=extra || '{"upstream_pool_id":7,"upstream_pool_concurrency":2}'::jsonb WHERE id=$1`, f.accountID)
+	}
+	unbind := func() {
+		f.exec(`UPDATE accounts SET extra=extra-'upstream_pool_id'-'upstream_pool_concurrency' WHERE id=$1`, f.accountID)
+	}
+	check := func(sent, bills int, reserved float64, wantExpiry time.Time) {
+		t.Helper()
+		require.EqualValues(t, sent, f.calls.Load())
+		var consistent bool
+		require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT deleted_at IS NULL AND expire_time=$2 AND
+			(mutation_token IS NOT NULL)=($3::numeric>0) AND (mutation_lease_until IS NOT NULL)=($3::numeric>0) AND
+			COALESCE((SELECT sum(reserved_amount) FROM personal_transfer_leases WHERE user_id=c.user_id),0)=$3 AND
+			(SELECT balance FROM users WHERE id=c.user_id)=100-4.5*$4::int AND
+			(SELECT count(*) FROM usage_billing_events WHERE api_key_id=c.api_key_id)=$4 AND
+			(SELECT count(*) FROM usage_logs WHERE api_key_id=c.api_key_id)=$4 AND
+			NOT EXISTS (SELECT 1 FROM regional_unlimited_account_requests WHERE account_id=c.account_id)
+			FROM gemini_cached_contents c WHERE id=$1`, record.ID, wantExpiry, reserved, bills).Scan(&consistent))
+		require.True(t, consistent)
+	}
+	bind()
+	refused := func(r *httptest.ResponseRecorder) {
+		t.Helper()
+		require.Equal(t, http.StatusServiceUnavailable, r.Code, r.Body.String())
+		require.Contains(t, r.Body.String(), "UNAVAILABLE")
+		check(0, 0, 0, record.ExpireTime)
+	}
+	refused(patch())
+	refused(peer.send(ctx, http.MethodDelete, saleMainHost, path, "", f.key.Key, nil))
+	unbind()
+	// A PATCH reached the provider but failed to commit locally. Refusing its
+	// recovery must keep the existing hold, unlike a brand new unsent PATCH.
+	f.exec(`ALTER TABLE usage_billing_events ADD CONSTRAINT reject_patch CHECK(false) NOT VALID`)
+	reply := patch()
+	f.exec(`ALTER TABLE usage_billing_events DROP CONSTRAINT reject_patch`)
+	require.Equal(t, http.StatusInternalServerError, reply.Code, reply.Body.String())
+	check(1, 0, 4.5, record.ExpireTime)
+	expire := func() {
+		f.exec(`UPDATE gemini_cached_contents SET mutation_lease_until=NOW()-INTERVAL '1 second' WHERE id=$1`, record.ID)
+	}
+	bind()
+	expire()
+	reply = patch()
+	require.Equal(t, http.StatusConflict, reply.Code, reply.Body.String())
+	require.Contains(t, reply.Body.String(), "ABORTED")
+	check(1, 0, 4.5, record.ExpireTime)
+	unbind()
+	expire()
+	reply = patch()
+	require.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	check(3, 1, 0, expiry) // original, restore, one billable extension
+}
+
 func TestGatewaySaleCacheBoundRecoveryHTTP(t *testing.T) {
 	ctx := t.Context()
 	f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, nil)
@@ -711,7 +783,7 @@ func TestGatewaySaleCacheBoundLateResponseHTTP(t *testing.T) {
 					<-replacement.Done()
 				}
 			})
-			peer := f.peer()
+			peer := f.peer(nil)
 			record := f.seedGeminiCache()
 			f.exec(`UPDATE api_keys SET quota=9 WHERE id=$1`, f.key.ID)
 			path := "/v1beta/cachedContents/" + record.PublicID

@@ -116,4 +116,7 @@ export const NEW_FEATURE_NOTICES = {
   cacheTtlBillingFromRequest: 'anthropic-apikey-cache-ttl-billing-from-request-initial-announcement',
   accountProbePenalty: 'account-claude-probe-penalty-initial-announcement',
   openaiAutoResetWindows: 'openai-auto-reset-windows-v1',
+  supportTicketUserBan: 'support-ticket-user-ban-20261222',
+  supportTicketAIReview: 'support-ticket-ai-review-20261222',
+  supportTicketAttachments: 'support-ticket-image-attachments-v1',
 } as const

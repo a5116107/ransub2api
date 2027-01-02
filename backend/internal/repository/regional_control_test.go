@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,9 +28,46 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/regional/control"
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/regional/video"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRegionalSlotLeaseBatchSingleQuery(t *testing.T) {
+	ctx := t.Context()
+	for _, local := range []bool{false, true} {
+		t.Run(fmt.Sprintf("local=%t", local), func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			c := &regionalConcurrencyCache{}
+			if local {
+				c.local = &slots.Local{DB: db, Region: "us"}
+			} else {
+				c.primary = NewRegionalSlotAuthority(db)
+			}
+			ids := make([]int64, 100)
+			for i := range ids {
+				ids[i] = int64(i + 1)
+			}
+			empty, err := c.GetAccountConcurrencyBatch(ctx, nil)
+			require.NoError(t, err)
+			require.Empty(t, empty)
+			mock.ExpectQuery("FROM regional_").WillReturnRows(sqlmock.NewRows([]string{"resource_id", "used"}).AddRow(100, 3))
+			counts, err := service.NewConcurrencyService(c).GetAccountConcurrencySnapshot(ctx, ids)
+			require.NoError(t, err)
+			require.Len(t, counts, 100)
+			require.Equal(t, 3, counts[100])
+			require.Zero(t, counts[1])
+			mock.ExpectQuery("FROM regional_").WillReturnRows(sqlmock.NewRows([]string{"resource_id", "used"}).
+				AddRow(100, 3).AddRow(99, 1).RowError(1, context.Canceled))
+			counts, err = c.GetAccountConcurrencyBatch(ctx, ids)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Nil(t, counts)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
 
 func TestRegionalControlSlotLifetimeUsesAuthorityClock(t *testing.T) {
 	_, _, client, _ := regionalControlTLS(t)
@@ -164,6 +203,58 @@ func TestRegionalControlVideoDirectoryValidatesConfirmation(t *testing.T) {
 				require.Error(t, err)
 			}
 		})
+	}
+}
+
+type directoryRollbackConn struct {
+	timingFakeConn
+	timingFakeTx
+	rollingBack chan struct{}
+	release     chan struct{}
+}
+
+func (c *directoryRollbackConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	return c, nil
+}
+func (c *directoryRollbackConn) Rollback() error {
+	close(c.rollingBack)
+	<-c.release
+	return nil
+}
+
+func TestRegionalAsyncVideoDirectoryJoinsCanceledRollback(t *testing.T) {
+	conn := &directoryRollbackConn{rollingBack: make(chan struct{}), release: make(chan struct{})}
+	db := sql.OpenDB(timingFakeConnector{conn: conn})
+	defer db.Close()
+	release := sync.OnceFunc(func() { close(conn.release) })
+	defer release()
+	db.SetMaxOpenConns(1)
+	cache := &regionalConcurrencyCache{primary: NewRegionalSlotAuthority(db)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	tx, finish, err := cache.beginRuntimeTx(ctx, nil)
+	require.NoError(t, err)
+	cancel()
+	select {
+	case <-conn.rollingBack:
+	case <-time.After(2 * time.Second):
+		t.Fatal("database/sql did not start rollback")
+	}
+	// ErrTxDone alone is not a barrier for the in-flight driver rollback.
+	require.ErrorIs(t, tx.Rollback(), sql.ErrTxDone)
+	joined := make(chan struct{})
+	go func() { finish(); close(joined) }()
+	select {
+	case <-joined:
+		t.Error("worker returned while the driver was rolling back")
+	case <-time.After(30 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-joined:
+		require.Zero(t, db.Stats().InUse)
+	case <-time.After(2 * time.Second):
+		t.Fatal("database connection was not released")
 	}
 }
 

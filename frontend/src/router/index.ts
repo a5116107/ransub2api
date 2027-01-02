@@ -13,7 +13,7 @@ import { useAdminComplianceStore } from '@/stores/adminCompliance'
 import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
 import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
-import { resolveCompletedSetupRedirectPath } from './setupRedirect'
+import { resolveCompletedSetupRedirectPath, signedInHome } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
 
 /**
@@ -991,7 +991,7 @@ const router = createRouter({
 /**
  * Navigation guard: Authentication check
  */
-let authInitialized = false
+let authRestore: Promise<void> | undefined
 
 // 初始化导航加载状态和预加载
 const navigationLoading = useNavigationLoadingState()
@@ -1031,10 +1031,11 @@ router.beforeEach(async (to, _from, next) => {
 
   const authStore = useAuthStore()
 
-  // Restore auth state from localStorage on first navigation (page refresh)
-  if (!authInitialized) {
-    authStore.checkAuth()
-    authInitialized = true
+  // Share the first identity read across redirects. Never mount a management view
+  // or pick a usage component based on the last session's cached role alone.
+  authRestore ??= Promise.resolve(authStore.checkAuth())
+  if (to.meta.requiresAdmin || to.meta.requiresAccountManagement || to.path === '/usage') {
+    await authRestore
   }
 
   // Old IP tabs are now a separate page. Normalize before auth/feature checks
@@ -1082,18 +1083,12 @@ router.beforeEach(async (to, _from, next) => {
   if (!requiresAuth) {
     // If already authenticated and trying to access login/register, redirect to appropriate dashboard
     if (authStore.isAuthenticated && (to.path === '/login' || to.path === '/register')) {
-      // In backend mode, non-admin users should NOT be redirected away from login
-      // (they are blocked from all protected routes, so redirecting would cause a loop)
-      if (appStore.backendModeEnabled && !authStore.isAdmin) {
-        if (authStore.isObserver) {
-          next('/admin/accounts')
-        } else {
-          next()
-        }
-        return
+      // A customer has no protected home in backend-only mode.
+      if (appStore.backendModeEnabled && !authStore.isAdmin && !authStore.isObserver) {
+        next()
+      } else {
+        next(signedInHome(authStore.isAdmin, authStore.isObserver))
       }
-      // Admin users go to admin dashboard, regular users go to user dashboard
-      next(authStore.isAdmin ? '/admin/dashboard' : authStore.isObserver ? '/admin/accounts' : '/dashboard')
       return
     }
     // Model Plaza:公开路由但受「启用开关 + 可选强制登录」双重控制(后端同口径 fail-closed)

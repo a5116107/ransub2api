@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,6 +38,8 @@ func TestExcelBPSAccessSharedRefreshSurvivesWaiterCancellation(t *testing.T) {
 	var calls atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
 	svc := openAIClientToolsTestService(nil)
+	tracker := &auxiliaryRequestTestCache{}
+	svc.concurrencyService = &ConcurrencyService{cache: tracker}
 	svc.httpUpstream = &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 		if calls.Add(1) == 1 {
 			close(started)
@@ -55,8 +59,12 @@ func TestExcelBPSAccessSharedRefreshSurvivesWaiterCancellation(t *testing.T) {
 	go func() { _, err := svc.FetchExcelBPSModelsList(context.Background(), excelAccount()); second <- err }()
 	cancel()
 	require.ErrorIs(t, <-first, context.Canceled)
+	require.NotEmpty(t, tracker.active)
 	close(release)
 	require.NoError(t, <-second)
+	require.Equal(t, 1, tracker.claims)
+	require.Equal(t, 1, tracker.releases)
+	require.Empty(t, tracker.active)
 	require.EqualValues(t, 1, calls.Load())
 	_, err := svc.FetchExcelBPSModelsList(ctx, excelAccount())
 	require.ErrorIs(t, err, context.Canceled)
@@ -154,4 +162,79 @@ func TestExcelBPSMixedRoutesAndAliasesUseTheirOwnCatalog(t *testing.T) {
 	require.Contains(t, string(projected), "public-new")
 	// Group listing policy is enforced at the existing group merge boundary.
 	require.Contains(t, string(projected), "reasoning_efforts")
+}
+
+func TestExcelBPSAccessRegionalRefreshOnlyWhenRequired(t *testing.T) {
+	reauth, reader, repo, _, _ := newExcelReauthTestService(t)
+	defer reauth.oauth.Stop()
+	account := reader.account
+	account.Extra = map[string]any{"openai_excel_bps": true}
+	fresh := excelTestCredentials("ready", time.Now().Add(time.Hour))
+	storeExcelTestCredentials(t, reauth, repo, fresh)
+	client := &excelRefreshTestClient{credentials: excelTestCredentials("renewed", time.Now().Add(time.Hour))}
+	reauth.oauth.oauthClient = client
+	tracker := &auxiliaryRequestTestCache{}
+	calls := 0
+	s := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(*http.Request, string, int64, int) (*http.Response, error) {
+		calls++
+		require.NotEmpty(t, tracker.active)
+		return ordinaryModelsUpstreamResponse(bpsAccessFixture), nil
+	}})
+	s.excelOAuthReauth = reauth
+	s.concurrencyService = &ConcurrencyService{cache: tracker}
+	ctx, cancel := WithAPIKeyAdmissionOwner(t.Context())
+	defer cancel()
+	_, err := s.FetchExcelBPSModelsList(ctx, account)
+	require.NoError(t, err)
+	tracker.deny = true
+	_, err = s.FetchExcelBPSModelsList(ctx, account)
+	require.NoError(t, err, "ready grant and fresh catalog need no admission")
+	require.Equal(t, 1, tracker.claims)
+	require.Equal(t, 1, tracker.releases)
+	storeExcelTestCredentials(t, reauth, repo, excelTestCredentials("expired", time.Now().Add(-time.Hour)))
+	_, err = s.FetchExcelBPSModelsList(ctx, account)
+	require.Error(t, err)
+	require.True(t, IsRetryableCodexModelsManifestError(err))
+	require.Zero(t, client.calls)
+	require.Equal(t, 1, calls)
+	tracker.deny = false
+	_, err = s.FetchExcelBPSModelsList(ctx, account)
+	require.NoError(t, err)
+	require.Equal(t, 1, client.calls)
+	require.Equal(t, 2, calls)
+	require.Equal(t, 4, tracker.claims)
+	require.Equal(t, 3, tracker.releases)
+	require.Empty(t, tracker.active)
+}
+
+func TestExcelBPSManagedDiscoveryDeniedBeforeRefreshIntent(t *testing.T) {
+	reauth, repo := connectionTypeService(AccountTypeOAuth)
+	base, _, _, _, oldClient, _ := newReauthTestService("acct-1")
+	defer base.oauth.Stop()
+	client := &remainingMaintenanceClient{reauthTestOAuthClient: oldClient}
+	reauth.oauth = base.oauth
+	reauth.oauth.oauthClient = client
+	conn := &OpenAIAuthConnection{ID: "c910c45b-79a0-4367-a1dc-60e12210e199", AccountID: 42, Kind: "bps", Status: "active",
+		Revision: 1, ClientID: openai.ExcelClientID, Subject: "subscriber", IdentityVerified: true, RefreshState: "idle", Capabilities: []string{"responses"}}
+	require.NoError(t, reauth.encryptConnectionCredentials(conn, map[string]any{"client_id": conn.ClientID, "access_token": "old", "refresh_token": "saved", "expires_at": "0"}))
+	repo.rows, repo.managed = []*OpenAIAuthConnection{conn}, true
+	reauth.repo = &remainingMaintenanceConnectionRepo{connectionTypeRepo: repo}
+	account := &Account{ID: conn.AccountID, Platform: PlatformOpenAI, Type: AccountTypeOAuth, AuthConnectionID: conn.ID,
+		Credentials: map[string]any{"client_id": conn.ClientID}, Extra: map[string]any{"openai_excel_bps": true, "openai_connection_kind": conn.Kind}}
+	tracker := &auxiliaryRequestTestCache{deny: true}
+	s := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{})
+	s.excelOAuthReauth = reauth
+	s.concurrencyService = &ConcurrencyService{cache: tracker}
+	_, err := s.FetchExcelBPSModelsList(t.Context(), account)
+	require.Equal(t, http.StatusServiceUnavailable, infraerrors.Code(err), "%v", err)
+	require.Equal(t, 1, tracker.claims)
+	require.Zero(t, repo.writes)
+	require.Zero(t, client.connectionCalls)
+	require.Equal(t, "idle", conn.RefreshState)
+	account.Extra[OpenAISIWCEnabledKey] = true
+	require.False(t, account.IsExcelBPSEnabled())
+	_, err = s.FetchExcelBPSModelsList(t.Context(), account)
+	require.Error(t, err)
+	require.Equal(t, 1, tracker.claims)
+	require.Empty(t, client.proxies)
 }

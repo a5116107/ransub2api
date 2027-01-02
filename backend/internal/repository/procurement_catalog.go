@@ -14,6 +14,7 @@ import (
 	dbgroup "github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -350,12 +351,21 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 	}
 	var traffic *service.ProcurementSourceTrafficObservation
 	var performance *service.ProcurementPerformanceObservation
+	var reviewedPoolID int64
 	if includeObservations && source != nil {
 		var at time.Time
 		if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
 			return nil, err
 		}
 		if service.AssessProcurementSourceObservation(source, *command.SourceMapping, requests[0], at).State == "matching" {
+			// Administrative source reads only. Saved membership reviews (including
+			// automation) never consume this diagnostic, even for the same scope.
+			if product != nil && product.ProfitControlEnabled && byID[requests[0].AccountID] != nil && service.ProcurementQualificationConfigured(product.ProcurementPolicy) {
+				reviewedPoolID, err = readProcurementPoolMember(ctx, tx, requests[0].AccountID)
+				if err != nil {
+					return nil, err
+				}
+			}
 			traffic = readProcurementSourceTraffic(ctx, tx, source, byID[requests[0].AccountID], requests[0].Scope, at)
 			performance = readProcurementPerformance(ctx, tx, source, byID[requests[0].AccountID], requests[0], at)
 		}
@@ -443,12 +453,32 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 				}
 				cacheEvidence = service.AssessProcurementCacheScopeEvidence(account, actual, cacheGates[i].assess(out.ObservedAt), out.ObservedAt)
 			}
+			if reviewedPoolID > 0 && result.SourceObservation != nil && result.SourceObservation.State == "matching" {
+				result.Product.AccountControls.ReviewPoolMember(byID[request.AccountID], reviewedPoolID)
+			}
 			result.Product.AssessEvidence(product.ProcurementPolicy, result.Quality, result.Availability, cacheEvidence, out.ObservedAt)
 		}
 		result.AssessQualification(command, product, byID[request.AccountID], out.ObservedAt)
 		out.Results = append(out.Results, result)
 	}
 	return out, nil
+}
+
+// Reuse admission's exact numeric and document checks without taking a lock
+// or reading seat usage. Missing/invalid membership retains the capacity veto.
+func readProcurementPoolMember(ctx context.Context, tx *sql.Tx, id int64) (int64, error) {
+	admission, err := scanAccountCapacity(tx.QueryRowContext(ctx, accountCapacitySQL, id))
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errRegionalPoolBinding) {
+		return 0, nil
+	}
+	if err != nil || admission.PoolID == 0 {
+		return 0, err
+	}
+	member, err := slots.AccountPoolMember(ctx, tx, id, admission)
+	if err != nil || !member {
+		return 0, err
+	}
+	return admission.PoolID, nil
 }
 
 // The same CTE supplies the original operations page. Only exact, private

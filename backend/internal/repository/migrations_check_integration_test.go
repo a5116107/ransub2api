@@ -71,6 +71,497 @@ func historicalMigrations(t *testing.T, include func(string) bool) fstest.MapFS 
 	return legacy
 }
 
+func TestMigrationOAuthAndSupportTicketStructures(t *testing.T) {
+	ctx := t.Context()
+	var before, after string
+	journal := "SELECT json_agg(s ORDER BY filename)::text FROM schema_migrations s"
+	require.NoError(t, integrationDB.QueryRowContext(ctx, journal).Scan(&before))
+	require.NoError(t, CheckMigrations(ctx, integrationDB))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, journal).Scan(&after))
+	require.Equal(t, before, after, "rechecking migrations must not change the journal")
+
+	for _, name := range []string{
+		"oauth_binding_history", "oauth_active_grants_by_app", "oauth_app_browser_hash_idx",
+		"idx_support_ticket_ai_reviews_urgency", "idx_support_ticket_violations_user_created",
+		"idx_support_ticket_penalty_events_user_id",
+	} {
+		var exists bool
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", name).Scan(&exists))
+		require.True(t, exists, "expected migration index %s", name)
+	}
+	for _, table := range []string{
+		"support_ticket_ai_reviews", "support_ticket_violations", "support_ticket_penalty_events",
+	} {
+		var exists bool
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", table).Scan(&exists))
+		require.True(t, exists, "expected migration table %s", table)
+	}
+	var columnCount int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+		SELECT count(*) FROM information_schema.columns
+		WHERE table_name='users' AND column_name = ANY($1)
+	`, pq.Array([]string{"support_ticket_banned", "support_ticket_temp_banned_until", "support_ticket_penalty_stage"})).Scan(&columnCount))
+	require.Equal(t, 3, columnCount)
+	var defaults string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+		SELECT string_agg(column_name || '=' || COALESCE(column_default,''), ',' ORDER BY column_name)
+		FROM information_schema.columns
+		WHERE table_name='users' AND column_name = ANY($1)
+	`, pq.Array([]string{"support_ticket_banned", "support_ticket_penalty_stage"})).Scan(&defaults))
+	require.Contains(t, defaults, "support_ticket_banned=false")
+	require.Contains(t, defaults, "support_ticket_penalty_stage=0")
+	var aiReviewFK bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_constraint c
+			JOIN pg_class child ON child.oid=c.conrelid
+			JOIN pg_class parent ON parent.oid=c.confrelid
+			WHERE child.relname='support_ticket_ai_reviews'
+			  AND parent.relname='support_tickets' AND c.contype='f'
+		)
+	`).Scan(&aiReviewFK))
+	require.True(t, aiReviewFK)
+	var keyProbeCheck bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_constraint c
+			JOIN pg_class r ON r.oid=c.conrelid
+			WHERE r.relname='mature_providers' AND c.conname='mature_providers_auth_mode_check'
+			  AND pg_get_constraintdef(c.oid) LIKE '%key_probe%'
+		)
+	`).Scan(&keyProbeCheck))
+	require.True(t, keyProbeCheck)
+}
+
+func TestMigrationRechargeIndexesRetryAndLegacyOrders(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	const migration = "438_user_recharge_indexes_notx.sql"
+	before := historicalMigrations(t, func(name string) bool { return name < "437_user_recharge_provenance.sql" })
+	require.NoError(t, applyMigrationsFS(ctx, db, before))
+	_, err := db.Exec(`INSERT INTO users(email,password_hash) VALUES ('order@example.invalid','fixture');
+ INSERT INTO catfk_orders(trade_no,user_id,shop_url,goods_key,quantity,visitor_id,status,amount,redeemed_at)
+ SELECT n::text,id,'shop','item',1,'visitor','redeemed',10,now() FROM users CROSS JOIN generate_series(1,2) n;
+ INSERT INTO redeem_codes(code,type,value,status,used_by,used_at)
+ SELECT 'credit-'||n,'balance',10,'used',id,now() FROM users CROSS JOIN generate_series(1,2) n;
+ INSERT INTO payment_orders(user_id,amount,pay_amount,recharge_code,payment_type,order_type,status,expires_at,paid_at)
+ SELECT id,10,10,'credit-'||n,'alipay','balance','COMPLETED',now(),now() FROM users CROSS JOIN generate_series(1,2) n`)
+	require.NoError(t, err)
+	// Interrupted concurrent builds leave catalog entries that IF NOT EXISTS skips.
+	for index, table := range map[string]string{
+		"idx_redeem_positive_receipts": "redeem_codes",
+		"idx_payment_receipt_code":     "payment_orders",
+		"idx_catfk_receipt_ids":        "catfk_orders",
+		"idx_catfk_receipt_time":       "catfk_orders",
+	} {
+		_, err := db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY ` + index + ` ON ` + table + ` ((1))`)
+		require.ErrorContains(t, err, "could not create unique index")
+	}
+	const indexes = `SELECT array_agg(indexrelid ORDER BY indexrelid)::text, count(*) FILTER (WHERE indisvalid AND indisready)
+ FROM pg_index WHERE indexrelid IN ('idx_redeem_positive_receipts'::regclass,'idx_payment_receipt_code'::regclass,
+ 'idx_catfk_receipt_ids'::regclass,'idx_catfk_receipt_time'::regclass)`
+	var built, replayed string
+	var valid int
+	require.NoError(t, db.QueryRow(indexes).Scan(&built, &valid))
+	require.Zero(t, valid)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(indexes).Scan(&built, &valid))
+	require.Equal(t, 4, valid)
+	// Simulate loss of the process after all four builds but before journaling.
+	_, err = db.Exec(`DELETE FROM schema_migrations WHERE filename=$1`, migration)
+	require.NoError(t, err)
+	require.ErrorContains(t, CheckMigrations(ctx, db), migration)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(indexes).Scan(&replayed, &valid))
+	require.Equal(t, built, replayed)
+	require.Equal(t, 4, valid)
+	var untouched bool
+	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(status='redeemed' AND amount=10
+ AND cardinality(receipt_redeem_ids)=0 AND receipt_paid_amount IS NULL) FROM catfk_orders`).Scan(&untouched))
+	require.True(t, untouched, "matching timestamps and amounts are not a receipt identity")
+}
+
+func TestMigrationPelicanSelfTestsBackfillAndPersonalDefaults(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	const selfMigration = "436_pelican_self_tests.sql"
+	const banksMigration = "437_pelican_personal_banks.sql"
+	legacy := historicalMigrations(t, func(name string) bool { return name < selfMigration })
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+
+	var userID, openAIGroupID, anthropicGroupID, openAIAccountID, anthropicAccountID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES ('pelican-migration@example.invalid','fixture') RETURNING id`).Scan(&userID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ('pelican-openai-migration','openai') RETURNING id`).Scan(&openAIGroupID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ('pelican-anthropic-migration','anthropic') RETURNING id`).Scan(&anthropicGroupID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES ('pelican-openai-migration','openai','apikey') RETURNING id`).Scan(&openAIAccountID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES ('pelican-anthropic-migration','anthropic','apikey') RETURNING id`).Scan(&anthropicAccountID))
+
+	var openAIPlanID, anthropicPlanID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO pelican_group_test_plans(group_id,pelican_config) VALUES ($1,'{"prompt":"openai question"}') RETURNING id`, openAIGroupID).Scan(&openAIPlanID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO pelican_group_test_plans(group_id,pelican_config) VALUES ($1,'{"prompt":"anthropic question"}') RETURNING id`, anthropicGroupID).Scan(&anthropicPlanID))
+	var openAIResultID, anthropicResultID, deletedAccountResultID, deletedAccountID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO pelican_group_test_results(plan_id,account_id,status,started_at,finished_at,pelican_config) VALUES ($1,$2,'success',now(),now(),'{"prompt":"openai question"}') RETURNING id`, openAIPlanID, openAIAccountID).Scan(&openAIResultID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO pelican_group_test_results(plan_id,account_id,status,started_at,finished_at,pelican_config) VALUES ($1,$2,'success',now(),now(),'{"prompt":"anthropic question"}') RETURNING id`, anthropicPlanID, anthropicAccountID).Scan(&anthropicResultID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES ('pelican-deleted-account','openai','apikey') RETURNING id`).Scan(&deletedAccountID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO pelican_group_test_results(plan_id,account_id,status,started_at,finished_at,pelican_config) VALUES ($1,$2,'success',now(),now(),'{"prompt":"unrecoverable question"}') RETURNING id`, openAIPlanID, deletedAccountID).Scan(&deletedAccountResultID))
+	_, err := db.ExecContext(ctx, `DELETE FROM accounts WHERE id=$1`, deletedAccountID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO pelican_showcase_items(group_id,source_result_id,model_id,reasoning_effort,response_text,generated_at)
+ VALUES ($1,$2,'gpt-test','high','openai response',now()),($3,$4,'claude-test','medium','anthropic response',now()),
+ ($3,$2,'wrong-group','low','must stay unbackfilled',now()),($1,$5,'deleted-account','low','must stay unbackfilled',now()),
+ ($1,999999999,'missing-result','low','must stay unbackfilled',now())`,
+		openAIGroupID, openAIResultID, anthropicGroupID, anthropicResultID, deletedAccountResultID)
+	require.NoError(t, err)
+
+	selfSQL, err := migrations.FS.ReadFile(selfMigration)
+	require.NoError(t, err)
+	legacy[selfMigration] = &fstest.MapFile{Data: selfSQL}
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	var backfilled int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM pelican_showcase_items WHERE question_config IS NOT NULL`).Scan(&backfilled))
+	require.Equal(t, 2, backfilled, "only source results matched to the same group should be snapshotted")
+	var openAIConfig, anthropicConfig string
+	var unavailableRowsClean bool
+	var openAITokens, anthropicTokens int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT question_config::text,max_tokens FROM pelican_showcase_items WHERE source_result_id=$1 AND group_id=$2`, openAIResultID, openAIGroupID).Scan(&openAIConfig, &openAITokens))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT question_config::text,max_tokens FROM pelican_showcase_items WHERE source_result_id=$1 AND group_id=$2`, anthropicResultID, anthropicGroupID).Scan(&anthropicConfig, &anthropicTokens))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)=3 AND bool_and(question_config IS NULL AND max_tokens IS NULL)
+ FROM pelican_showcase_items WHERE model_id IN ('wrong-group','deleted-account','missing-result')`).Scan(&unavailableRowsClean))
+	require.Contains(t, openAIConfig, "openai question")
+	require.Contains(t, anthropicConfig, "anthropic question")
+	require.True(t, unavailableRowsClean, "group mismatches or deleted sources must not receive fabricated question snapshots")
+	require.Zero(t, openAITokens)
+	require.Equal(t, 32000, anthropicTokens)
+
+	_, err = db.ExecContext(ctx, `INSERT INTO pelican_self_tests(user_id,api_key_id,group_id,model_id,batch_id,sample,request_id,question_config,question_name,max_tokens,status)
+ VALUES ($1,1,$2,'gpt-test','00000000-0000-4000-8000-000000000001',1,'pelican-migration-request','{}','fixture',0,'success')`, userID, openAIGroupID)
+	require.NoError(t, err)
+	bankSQL, err := migrations.FS.ReadFile(banksMigration)
+	require.NoError(t, err)
+	require.NoError(t, applyMigrationsFS(ctx, db, fstest.MapFS{banksMigration: &fstest.MapFile{Data: bankSQL}}))
+	var personal bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT personal FROM pelican_self_tests WHERE request_id='pelican-migration-request'`).Scan(&personal))
+	require.False(t, personal, "existing self-test rows must remain non-personal by default")
+	_, err = db.ExecContext(ctx, `INSERT INTO pelican_personal_banks(user_id,revision,questions) VALUES ($1,1,ARRAY['saved question'])`, userID)
+	require.NoError(t, err)
+	var savedQuestions string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT questions[1] FROM pelican_personal_banks WHERE user_id=$1`, userID).Scan(&savedQuestions))
+	require.Equal(t, "saved question", savedQuestions)
+}
+
+func TestMigrationGroupImagePrice8KRemainsUnpriced(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	const migration = "440_group_image_price_8k.sql"
+	legacy := historicalMigrations(t, func(name string) bool { return name < migration })
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	var existingGroupID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ('image-price-existing','openai') RETURNING id`).Scan(&existingGroupID))
+
+	ddl, err := migrations.FS.ReadFile(migration)
+	require.NoError(t, err)
+	legacy[migration] = &fstest.MapFile{Data: ddl}
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	var newGroupID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ('image-price-new','openai') RETURNING id`).Scan(&newGroupID))
+	var columnValid bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT data_type='numeric' AND numeric_precision=20 AND numeric_scale=8 AND column_default IS NULL AND is_nullable='YES'
+ FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='groups' AND column_name='image_price_8k'`).Scan(&columnValid))
+	require.True(t, columnValid)
+	var nullPriceRows int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM groups WHERE id IN ($1,$2) AND image_price_8k IS NULL`, existingGroupID, newGroupID).Scan(&nullPriceRows))
+	require.Equal(t, 2, nullPriceRows, "migration must not activate a new image price for existing or new groups")
+	_, err = db.ExecContext(ctx, `UPDATE groups SET image_price_8k=0.125 WHERE id=$1`, existingGroupID)
+	require.NoError(t, err)
+	var configuredPrice float64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT image_price_8k FROM groups WHERE id=$1`, existingGroupID).Scan(&configuredPrice))
+	require.InDelta(t, 0.125, configuredPrice, 0.00000001)
+}
+
+func TestMigrationEstimateShapeDriftFailsClosed(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	const guard = "435_ransub_validate_estimates.sql"
+	legacy := historicalMigrations(t, func(name string) bool { return name < "435_personal_transfer_estimates.sql" })
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	_, err := db.Exec(`ALTER TABLE personal_transfer_leases ADD COLUMN estimated_amount NUMERIC(10,2)`)
+	require.NoError(t, err)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "incompatible personal_transfer_leases.estimated_amount shape")
+	var recorded bool
+	require.NoError(t, db.QueryRow(`SELECT EXISTS(SELECT FROM schema_migrations WHERE filename=$1)`, guard).Scan(&recorded))
+	require.False(t, recorded)
+	// Simulate operator repair without changing the already journaled upstream SQL.
+	_, err = db.Exec(`ALTER TABLE personal_transfer_leases ALTER COLUMN estimated_amount TYPE numeric(20,8)`)
+	require.NoError(t, err)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "estimated_amount check")
+	_, err = db.Exec(`ALTER TABLE personal_transfer_leases ADD CONSTRAINT existing_estimate
+ CHECK (estimated_amount > 0 AND estimated_amount < 'Infinity'::numeric)`)
+	require.NoError(t, err)
+	ddl, err := migrations.FS.ReadFile(guard)
+	require.NoError(t, err)
+	for _, change := range []string{
+		`ALTER COLUMN estimated_amount SET NOT NULL`, `ALTER COLUMN estimated_amount SET DEFAULT 1`,
+		`DROP CONSTRAINT existing_estimate, ADD CHECK (estimated_amount > 0 OR estimated_amount < 'Infinity'::numeric)`,
+		`DROP CONSTRAINT existing_estimate, ADD CHECK (estimated_amount > 0 AND estimated_amount < 'Infinity'::numeric) NOT VALID`,
+	} {
+		t.Run(change, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, tx.Rollback()) }()
+			_, err = tx.Exec(`ALTER TABLE personal_transfer_leases ` + change)
+			require.NoError(t, err)
+			_, err = tx.Exec(string(ddl))
+			require.ErrorContains(t, err, "incompatible personal_transfer_leases.estimated_amount")
+		})
+	}
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+}
+
+func releasedRansub18Migrations(t *testing.T) fstest.MapFS {
+	t.Helper()
+	// The last .18 file sorts after the incoming 431 and 432, not before them.
+	legacy := historicalMigrations(t, func(name string) bool {
+		return name < "431_" || name == "433_announcement_show_in_header.sql"
+	})
+	require.Len(t, legacy, 559)
+	return legacy
+}
+
+// Simulate the .18 migration set, not a downgrade of the running service.
+// Explicit apply tolerates a newer journal; only validation gates old traffic.
+func TestMigrationRansub18ReupgradePreservesLateWrites(t *testing.T) {
+	for _, history := range []struct {
+		name, extra string
+	}{{"standard", ""}, {"mixed", mixedV2255History}} {
+		t.Run(history.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := newMigrationCheckDatabase(t)
+			legacy := releasedRansub18Migrations(t)
+			exec := func(q string) {
+				t.Helper()
+				_, err := db.ExecContext(ctx, q)
+				require.NoError(t, err)
+			}
+			journal := func() string {
+				t.Helper()
+				var rows string
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT json_agg(s ORDER BY filename)::text FROM schema_migrations s`).Scan(&rows))
+				return rows
+			}
+			require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+			if history.extra != "" {
+				exec(history.extra)
+			}
+			require.NoError(t, checkMigrationsFS(ctx, db, legacy))
+			exec(`INSERT INTO users(id,email,password_hash,balance) VALUES (551,'reupgrade@example.invalid','fixture',90.12345678);
+ INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) VALUES ('fixed',551,'bounded',2.5);
+ INSERT INTO subsites(id,owner_user_id,site_name,status) VALUES (71,551,'existing','active');
+ INSERT INTO subsite_domains(subsite_id,domain,verification_token,status) VALUES (71,'old.example.invalid','proof','verified');
+ INSERT INTO subsite_domains(subsite_id,domain,verification_token) VALUES (71,'pending.example.invalid','pending-proof');
+ INSERT INTO accounts(id,name,platform,type) VALUES (61,'old','openai','apikey');
+ INSERT INTO oauth_apps(id,client_id,config,secret_hash) VALUES (81,'existing','{}','fixture');
+ INSERT INTO oauth_app_grants(id,app_id,user_id) VALUES (91,81,551);
+ INSERT INTO oauth_app_sessions(grant_id,grant_version,scopes,access_hash,expires_at,deadline)
+ SELECT 91,1,'profile',v,now()+interval '1h',now()+interval '1d' FROM (VALUES ('first'),('second')) AS sessions(v);
+ INSERT INTO support_tickets(id,user_id,title) VALUES (301,551,'before');
+ INSERT INTO mature_providers(name,site_type,base_url,auth_mode) VALUES ('existing','sub2api','https://provider.example.com','token')`)
+			fee, suffixes := "0", "[]"
+			if history.extra != "" {
+				fee, suffixes = "12.30", `["example.invalid"]`
+				_, err := db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES ('subsite_opening_fee',$1),('subsite_platform_domain_suffixes',$2)`, fee, suffixes)
+				require.NoError(t, err)
+			}
+			require.NoError(t, ApplyMigrations(ctx, db))
+			require.NoError(t, CheckMigrations(ctx, db))
+			var preserved bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT s.status='active' AND s.admin_password_hash=''
+ AND s.opening_fee_amount=0 AND s.opening_fee_status='none' AND s.opening_fee_charged_at IS NULL AND s.opening_fee_refunded_at IS NULL
+ AND d.domain_kind='custom' AND d.status='verified' AND d.verification_token='proof'
+ AND (SELECT count(*)=2 AND count(browser_hash)=0 FROM oauth_app_sessions WHERE grant_id=91 AND revoked_at IS NULL)
+ AND (SELECT balance=90.12345678 FROM users WHERE id=551)
+ AND EXISTS (SELECT FROM subsite_domains WHERE domain='pending.example.invalid' AND domain_kind='custom' AND status='pending')
+ AND EXISTS (SELECT FROM accounts WHERE id=61 AND stream_only IS FALSE)
+ AND EXISTS (SELECT FROM settings WHERE key='subsite_opening_fee' AND value=$1)
+ AND EXISTS (SELECT FROM settings WHERE key='subsite_platform_domain_suffixes' AND value=$2)
+ FROM subsites s JOIN subsite_domains d ON d.subsite_id=s.id WHERE s.id=71 AND d.domain='old.example.invalid'`, fee, suffixes).Scan(&preserved))
+			require.True(t, preserved, "no retroactive charge, domain reclassification or browser grant")
+			exec(`UPDATE accounts SET stream_only=true WHERE id=61;
+ UPDATE subsites SET opening_fee_amount=4.56,opening_fee_status='charged',opening_fee_charged_at='2026-01-01 00:00:00Z',admin_password_hash='new-fixture' WHERE id=71;
+ UPDATE settings SET value='4.56' WHERE key='subsite_opening_fee';
+ UPDATE oauth_app_sessions SET browser_hash='browser-one' WHERE access_hash='first';
+ INSERT INTO subsite_domains(subsite_id,domain,verification_token,domain_kind) VALUES (71,'new.example.invalid','','platform')`)
+			_, err := db.ExecContext(ctx, `UPDATE oauth_app_sessions SET browser_hash='browser-one' WHERE access_hash='second'`)
+			var pgErr *pq.Error
+			require.ErrorAs(t, err, &pgErr)
+			require.Equal(t, "oauth_app_browser_hash_idx", pgErr.Constraint)
+			exec(`INSERT INTO mature_providers(name,site_type,base_url,auth_mode) VALUES ('new','sub2api','https://provider.example.com','key_probe');
+ INSERT INTO support_ticket_ai_reviews(ticket_id,status,urgency_score) VALUES (301,'success',0);
+ UPDATE users SET support_ticket_penalty_stage=1 WHERE id=551;
+ INSERT INTO support_ticket_penalty_events(user_id,kind,stage) VALUES (551,'warning',1)`)
+			upgraded := journal()
+			err = checkMigrationsFS(ctx, db, legacy)
+			require.ErrorContains(t, err, "unknown applied migration(s):")
+			require.ErrorContains(t, err, "444_mature_providers_key_probe_auth_mode.sql")
+			require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+			require.Equal(t, upgraded, journal())
+
+			// Late writes must survive: restoring a pre-upgrade snapshot would lose them.
+			exec(`UPDATE users SET balance=balance-0.00000001 WHERE id=551;
+ INSERT INTO personal_transfer_leases(id,user_id) VALUES ('late',551)`)
+			require.NoError(t, ApplyMigrations(ctx, db))
+			require.NoError(t, CheckMigrations(ctx, db))
+			require.Equal(t, upgraded, journal())
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT
+ EXISTS (SELECT FROM settings WHERE key='subsite_opening_fee' AND value='4.56')
+ AND EXISTS (SELECT FROM settings WHERE key='subsite_platform_domain_suffixes' AND value=$1)
+ AND EXISTS (SELECT FROM accounts WHERE id=61 AND stream_only)
+ AND EXISTS (SELECT FROM subsites WHERE id=71 AND opening_fee_status='charged' AND opening_fee_amount=4.56
+             AND opening_fee_charged_at='2026-01-01 00:00:00Z' AND admin_password_hash='new-fixture')
+ AND EXISTS (SELECT FROM subsite_domains WHERE domain='new.example.invalid' AND domain_kind='platform')
+ AND EXISTS (SELECT FROM oauth_app_sessions WHERE access_hash='first' AND browser_hash='browser-one')`, suffixes).Scan(&preserved))
+			require.True(t, preserved, "settings and new writes survive old migrator and reupgrade")
+			var funds, tickets, providers bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT
+ u.balance=90.12345677 AND EXISTS (SELECT FROM personal_transfer_leases WHERE id='fixed' AND user_id=u.id AND reserved_amount=2.5)
+ AND EXISTS (SELECT FROM personal_transfer_leases WHERE id='late' AND user_id=u.id AND funding_state='legacy'),
+ u.support_ticket_penalty_stage=1 AND EXISTS (SELECT FROM support_ticket_penalty_events WHERE user_id=u.id AND stage=1)
+ AND EXISTS (SELECT FROM support_ticket_ai_reviews WHERE ticket_id=301 AND status='success' AND urgency_score=0),
+ EXISTS (SELECT FROM mature_providers WHERE name='existing' AND auth_mode='token')
+ AND EXISTS (SELECT FROM mature_providers WHERE name='new' AND auth_mode='key_probe')
+ FROM users u WHERE u.id=551`).Scan(&funds, &tickets, &providers))
+			require.True(t, funds, "late debit and both lease types")
+			require.True(t, tickets, "penalty and real zero review score")
+			require.True(t, providers, "legacy and member balance providers")
+		})
+	}
+}
+
+func TestMigrationAdminExtensionDrift(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	legacy := releasedRansub18Migrations(t)
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	exec := func(q string) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, q)
+		require.NoError(t, err)
+	}
+	// IF NOT EXISTS in the upstream files must not hide incompatible objects.
+	exec(`ALTER TABLE accounts ADD COLUMN stream_only boolean NOT NULL DEFAULT true;
+ ALTER TABLE subsites ADD COLUMN opening_fee_status text NOT NULL DEFAULT 'none';
+ CREATE INDEX oauth_app_browser_hash_idx ON oauth_app_sessions(access_hash)`)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "accounts.stream_only")
+	exec(`ALTER TABLE accounts ALTER COLUMN stream_only SET DEFAULT false,
+ ADD CONSTRAINT legacy_stream_check CHECK (stream_only IS FALSE)`)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "accounts.stream_only")
+	exec(`ALTER TABLE accounts DROP CONSTRAINT legacy_stream_check`)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "subsites.opening_fee_status")
+	exec(`ALTER TABLE subsites ADD CHECK (opening_fee_status IN ('none','charged','refunded'));
+ ALTER TABLE subsite_domains ADD CONSTRAINT custom_only CHECK (domain_kind='custom')`)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "subsite_domains.domain_kind")
+	exec(`ALTER TABLE subsite_domains DROP CONSTRAINT custom_only`)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "oauth_app_browser_hash_idx")
+	exec(`DROP INDEX oauth_app_browser_hash_idx;
+ CREATE UNIQUE INDEX oauth_app_browser_hash_idx ON oauth_app_sessions(browser_hash) WHERE browser_hash IS NOT NULL`)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+}
+
+func TestMigrationUpstreamPoolLeavesExistingAccountsUnassigned(t *testing.T) {
+	const migration = "439_upstream_pools.sql"
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	legacy := releasedRansub18Migrations(t)
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	_, err := db.ExecContext(ctx, `INSERT INTO accounts(name,platform,type,credentials,extra,status,schedulable,concurrency)
+ VALUES ('existing','openai','apikey','{}','{"local_setting":"retained"}','active',true,3),
+ ('invalid-pool','openai','apikey','{}','{"upstream_pool_id":"not-a-number","upstream_pool_concurrency":"NaN"}','active',true,1)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO users(email,password_hash,balance) VALUES ('hold@example.invalid','fixture',90);
+ INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) SELECT 'fixed',id,'bounded',2.5 FROM users`)
+	require.NoError(t, err)
+	// Retain the account identity exactly, including handoffs that were never
+	// counted in the account budget and old completed calls without metadata.
+	_, err = db.Exec(`INSERT INTO regional_live_handoffs(region_id,lease_id,identity,state) VALUES
+ ('','held','{"AccountID":9007199254740993,"AccountMax":0}','active'),
+ ('','old','{"AccountID":9007199254740993,"AccountMax":0}','closed')`)
+	require.NoError(t, err)
+	const calls = `SELECT jsonb_agg(to_jsonb(h) ORDER BY lease_id)::text FROM regional_live_handoffs h`
+	var callsBefore, callsAfter string
+	require.NoError(t, db.QueryRowContext(ctx, calls).Scan(&callsBefore))
+	const account = `SELECT jsonb_agg(to_jsonb(a) - 'stream_only' ORDER BY id)::text FROM accounts a`
+	const oldJournal = `SELECT jsonb_object_agg(filename, to_jsonb(s))::text FROM schema_migrations s WHERE filename=ANY($1)`
+	files := make([]string, 0, len(legacy))
+	for name := range legacy {
+		files = append(files, name)
+	}
+	var before, after, journalBefore, journalAfter string
+	require.NoError(t, db.QueryRowContext(ctx, account).Scan(&before))
+	require.NoError(t, db.QueryRowContext(ctx, oldJournal, pq.Array(files)).Scan(&journalBefore))
+	require.ErrorContains(t, CheckMigrations(ctx, db), migration)
+
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, db.QueryRowContext(ctx, account).Scan(&after))
+	require.Equal(t, before, after)
+	var unrestricted bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)=2 AND bool_and(stream_only IS FALSE) FROM accounts`).Scan(&unrestricted))
+	require.True(t, unrestricted)
+	require.NoError(t, db.QueryRowContext(ctx, oldJournal, pq.Array(files)).Scan(&journalAfter))
+	require.Equal(t, journalBefore, journalAfter)
+	// The old writer still omits estimates and review metadata after upgrade.
+	_, err = db.Exec(`INSERT INTO personal_transfer_leases(id,user_id) SELECT 'old-writer',id FROM users`)
+	require.NoError(t, err)
+	var preserved bool
+	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(u.balance=90 AND l.estimated_amount IS NULL
+ AND l.origin_api_key_id IS NULL AND l.origin_client_request_id IS NULL AND l.origin_turn IS NULL)
+ AND count(*) FILTER (WHERE l.id='fixed' AND l.funding_state='bounded' AND l.reserved_amount=2.5)=1
+ AND count(*) FILTER (WHERE l.id='old-writer' AND l.funding_state='legacy' AND l.reserved_amount IS NULL)=1
+ FROM personal_transfer_leases l JOIN users u ON u.id=l.user_id`).Scan(&preserved))
+	require.True(t, preserved)
+	require.NoError(t, db.QueryRow(`SELECT NOT EXISTS (SELECT FROM personal_transfer_reviews)
+ AND NOT EXISTS (SELECT FROM channel_cost_records) AND NOT EXISTS (SELECT FROM global_price_catalog_audit)
+ AND EXISTS (SELECT FROM global_price_catalog WHERE id=1 AND revision=0 AND active IS NULL AND pending IS NULL
+ AND manual='{}'::jsonb AND source_url='' AND check_minutes=0)`).Scan(&preserved))
+	require.True(t, preserved)
+	var pools, records int
+	var indexValid bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM upstream_pools`).Scan(&pools))
+	require.Zero(t, pools, "migration must not create or activate a pool")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations WHERE filename=$1`, migration).Scan(&records))
+	require.Equal(t, 1, records)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT indisvalid FROM pg_index
+ WHERE indexrelid='idx_accounts_upstream_pool'::regclass AND indrelid='accounts'::regclass`).Scan(&indexValid))
+	require.True(t, indexValid)
+	require.NoError(t, db.QueryRowContext(ctx, calls).Scan(&callsAfter))
+	require.Equal(t, callsBefore, callsAfter)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT indisvalid AND indisready AND indpred IS NOT NULL FROM pg_index
+ WHERE indexrelid='regional_live_handoffs_active_account_idx'::regclass AND indrelid='regional_live_handoffs'::regclass`).Scan(&indexValid))
+	require.True(t, indexValid)
+	var added string
+	require.NoError(t, db.QueryRow(`SELECT string_agg(filename, ', ' ORDER BY filename COLLATE "C")
+ FROM schema_migrations WHERE NOT filename=ANY($1)`, pq.Array(files)).Scan(&added))
+	require.Contains(t, added, migration)
+	var pending int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM regional_live_media_receipts`).Scan(&pending))
+	require.Zero(t, pending, "upgrade must not invent media receipts")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM regional_unlimited_account_requests`).Scan(&pending))
+	require.Zero(t, pending, "upgrade cannot infer in-flight requests on old servers")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT indisvalid AND indisready AND indisprimary FROM pg_index
+ WHERE indrelid='regional_unlimited_account_requests'::regclass AND indisprimary`).Scan(&indexValid))
+	require.True(t, indexValid)
+	beforeUnlimited := historicalMigrations(t, func(name string) bool { return name < "451_" })
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, beforeUnlimited), "unknown applied migration(s): 451_regional_unlimited_account_requests.sql")
+	beforeReceipts := historicalMigrations(t, func(name string) bool { return name < "450_" })
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, beforeReceipts), "unknown applied migration(s): 450_regional_live_media_receipts.sql")
+	beforeDrainIndex := historicalMigrations(t, func(name string) bool { return name < "449_" })
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, beforeDrainIndex), "unknown applied migration(s): 449_regional_live_account_drain.sql")
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s): "+added+";")
+}
+
 func TestMigrationTeamDepositBoundsUpgradeAndRollback(t *testing.T) {
 	db := newMigrationCheckDatabase(t)
 	ctx := t.Context()
@@ -500,12 +991,15 @@ var mixedV2255History string
 func TestMigrationCheckPostgresMixedUpstreamHistory(t *testing.T) {
 	db := newMigrationCheckDatabase(t)
 	ctx := t.Context()
-	require.NoError(t, ApplyMigrations(ctx, db))
+	legacy := releasedRansub18Migrations(t)
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
 	_, err := db.Exec(mixedV2255History)
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO groups (name, platform, allow_image_generation) VALUES
         ('operator-gemini', 'gemini', false), ('operator-antigravity', 'antigravity', false)`)
 	require.NoError(t, err)
+	require.NoError(t, checkMigrationsFS(ctx, db, legacy))
+	require.NoError(t, ApplyMigrations(ctx, db))
 	const history = "SELECT json_agg(s ORDER BY filename)::text FROM schema_migrations s"
 	var before, after string
 	require.NoError(t, db.QueryRow(history).Scan(&before))
@@ -607,4 +1101,33 @@ func TestMigrationAppBindingRetirementAndLateUsage(t *testing.T) {
 	assertBlockers(`[]`)
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)=2 AND bool_and(retired_at IS NOT NULL) FROM oauth_app_bindings`).Scan(&ok))
 	require.True(t, ok)
+
+	exec(`INSERT INTO oauth_apps(id,client_id,config,secret_hash) VALUES (402,'channel','{}','fixture'),(403,'channel-late','{}','fixture'),(404,'channel-unbound','{}','fixture');
+ INSERT INTO oauth_app_grants(id,app_id,user_id) VALUES (502,402,101),(503,403,101),(504,404,101);
+ INSERT INTO api_keys(id,user_id,key,name,group_id,status,quota,quota_used,deleted_at) VALUES
+ (607,101,'sk-app.late-old','old channel',201,'disabled',100,2,now()),
+ (608,101,'sk-app.late-new','new channel',201,'active',100,7,NULL),
+ (605,101,'sk-app.channel','channel',201,'active',100,0,NULL),
+ (609,101,'sk-app.unbound','deleted unbound channel',201,'disabled',100,0,now()),
+ (610,101,'sk-app.not-retired','deleted active binding',201,'disabled',100,0,now());
+ INSERT INTO oauth_app_bindings(grant_id,api_key_id,group_id,retired_at) VALUES(503,607,201,now());
+ INSERT INTO oauth_app_bindings(grant_id,api_key_id,group_id) VALUES(503,608,201),(502,605,201),(504,610,201);
+`)
+	lateChannel, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = incrementUsageBillingAPIKeyQuota(ctx, lateChannel, 607, 3)
+	require.NoError(t, err)
+	for _, id := range []int64{609, 610} {
+		_, err = incrementUsageBillingAPIKeyQuota(ctx, lateChannel, id, 1)
+		require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+	}
+	require.NoError(t, lateChannel.Commit())
+	var lateQuota float64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_used FROM api_keys WHERE id=608`).Scan(&lateQuota))
+	require.Equal(t, float64(10), lateQuota, "late usage on a retired channel key must carry to the latest key")
+	exec(`UPDATE oauth_app_grants SET revoked_at=now(),version=version+1 WHERE id=502`)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT b.retired_at IS NOT NULL AND k.status='disabled' AND k.deleted_at IS NOT NULL
+ FROM oauth_app_bindings b JOIN api_keys k ON k.id=b.api_key_id WHERE b.grant_id=502`).Scan(&ok))
+	require.True(t, ok, "revoking a channel grant must retire only its bound channel key")
+	assertBlockers(`[]`)
 }

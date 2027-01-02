@@ -196,3 +196,64 @@ func TestAPIKeySlotLifecycleCancellationJoinsRefreshAndBoundsCleanup(t *testing.
 		require.Len(t, cache.releases, 3)
 	})
 }
+
+type lateAPIKeyGrantCache struct {
+	apiKeyAdmissionLifecycleCache
+	afterGrant func()
+	grantedID  string
+}
+
+func (c *lateAPIKeyGrantCache) AcquireAPIKeySlot(ctx context.Context, key int64, limit int, id string) (bool, error) {
+	ok, err := c.apiKeyAdmissionLifecycleCache.AcquireAPIKeySlot(ctx, key, limit, id)
+	if ok {
+		c.grantedID = id
+		c.afterGrant()
+	}
+	return ok, err
+}
+
+func TestAPIKeyAdmissionRejectsLateImmediateGrant(t *testing.T) {
+	for _, mode := range []string{"expired", "canceled", "detached", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cache := &lateAPIKeyGrantCache{}
+				svc := NewConcurrencyService(cache)
+				defer svc.StopAPIKeyQueue()
+				ctx, cancel := WithAPIKeyAdmissionOwner(context.Background())
+				defer cancel()
+				if mode == "detached" {
+					ctx = context.WithoutCancel(ctx)
+				}
+				cache.afterGrant = func() {
+					switch mode {
+					case "expired":
+						time.Sleep(time.Second) // TTL 3s: exactly at the safety deadline.
+					case "canceled", "detached":
+						cancel()
+					case "shutdown":
+						svc.StopAPIKeyQueue()
+					}
+				}
+				result, err := svc.AcquireAPIKeySlot(ctx, 8, 1)
+				if result != nil && result.ReleaseFunc != nil {
+					defer result.ReleaseFunc()
+				}
+				require.Nil(t, result)
+				switch mode {
+				case "expired":
+					require.ErrorIs(t, err, ErrAPIKeySlotLeaseLost)
+					synctest.Wait()
+					require.NoError(t, ctx.Err())
+				case "canceled", "detached":
+					require.ErrorIs(t, err, context.Canceled)
+				case "shutdown":
+					require.True(t, IsAPIKeyQueueErrorKind(err, APIKeyQueueErrorUnavailable))
+				}
+				require.NotEmpty(t, cache.grantedID)
+				require.Equal(t, []string{cache.grantedID}, cache.releases)
+				require.Empty(t, cache.id)
+				require.Zero(t, cache.refreshes)
+			})
+		})
+	}
+}

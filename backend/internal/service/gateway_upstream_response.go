@@ -261,6 +261,16 @@ func IsUpstreamPoolExhausted(status int, body []byte) bool {
 	return strings.EqualFold(strings.TrimSpace(prefix), "No available accounts")
 }
 
+// Keep only the retry hint for the final error writer, which validates its
+// syntax and bounds. Intermediate attempts must not set downstream headers.
+func newAnthropicHTTPFailover(resp *http.Response, body []byte, retryable bool) *UpstreamFailoverError {
+	failure := &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: body, RetryableOnSameAccount: retryable}
+	if retryAfter := resp.Header.Get("Retry-After"); retryAfter != "" {
+		failure.ResponseHeaders = http.Header{"Retry-After": {retryAfter}}
+	}
+	return failure
+}
+
 // Both Anthropic compatibility routes apply the same account policy before
 // committing their protocol-specific response.
 func (s *GatewayService) anthropicCompatHTTPFailover(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte, message, model string) *UpstreamFailoverError {
@@ -280,11 +290,7 @@ func (s *GatewayService) anthropicCompatHTTPFailover(ctx context.Context, c *gin
 		Kind:               "failover",
 		Message:            message,
 	})
-	return &UpstreamFailoverError{
-		StatusCode:             resp.StatusCode,
-		ResponseBody:           body,
-		RetryableOnSameAccount: !disabled && !emptyPool && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
-	}
+	return newAnthropicHTTPFailover(resp, body, !disabled && !emptyPool && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode))
 }
 
 func (s *GatewayService) shouldFailoverOn400(respBody []byte) bool {

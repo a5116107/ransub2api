@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/regional/slots"
@@ -21,18 +22,12 @@ func (c *regionalConcurrencyCache) acquireUpstreamKeySlot(ctx context.Context, r
 		return slots.Resource{}, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var resource slots.Resource
-	var limited bool
-	if c.primary != nil {
-		if c.primary.GrantGuard != nil {
-			if err := c.primary.GrantGuard(ctx, tx); err != nil {
-				return resource, 0, err
-			}
+	if c.primary != nil && c.primary.GrantGuard != nil {
+		if err := c.primary.GrantGuard(ctx, tx); err != nil {
+			return slots.Resource{}, 0, err
 		}
-		resource, limited, err = c.primary.UpstreamResourceTx(ctx, tx, revision, digest, fingerprint)
-	} else {
-		resource, limited, err = c.local.UpstreamResourceTx(ctx, tx, revision, digest, fingerprint)
 	}
+	resource, limited, err := c.upstreamKeyResourceTx(ctx, tx, revision, digest, fingerprint)
 	if err != nil {
 		if limited && errors.Is(err, slots.ErrUnavailable) {
 			return resource, 0, nil
@@ -64,7 +59,7 @@ func (c *regionalConcurrencyCache) acquireUpstreamKeySlot(ctx context.Context, r
 			return resource, 0, service.ErrUpstreamKeyPolicy
 		}
 	}
-	ok, err := c.acquireTx(ctx, tx, resource, request)
+	ok, err := c.acquireTx(ctx, tx, resource, request, 0)
 	if err != nil {
 		return resource, 0, err
 	}
@@ -88,6 +83,10 @@ func (c *regionalConcurrencyCache) upstreamKeyResource(ctx context.Context, revi
 		return slots.Resource{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	return c.upstreamKeyResourceTx(ctx, tx, revision, digest, fingerprint)
+}
+
+func (c *regionalConcurrencyCache) upstreamKeyResourceTx(ctx context.Context, tx *sql.Tx, revision int64, digest, fingerprint string) (slots.Resource, bool, error) {
 	if c.primary != nil {
 		return c.primary.UpstreamResourceTx(ctx, tx, revision, digest, fingerprint)
 	}
@@ -120,13 +119,7 @@ func (c *regionalConcurrencyCache) confirmPersistentUpstreamPolicy(ctx context.C
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, held := range resources {
-		var r slots.Resource
-		var limited bool
-		if c.primary != nil {
-			r, limited, err = c.primary.UpstreamResourceTx(ctx, tx, revision, digest, held.Fingerprint)
-		} else {
-			r, limited, err = c.local.UpstreamResourceTx(ctx, tx, revision, digest, held.Fingerprint)
-		}
+		r, limited, err := c.upstreamKeyResourceTx(ctx, tx, revision, digest, held.Fingerprint)
 		if err != nil {
 			return err
 		}
@@ -147,4 +140,20 @@ func (c *regionalConcurrencyCache) releaseUpstreamKeySlot(ctx context.Context, r
 		return err
 	}
 	return tx.Commit()
+}
+
+func sortedMediaKeys(resources []service.PersistentUpstreamKeyResource) []service.PersistentUpstreamKeyResource {
+	ordered := append([]service.PersistentUpstreamKeyResource(nil), resources...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ResourceID < ordered[j].ResourceID })
+	return ordered
+}
+
+// Live and video releases commit the exact Key members alongside their owner.
+func (c *regionalConcurrencyCache) releaseMediaKeyTx(ctx context.Context, tx *sql.Tx, lease *service.PersistentUpstreamKeyLease) error {
+	for _, resource := range sortedMediaKeys(lease.Resources) {
+		if err := c.releaseTx(ctx, tx, slots.Resource{Kind: "upstream_key", ID: resource.ResourceID, Fingerprint: resource.Fingerprint}, lease.Member); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -125,3 +125,22 @@ func TestAccountOpsProviderRecoveryRechecksCurrentWallet(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "deferred", state, "removed provider must not announce recovery using an old snapshot")
 }
+
+func TestAccountOpsProviderKeyProbeUsesMemberExpiry(t *testing.T) {
+	now := time.Now()
+	seen := now.Add(-10 * time.Minute)
+	balance := 0.0
+	snapshots := accountOpsProviderSnapshots{7: {ID: 7, AuthMode: MatureProviderAuthModeKeyProbe, Status: "connected", RefreshIntervalSeconds: 60, ObservedAt: &seen, Metrics: ProviderMetrics{Balance: &balance, Currency: "USD"}}}
+	ctx := context.WithValue(t.Context(), accountOpsProviderContextKey{}, snapshots)
+	cfg := AccountOpsConfig{Groups: []AccountOpsGroup{{ProviderID: 7, AccountIDs: []int64{9}}}}
+	account := &Account{ID: 9, Type: AccountTypeAPIKey}
+	svc := &AccountOpsService{}
+	item := svc.opsBalanceAccount(ctx, account, cfg, now)
+	require.Equal(t, "ok", item.BalanceStatus)
+	require.NotNil(t, item.Balance)
+	require.Zero(t, *item.Balance)
+	snapshots[7] = MatureProvider{ID: 7, AuthMode: MatureProviderAuthModeKeyProbe, Status: "unknown"}
+	item = svc.opsBalanceAccount(ctx, account, cfg, now)
+	require.Nil(t, item.Balance)
+	require.Equal(t, "unknown", item.BalanceStatus)
+}

@@ -250,7 +250,6 @@ type memInflightCache struct {
 	res       map[string]float64
 	exp       map[string]time.Time
 	renews    atomic.Int32
-	deducts   atomic.Int32
 	releaseCt atomic.Int32
 }
 
@@ -262,14 +261,6 @@ func (m *memInflightCache) GetUserBalance(context.Context, int64) (float64, erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.balance, nil
-}
-
-func (m *memInflightCache) DeductUserBalance(_ context.Context, _ int64, amount float64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.balance -= amount
-	m.deducts.Add(1)
-	return nil
 }
 
 func (m *memInflightCache) gc() {
@@ -469,16 +460,6 @@ func TestInflightReservation_RenewedWhileHandlerActive(t *testing.T) {
 	require.Equal(t, renewsAtStop, cache.renews.Load(), "no renewal after handler end")
 	require.Equal(t, 0, cache.count(), "post-handler hold is bounded by TTL")
 	done()
-}
-
-func TestSyncBalanceCacheAfterDeduction_SynchronousWhenInflightEnabled(t *testing.T) {
-	cache := newMemInflightCache(1)
-	svc := newInflightSvc(t, cache, 60)
-	p := &postUsageBillingParams{Cost: &CostBreakdown{ActualCost: 0.25}, User: &User{ID: 3}}
-	syncBalanceCacheAfterDeduction(context.Background(), p, &billingDeps{billingCacheService: svc}, nil)
-	require.Equal(t, int32(1), cache.deducts.Load(), "cache deduction must land before the billing task returns")
-	bal, _ := cache.GetUserBalance(context.Background(), 3)
-	require.InDelta(t, 0.75, bal, 1e-12)
 }
 
 // 计费侧：requested 来源下别名本身无价 → billableModelWithFallback 回退到映射模型。

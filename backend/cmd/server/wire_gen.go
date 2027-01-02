@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/mihomo"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/qqbot"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -248,12 +249,12 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	userHandler := handler.NewUserHandler(userService, authService, emailService, emailCache, affiliateService, serviceUserPlatformQuotaRepository)
 	teamRepository := repository.NewTeamRepository(db, redisClient)
 	teamHandler := handler.NewTeamHandler(teamRepository, userService, totpService, apiKeyService, emailQueueService, settingService)
-	subsiteRepository := repository.NewSubsiteRepository(db)
+	subsiteRepository := repository.NewSubsiteRepository(db, billingCache)
 	subsiteHandler := handler.ProvideSubsiteHandler(subsiteRepository, configConfig)
 	apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
 	usageService := service.NewUsageService(usageLogRepository, userRepository, client, apiKeyAuthCacheInvalidator)
 	opsRepository := repository.NewOpsRepository(db)
-	geminiMessagesCompatService := service.NewGeminiMessagesCompatService(accountRepository, groupRepository, gatewayCache, schedulerSnapshotService, geminiTokenProvider, rateLimitService, httpUpstream, antigravityGatewayService, configConfig)
+	geminiMessagesCompatService := service.NewGeminiMessagesCompatService(accountRepository, groupRepository, gatewayCache, schedulerSnapshotService, geminiTokenProvider, rateLimitService, httpUpstream, antigravityGatewayService, concurrencyService, configConfig)
 	opsSystemLogSink := service.ProvideOpsSystemLogSink(opsRepository)
 	authCacheInvalidationOutboxRepository := repository.NewAuthCacheInvalidationOutboxRepository(db)
 	authCacheInvalidationWorker := service.ProvideAuthCacheInvalidationWorker(authCacheInvalidationOutboxRepository, apiKeyCache, apiKeyService)
@@ -428,8 +429,10 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	availableChannelHandler := handler.NewAvailableChannelHandler(channelService, apiKeyService, settingService)
 	pelicanShowcaseHandler := handler.NewPelicanShowcaseHandler(pelicanShowcaseService)
 	supportTicketRepository := repository.NewSupportTicketRepository(db)
-	supportTicketService := service.NewSupportTicketService(supportTicketRepository, settingService)
-	supportTicketHandler := handler.NewSupportTicketHandler(supportTicketService)
+	supportTicketAIReviewStore := repository.NewSupportTicketAIReviewRepository(db)
+	supportTicketAIReviewService := service.NewSupportTicketAIReviewService(supportTicketAIReviewStore, supportTicketRepository, settingService, accountRepository, groupRepository, concurrencyService, accountTestService)
+	supportTicketService := service.ProvideSupportTicketService(supportTicketRepository, settingService, configConfig, supportTicketAIReviewService)
+	supportTicketHandler := handler.ProvideSupportTicketHandler(supportTicketService, supportTicketAIReviewService)
 	modelPlazaService := service.NewModelPlazaService(channelRepository, groupRepository, pricingService, billingService, modelPricingResolver, gatewayService)
 	modelPlazaHandler := handler.NewModelPlazaHandler(modelPlazaService, apiKeyService, settingService)
 	imageTaskStore := repository.NewImageTaskStore(redisClient)
@@ -440,7 +443,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	batchImageModelPricingResolver := service.ProvideBatchImageModelPricingResolver(modelPricingResolver)
 	batchImagePublicService := service.NewBatchImagePublicService(batchImageRepository, accountRepository, groupRepository, userGroupRateRepository, batchImageQueue, batchImageModelPricingResolver, usageBillingRepository, apiKeyAuthCacheInvalidator, httpUpstream, configConfig)
 	batchImageDownloadLimiter := repository.NewBatchImageDownloadLimiter(redisClient, configConfig)
-	batchImageDownloadService := service.NewBatchImageDownloadService(batchImageRepository, accountRepository, batchImageDownloadLimiter, httpUpstream, configConfig)
+	batchImageDownloadService := service.NewBatchImageDownloadService(batchImageRepository, accountRepository, batchImageDownloadLimiter, httpUpstream, concurrencyService, configConfig)
 	batchImageCleanupService := service.ProvideBatchImageCleanupService(batchImageRepository, accountRepository, httpUpstream, configConfig)
 	batchImageHandler := handler.ProvideBatchImageHandler(batchImagePublicService, batchImageDownloadService, batchImageCleanupService, openAIGatewayHandler)
 	idempotencyCoordinator := service.ProvideIdempotencyCoordinator(idempotencyRepository, configConfig)
@@ -608,6 +611,20 @@ func provideCleanup(
 				return
 			}
 		}
+
+		if geminiCachedContent != nil {
+			if err := stopRegionalWorker(ctx, geminiCachedContent.Stop); err != nil {
+				log.Printf("[Cleanup] Gemini cache recovery join failed; dependencies retained: %v", err)
+				return
+			}
+		}
+
+		if concurrencyService != nil {
+			if err := stopRegionalWorker(ctx, concurrencyService.StopAPIKeyQueue); err != nil {
+				log.Printf("[Cleanup] Concurrency join failed; dependencies retained: %v", err)
+				return
+			}
+		}
 		if err := cyberModeration.Stop(ctx); err != nil {
 			log.Printf("[Cleanup] ContentModerationService failed; dependencies retained: %v", err)
 			return
@@ -679,12 +696,6 @@ func provideCleanup(
 			{"OpsRuntimeSettingsRefresh", func() error {
 				if opsService != nil {
 					opsService.StopRuntimeSettingsRefresh()
-				}
-				return nil
-			}},
-			{"APIKeyQueueWaiters", func() error {
-				if concurrencyService != nil {
-					concurrencyService.StopAPIKeyQueue()
 				}
 				return nil
 			}},
@@ -770,12 +781,6 @@ func provideCleanup(
 			{"IdempotencyCleanupService", func() error {
 				if idempotencyCleanup != nil {
 					idempotencyCleanup.Stop()
-				}
-				return nil
-			}},
-			{"GeminiCachedContentService", func() error {
-				if geminiCachedContent != nil {
-					geminiCachedContent.Stop()
 				}
 				return nil
 			}},
@@ -965,6 +970,7 @@ func provideCleanup(
 		}
 
 		infraSteps := []cleanupStep{
+			{"Mihomo", func() error { mihomo.CloseAll(); return nil }},
 			{"Redis", func() error {
 				if rdb == nil {
 					return nil

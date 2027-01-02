@@ -56,7 +56,7 @@ func TestUserLiveLoadRegionalOpsHandlerNeverPublishesUnknownAsIdle(t *testing.T)
 				require.NoError(t, err)
 				defer other.ReleaseFunc()
 				if mode == "expired" || mode == "missing" || mode == "changed" {
-					ok, err := c.AcquireLiveLeaseTransferring(ctx, r)
+					ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 					require.NoError(t, err)
 					require.True(t, ok)
 					slot.ReleaseFunc()
@@ -99,7 +99,7 @@ WHERE region_id=$1 AND lease_id=$2`, c.Region(), r.LeaseID)
 						t.Fatal("Ops handler did not reach the real Redis pipeline")
 					}
 					next := r
-					next.AccountID++
+					c.AcquireUnlimitedLiveSource(t, &next)
 					next.ReplacedAccountID = r.AccountID
 					ok, err := c.MigrateLiveLeaseAccount(ctx, next)
 					require.NoError(t, err)

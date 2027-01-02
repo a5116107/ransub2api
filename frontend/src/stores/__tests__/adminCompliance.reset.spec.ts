@@ -81,3 +81,30 @@ it('still updates compliance status during a normal fetch and acceptance', async
   expect(store.status).toEqual(status(false))
   expect(store.shouldShow).toBe(false)
 })
+
+it('shares the login and navigation check, then retries after a failure', async () => {
+  const store = useAdminComplianceStore()
+  const pending = deferred()
+  api.getStatus.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(status(true))
+  const callers = Promise.allSettled([store.fetchStatus(), store.fetchStatus()])
+  pending.reject(new Error('offline'))
+  expect((await callers).map(r => r.status)).toEqual(['rejected', 'rejected'])
+  expect(api.getStatus).toHaveBeenCalledTimes(1)
+  expect(store.loading).toBe(false)
+  await store.fetchStatus()
+  expect(store.shouldShow).toBe(true)
+})
+
+it('does not let a late status read undo a newer confirmation', async () => {
+  const store = useAdminComplianceStore()
+  const pending = deferred()
+  api.getStatus.mockReturnValueOnce(pending.promise)
+  api.accept.mockResolvedValue(status(false))
+  const read = store.fetchStatus()
+  store.requireAcknowledgement()
+  await store.accept('test')
+  pending.resolve(status(true))
+  await read
+  expect(store.shouldShow).toBe(false)
+  expect(store.loading).toBe(false)
+})

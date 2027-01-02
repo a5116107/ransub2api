@@ -1,13 +1,8 @@
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
+import { defineStore, storeToRefs } from 'pinia'
 import { keysAPI } from '@/api/keys'
-import { useAuthStore } from '@/stores/auth'
 import type { ApiKey } from '@/types'
-
-const loaded = ref(false)
-const loading = ref(false)
-const hasAllowedBatchImageKey = ref(false)
-let pendingLoad: Promise<boolean> | null = null
-const pageSize = 100
+import { useSelfServiceOwner } from './useSelfServiceOwner'
 
 function keyAllowsBatchImage(key: ApiKey): boolean {
   return (
@@ -17,67 +12,63 @@ function keyAllowsBatchImage(key: ApiKey): boolean {
   )
 }
 
-async function loadBatchImageAccess(force = false): Promise<boolean> {
-  const authStore = useAuthStore()
-  if (!authStore.isAuthenticated) {
-    loaded.value = true
-    hasAllowedBatchImageKey.value = false
+// Sidebar and dashboard share one lookup per signed-in owner, including a negative result.
+const useBatchImageStore = defineStore('batchImageAccess', () => {
+  const owner = useSelfServiceOwner()
+  const eligible = ref<boolean | null>(null)
+  let pending: Promise<boolean> | null = null
+  let controller: AbortController | undefined
+
+  function invalidate() {
+    controller?.abort()
+    controller = undefined
+    pending = null
+    eligible.value = null
+  }
+  watch(owner, invalidate, { flush: 'sync' })
+  onScopeDispose(invalidate)
+
+  async function lookup(signal: AbortSignal) {
+    for (let page = 1; !signal.aborted; page++) {
+      const response = await keysAPI.list(page, 100, {
+        status: 'active', sort_by: 'created_at', sort_order: 'desc'
+      }, { signal })
+      if (signal.aborted) return false
+      if (response.items?.some(keyAllowsBatchImage)) return true
+      if (page >= response.pages || !response.items?.length) return false
+    }
     return false
   }
 
-  if (loaded.value && !force) {
-    return hasAllowedBatchImageKey.value
-  }
+  async function refreshBatchImageAccess(): Promise<boolean> {
+    if (!owner.value) return false
+    if (eligible.value !== null) return eligible.value
+    if (pending) return pending
 
-  if (pendingLoad && !force) {
-    return pendingLoad
-  }
-
-  loading.value = true
-  pendingLoad = (async () => {
-    let page = 1
-    while (true) {
-      const response = await keysAPI.list(page, pageSize, {
-        status: 'active',
-        sort_by: 'created_at',
-        sort_order: 'desc'
-      })
-
-      if ((response.items || []).some(keyAllowsBatchImage)) {
-        hasAllowedBatchImageKey.value = true
-        loaded.value = true
-        return true
+    controller = new AbortController()
+    const { signal } = controller
+    const request = lookup(signal).then(result => {
+      if (signal.aborted) return false
+      eligible.value = result
+      return result
+    }).catch(() => false).finally(() => {
+      if (!signal.aborted) {
+        pending = null
+        controller = undefined
       }
-
-      if (page >= response.pages || (response.items || []).length === 0) {
-        hasAllowedBatchImageKey.value = false
-        loaded.value = true
-        return false
-      }
-
-      page += 1
-    }
-  })()
-    .catch(() => {
-      hasAllowedBatchImageKey.value = false
-      loaded.value = false
-      return false
     })
-    .finally(() => {
-      loading.value = false
-      pendingLoad = null
-    })
-
-  return pendingLoad
-}
-
-export function useBatchImageAccess() {
-  const canUseBatchImage = computed(() => hasAllowedBatchImageKey.value)
+    if (!signal.aborted) pending = request
+    return request
+  }
 
   return {
-    canUseBatchImage,
-    batchImageAccessLoaded: computed(() => loaded.value),
-    batchImageAccessLoading: computed(() => loading.value),
-    refreshBatchImageAccess: loadBatchImageAccess,
+    canUseBatchImage: computed(() => eligible.value === true),
+    batchImageAccessLoaded: computed(() => eligible.value !== null),
+    refreshBatchImageAccess,
   }
+})
+
+export function useBatchImageAccess() {
+  const store = useBatchImageStore()
+  return { ...storeToRefs(store), refreshBatchImageAccess: store.refreshBatchImageAccess }
 }

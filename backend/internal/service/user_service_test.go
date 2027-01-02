@@ -315,9 +315,16 @@ type mockBillingCache struct {
 	mu                  sync.Mutex
 }
 
-func (m *mockBillingCache) GetUserBalance(context.Context, int64) (float64, error)  { return 0, nil }
-func (m *mockBillingCache) SetUserBalance(context.Context, int64, float64) error    { return nil }
-func (m *mockBillingCache) DeductUserBalance(context.Context, int64, float64) error { return nil }
+func (m *mockBillingCache) GetUserBalance(context.Context, int64) (float64, error) { return 0, nil }
+func (m *mockBillingCache) SetUserBalance(context.Context, int64, float64) error   { return nil }
+func (m *mockBillingCache) StartBalanceRefill(context.Context, int64) (string, error) {
+	panic("unexpected StartBalanceRefill call")
+}
+
+func (m *mockBillingCache) RefillUserBalance(context.Context, int64, string, float64) error {
+	panic("unexpected RefillUserBalance call")
+}
+
 func (m *mockBillingCache) InvalidateUserBalance(_ context.Context, userID int64) error {
 	m.invalidateCallCount.Add(1)
 	m.mu.Lock()

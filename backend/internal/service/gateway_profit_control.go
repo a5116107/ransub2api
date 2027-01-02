@@ -171,6 +171,9 @@ func (s *GatewayService) doGatewayUpstream(request *http.Request, proxyURL strin
 func guardGatewayUpstreamRequest(request *http.Request, selected *Account, repo AccountRepository, cfg *config.Config) (*http.Request, error) {
 	request = withProcurementHTTPRequest(request, selected)
 	ctx := request.Context()
+	if selected != nil && !AccountEligibleForRequestStreamMode(selected, RequestStreamModeFromContext(ctx)) {
+		return nil, denyOpenAITurn("account_ineligible")
+	}
 	if gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); gate != nil {
 		if gate.configUnavailable {
 			return nil, denyOpenAITurn(openAIProfitFilterReasonGroupConfigUnavailable)
@@ -187,7 +190,7 @@ func guardGatewayUpstreamRequest(request *http.Request, selected *Account, repo 
 		if latest.Platform != selected.Platform || latest.Type != selected.Type || AccountRouteFingerprint(latest) != AccountRouteFingerprint(selected) {
 			return nil, denyOpenAITurn("account_binding_changed")
 		}
-		if !latest.IsSchedulable() {
+		if !latest.IsSchedulable() || !AccountEligibleForRequestStreamMode(latest, RequestStreamModeFromContext(ctx)) {
 			return nil, denyOpenAITurn("account_ineligible")
 		}
 		if (cfg == nil || cfg.RunMode != config.RunModeSimple) && !slices.Contains(latest.GroupIDs, gate.groupID) {
@@ -201,6 +204,8 @@ func guardGatewayUpstreamRequest(request *http.Request, selected *Account, repo 
 			return nil, err
 		}
 		request = request.WithContext(guardedCtx)
+	} else if err := checkUngatedStreamMode(ctx, repo, cfg, selected); err != nil {
+		return nil, err
 	}
 	return request, nil
 }

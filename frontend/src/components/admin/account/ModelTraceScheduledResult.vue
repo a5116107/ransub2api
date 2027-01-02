@@ -7,7 +7,7 @@
     <p class="break-words text-xs text-gray-600 dark:text-gray-300">{{ model || result?.requested_model || '—' }}<template v-if="result?.scope"> → {{ result.scope.model }} · {{ result.scope.protocol }} · {{ result.scope.reasoning_effort }}<span v-if="result.scope.speed"> · {{ result.scope.speed }}</span></template></p>
     <p class="text-xs" data-testid="modeltrace-current-reason">{{ t(p + '.reasons.' + reason) }}</p>
     <p v-if="historicalReason" class="text-xs text-gray-600 dark:text-gray-300" data-testid="modeltrace-historical-reason">{{ historicalReason }}</p>
-    <p class="text-xs text-gray-500 dark:text-gray-400">{{ t(p + '.samples', { count: sampleCount }) }}</p>
+    <p v-if="sampleCount !== null" class="text-xs text-gray-500 dark:text-gray-400">{{ t(p + '.samples', { count: sampleCount }) }}</p>
     <p v-if="result?.observed_at" class="text-xs text-gray-500 dark:text-gray-400">{{ t(p + '.observedAt') }} {{ formatDateTimeToMinute(result.observed_at, locale) }}</p>
     <p v-if="validity?.valid_until && state !== 'unknown'" class="text-xs text-gray-500 dark:text-gray-400">{{ t(p + '.validUntil') }} {{ formatDateTimeToMinute(validity.valid_until, locale) }}</p>
     <MonitoringProbeBudgetNotice v-if="result?.budget_deferral" :deferral="result.budget_deferral" :title="t('modelTrace.budgetPaused')" />
@@ -50,7 +50,11 @@ const reason = computed(() => {
 })
 const state = computed(() => reason.value === 'fingerprint_consistent' ? 'consistent' : reason.value === 'fingerprint_different' ? 'different' : 'unknown')
 const tone = computed(() => state.value === 'consistent' ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-200' : state.value === 'different' ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-200' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200')
-const sampleCount = computed(() => Array.isArray(props.result?.samples) ? props.result.samples.filter(s => s?.accepted === true).length : 0)
+const sampleCount = computed(() => {
+  const samples = props.result?.samples
+  if (!scopeMatches.value || !Array.isArray(samples) || !samples.length) return null
+  return samples.filter(s => s?.accepted === true).length
+})
 const historicalReason = computed(() => {
   const diagnostic = props.result?.assessment?.reason
   if (!scopeMatches.value || !diagnostic) return ''

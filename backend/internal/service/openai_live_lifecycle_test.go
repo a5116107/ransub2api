@@ -169,16 +169,16 @@ func (s *liveTestStore) ReleaseLiveController(_ context.Context, callHash, owner
 	return true, nil
 }
 
-func (s *liveTestStore) GetLiveController(_ context.Context, callHash string) (string, error) {
+func (s *liveTestStore) GetLiveController(_ context.Context, callHash string) (string, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.getControllerErr != nil {
-		return "", s.getControllerErr
+		return "", "", s.getControllerErr
 	}
 	if s.record == nil || s.record.CallHash != callHash {
-		return "", ErrLiveCallNotFound
+		return "", "", ErrLiveCallNotFound
 	}
-	return s.record.Controller, nil
+	return s.record.Controller, s.record.ControllerOwner, nil
 }
 
 func (s *liveTestStore) MarkLiveCallClosed(_ context.Context, callHash string, _ time.Duration) (bool, error) {

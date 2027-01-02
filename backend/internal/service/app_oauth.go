@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -533,15 +534,6 @@ func (s *AppOAuthService) Preview(ctx context.Context, uid int64, r AppRequest) 
 	}
 	confirm := g.revoked.Valid || (!g.granted.Valid && a.Consent != "auto") || (g.granted.Valid && !subset(strings.Fields(r.Scope), strings.Fields(g.scopes)))
 	request := appRandom("ar_")
-	// Bounded reclamation, shared by replicas without a dedicated scheduler.
-	if _, err = tx.ExecContext(ctx, `DELETE FROM oauth_app_codes WHERE digest IN
- (SELECT digest FROM oauth_app_codes WHERE expires_at<now() LIMIT 32 FOR UPDATE SKIP LOCKED)`); err != nil {
-		return nil, err
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM oauth_app_sessions WHERE id IN
- (SELECT id FROM oauth_app_sessions WHERE deadline<now() LIMIT 32 FOR UPDATE SKIP LOCKED)`); err != nil {
-		return nil, err
-	}
 	raw, _ := json.Marshal(r)
 	_, err = tx.ExecContext(ctx, `INSERT INTO oauth_app_codes(digest,grant_id,grant_version,app_version,request,expires_at)
  VALUES($1,$2,$3,$4,$5,now()+interval '5 minutes')`, appDigest(request), g.id, g.version, a.version, string(raw))
@@ -794,6 +786,18 @@ func (s *AppOAuthService) Token(ctx context.Context, client, secret string, f ur
 	}
 	access := appRandom(AppAccessPrefix)
 	out := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 900, "scope": scope}
+	var browserHash any
+	if origin := f.Get("browser_origin"); origin != "" {
+		if origin != appOrigin(locked.Launch) || origin != os.Getenv("SUB2API_BROWSER_ORIGIN") || client != os.Getenv("SUB2API_BROWSER_CLIENT_ID") {
+			return nil, invalidClient
+		}
+		if !subset([]string{"models:read", "inference:invoke"}, strings.Fields(scope)) {
+			return nil, invalidScope
+		}
+		browser := appRandom(AppBrowserPrefix)
+		out["browser_token"] = browser
+		browserHash = appDigest(browser)
+	}
 	var refresh any
 	if slices.Contains(strings.Fields(scope), "offline_access") {
 		token := appRandom("art_")
@@ -801,11 +805,11 @@ func (s *AppOAuthService) Token(ctx context.Context, client, secret string, f ur
 		refresh = appDigest(token)
 	}
 	if session == 0 {
-		_, err = tx.ExecContext(ctx, `INSERT INTO oauth_app_sessions(grant_id,grant_version,scopes,access_hash,refresh_hash,expires_at,deadline)
- VALUES($1,$2,$3,$4,$5,now()+interval '15 minutes',now()+interval '30 days')`, g.id, g.version, scope, appDigest(access), refresh)
+		_, err = tx.ExecContext(ctx, `INSERT INTO oauth_app_sessions(grant_id,grant_version,scopes,access_hash,refresh_hash,expires_at,deadline,browser_hash)
+ VALUES($1,$2,$3,$4,$5,now()+interval '15 minutes',now()+interval '30 days',$6)`, g.id, g.version, scope, appDigest(access), refresh, browserHash)
 	} else {
 		var ttl int
-		err = tx.QueryRowContext(ctx, `UPDATE oauth_app_sessions SET access_hash=$2,refresh_hash=$3,expires_at=least(deadline,now()+interval '15 minutes') WHERE id=$1 RETURNING floor(extract(epoch FROM expires_at-now()))::int`, session, appDigest(access), refresh).Scan(&ttl)
+		err = tx.QueryRowContext(ctx, `UPDATE oauth_app_sessions SET access_hash=$2,refresh_hash=$3,browser_hash=$4,expires_at=least(deadline,now()+interval '15 minutes') WHERE id=$1 RETURNING floor(extract(epoch FROM expires_at-now()))::int`, session, appDigest(access), refresh, browserHash).Scan(&ttl)
 		out["expires_in"] = ttl
 	}
 	if err != nil {

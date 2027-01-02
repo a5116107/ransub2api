@@ -281,6 +281,24 @@ function expectWSAcceleration(extra: unknown, enabled: boolean) {
   }
 }
 
+describe('CreateAccountModal stream-only', () => {
+  it('submits stream-only on ordinary account creation', async () => {
+    createAccountMock.mockReset().mockResolvedValue({ id: 42 })
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    const toggle = wrapper.get('[data-testid="create-stream-only"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Stream only')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('synthetic-key')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({ stream_only: true }))
+    wrapper.unmount()
+  })
+})
+
 describe('CreateAccountModal OpenAI long-context billing', () => {
   it('offers one unified single or multiple proxy entry for ordinary OpenAI OAuth', async () => {
     const wrapper = mountModal([], false, [{ id: 11, name: 'Proxy A', status: 'active', expires_at: null }])
@@ -2005,6 +2023,19 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(payload?.upstream_billing_probe_enabled).toBe(true)
     // 创建成功后前端立即发起一次首探（与其他 apikey 平台一致）。
     expect(probeUpstreamBillingMock).toHaveBeenCalledWith(42)
+  })
+
+  it('passes stream-only to OAuth creation without silently dropping it on specialized imports', async () => {
+    const wrapper = await prepareWSAcceleration()
+    await wrapper.get('[data-testid="create-stream-only"]').trigger('click')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await wrapper.get('[data-testid="import-codex-pat"]').trigger('click')
+    await flushPromises()
+    expect(createOpenAICodexPATMock).not.toHaveBeenCalled()
+    wrapper.getComponent(OAuthAuthorizationFlowStub).vm.$emit('validate-refresh-token', 'synthetic-rt')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'oauth', stream_only: true }))
+    wrapper.unmount()
   })
 
   it('leaves Codex session import billing ownership to the backend', async () => {

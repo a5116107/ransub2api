@@ -465,6 +465,22 @@ describe('EditAccountModal supply preview', () => {
 })
 
 describe('EditAccountModal', () => {
+  it('restores stream-only and submits an explicit false when switched off', async () => {
+    const account = { ...buildAccount(), stream_only: true }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    const toggle = wrapper.get('[data-testid="edit-stream-only"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await wrapper.get('#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledWith(account.id, expect.objectContaining({ stream_only: false }))
+    wrapper.unmount()
+  })
+
   it('sends explicit manual applicability through the existing save only after confirmation', async () => {
     const account = buildAccount()
     updateAccountMock.mockReset().mockResolvedValue(account)

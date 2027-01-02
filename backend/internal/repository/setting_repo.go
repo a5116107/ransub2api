@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/ent"
@@ -185,8 +186,19 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 	write := func(client *ent.Client) error {
 		now := time.Now()
 		builders := make([]*ent.SettingCreate, 0, len(settings))
-		for key, value := range settings {
-			builders = append(builders, client.Setting.Create().SetKey(key).SetValue(value).SetUpdatedAt(now))
+		keys := make([]string, 0, len(settings))
+		for key := range settings {
+			if key != service.SettingKeySubsitesEnabled {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys)
+		// Owner writes lock the subsite gate before opening-policy rows.
+		if _, ok := settings[service.SettingKeySubsitesEnabled]; ok {
+			keys = append([]string{service.SettingKeySubsitesEnabled}, keys...)
+		}
+		for _, key := range keys {
+			builders = append(builders, client.Setting.Create().SetKey(key).SetValue(settings[key]).SetUpdatedAt(now))
 		}
 		return client.Setting.CreateBulk(builders...).OnConflictColumns(setting.FieldKey).UpdateNewValues().Exec(ctx)
 	}

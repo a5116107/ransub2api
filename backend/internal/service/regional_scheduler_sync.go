@@ -386,7 +386,7 @@ func (s *SchedulerSnapshotService) ExportRegionalScheduler(ctx context.Context, 
 			}
 			for i := range candidates {
 				a := &candidates[i]
-				if allowed[a.ID] && group != nil && group.ID == bucket.GroupID && group.IsActive() && ValidateGatewayAccountGroup(a, group) == nil {
+				if allowed[a.ID] && !a.hasUpstreamPoolBinding() && group != nil && group.ID == bucket.GroupID && group.IsActive() && ValidateGatewayAccountGroup(a, group) == nil {
 					entry.Accounts = append(entry.Accounts, a)
 				}
 			}
@@ -545,7 +545,8 @@ func (r *RegionalSchedulerReader) ReadAccountAvailability(ctx context.Context, a
 		}
 	}
 	prepared, valid := AvailabilityPreparedRouteFingerprint(account)
-	if current == nil || !current.IsSchedulable() || !valid || prepared != AccountRouteFingerprint(current) ||
+	if !AccountEligibleForRequestStreamMode(current, RequestStreamModeFromContext(ctx)) ||
+		!current.IsSchedulable() || !valid || prepared != AccountRouteFingerprint(current) ||
 		current.HasManagedOpenAIConnections() != (account.AuthConnectionID != "") {
 		return nil, ErrAvailabilityRouteChanged
 	}

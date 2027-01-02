@@ -4211,3 +4211,49 @@ func TestHandleCompatErrorResponseCyberPolicyEarlyReturn(t *testing.T) {
 	require.NotContains(t, gotMsg, "Upstream request failed")
 	require.NotNil(t, GetOpsCyberPolicy(c))
 }
+
+func TestStreamOnlyOpenAISticky(t *testing.T) {
+	for _, tc := range []struct {
+		mode RequestStreamMode
+		want int64
+	}{{RequestStreamModeNonStream, 2}, {RequestStreamModeStream, 1}} {
+		groupID := int64(1)
+		accounts := []Account{{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 1, StreamOnly: true}, {ID: 2, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 2}}
+		svc := &OpenAIGatewayService{accountRepo: stubOpenAIAccountRepo{accounts: accounts}, cache: &stubGatewayCache{sessionBindings: map[string]int64{"openai:bound": 1}}, concurrencyService: NewConcurrencyService(stubConcurrencyCache{acquireResults: map[int64]bool{1: true, 2: true}})}
+		ctx := WithRequestStreamMode(t.Context(), tc.mode)
+		result, err := svc.SelectAccountWithLoadAwareness(ctx, &groupID, "bound", "gpt-4", nil)
+		require.NoError(t, err)
+		require.True(t, result.Acquired)
+		result.ReleaseFunc()
+		require.Equal(t, tc.want, result.Account.ID)
+	}
+}
+
+func TestOpenAISelectionSkipsPoolBeforeStickyWait(t *testing.T) {
+	for _, extra := range []map[string]any{{"upstream_pool_id": 7, "upstream_pool_concurrency": 1}, {"upstream_pool_id": nil}, {"upstream_pool_concurrency": "bad"}} {
+		groupID := int64(1)
+		accounts := []Account{
+			{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 1, Extra: extra},
+			{ID: 2, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 2},
+		}
+		for _, n := range []int{2, 1} {
+			svc := &OpenAIGatewayService{
+				accountRepo:        stubOpenAIAccountRepo{accounts: accounts[:n]},
+				cache:              &stubGatewayCache{sessionBindings: map[string]int64{"openai:bound": 1}},
+				concurrencyService: NewConcurrencyService(stubConcurrencyCache{acquireResults: map[int64]bool{1: false, 2: true}}),
+			}
+			selection, err := svc.SelectAccountWithLoadAwareness(t.Context(), &groupID, "bound", "gpt-4", nil)
+			if n == 1 {
+				require.Error(t, err)
+				require.Nil(t, selection)
+				continue
+			}
+			require.NoError(t, err)
+			require.NotNil(t, selection)
+			require.Nil(t, selection.WaitPlan)
+			require.True(t, selection.Acquired)
+			selection.ReleaseFunc()
+			require.Equal(t, int64(2), selection.Account.ID)
+		}
+	}
+}

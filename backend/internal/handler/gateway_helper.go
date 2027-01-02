@@ -201,6 +201,15 @@ func NewConcurrencyHelper(concurrencyService *service.ConcurrencyService, pingFo
 	}
 }
 
+// Only the forwarding owner knows when regional account work (including
+// compensation) is done. Call on attempt completion and defer for early exits.
+func (h *ConcurrencyHelper) wrapAccountRelease(ctx context.Context, release func()) func() {
+	if release != nil && h != nil && h.concurrencyService.TracksAccountRequests() {
+		return sync.OnceFunc(release)
+	}
+	return wrapReleaseOnDone(ctx, release)
+}
+
 // wrapReleaseOnDone ensures release runs at most once and still triggers on context cancellation.
 // 用于避免客户端断开或上游超时导致的并发槽位泄漏。
 // 优化：基于 context.AfterFunc 注册回调，避免每请求额外守护 goroutine。
@@ -323,6 +332,15 @@ func (h *ConcurrencyHelper) AcquireOpenAIWSIngressLease(ctx context.Context, api
 		return nil, false, fmt.Errorf("concurrency service is unavailable")
 	}
 	return h.concurrencyService.AcquireOpenAIWSIngressLease(ctx, apiKeyID, maxConnections)
+}
+
+// A revoked queue entry follows the same bounded pre-send re-selection as a
+// price veto. Keep protocol-specific handling for pinned content and exhaustion.
+func (h *GatewayHandler) gatewaySlotVetoLatest(ctx context.Context, account *service.Account, slotErr error) (*service.Account, bool, string) {
+	if service.IsStreamOnlyChange(slotErr) {
+		return account, true, "stream_only"
+	}
+	return h.gatewayService.GatewayProfitControlVetoLatest(ctx, account)
 }
 
 // TryAcquireAccountSlot 尝试立即获取账号并发槽位。

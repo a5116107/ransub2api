@@ -581,6 +581,33 @@ func TestOpenAITurnAdmissionLocalCache(t *testing.T) {
 	require.NotEqual(t, "https://mutated.example.invalid", second.Credentials["base_url"])
 }
 
+func TestOpenAITurnAdmissionRecoveryDoesNotWaitForCacheTTL(t *testing.T) {
+	for _, reason := range []string{"bound", "paused"} {
+		t.Run(reason, func(t *testing.T) {
+			selected := ticketTestAccount(980)
+			blocked := *selected
+			if reason == "bound" {
+				blocked.Extra = map[string]any{"upstream_pool_id": 7}
+			} else {
+				blocked.PerformancePaused = true
+			}
+			repo := &turnAdmissionRepo{accounts: []*Account{&blocked, selected}}
+			cfg := &config.Config{}
+			cfg.Gateway.Scheduling.OpenAITurnAdmissionCacheTTLSeconds = 300
+			svc := &OpenAIGatewayService{accountRepo: repo, cfg: cfg}
+			_, err := svc.admitOpenAITurn(t.Context(), nil, selected, "gpt-6-astra")
+			var denied *OpenAITurnAdmissionError
+			require.ErrorAs(t, err, &denied)
+			require.Equal(t, "account_ineligible", denied.Reason)
+			for range 2 {
+				_, err = svc.admitOpenAITurn(t.Context(), nil, selected, "gpt-6-astra")
+				require.NoError(t, err)
+			}
+			require.Equal(t, 2, repo.reads, "cache the recovered account, not the original refusal")
+		})
+	}
+}
+
 func TestOpenAITurnAdmissionExplicitGroupRejectsRemovedMembership(t *testing.T) {
 	selected := ticketTestAccount(905)
 	selected.GroupIDs = []int64{9}

@@ -71,7 +71,9 @@ func newImageUpgradeDatabase(t *testing.T, ctx context.Context) (*sql.DB, *dbent
 	// Registered before the pool cleanup so LIFO closes all connections first.
 	// This also runs after Fatal; no broad DELETE or shared schema reset is used.
 	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		// DROP can wait for a cluster-wide checkpoint. Give it
+		// the setup budget: cancelling mid-drop can leave an invalid database.
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		_, err := integrationDB.ExecContext(cleanupCtx, "DROP DATABASE "+quotedName)
 		require.NoError(t, err, "drop isolated image-upgrade fixture database")

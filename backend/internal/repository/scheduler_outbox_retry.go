@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,9 +9,31 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 var _ service.SchedulerOutboxRetryRepository = (*schedulerOutboxRepository)(nil)
+
+// enqueuePoolSnapshotRefresh bypasses the ordinary outbox watermark. Share
+// its ID sequence so these tasks cannot collide with deferred ordinary events.
+func enqueuePoolSnapshotRefresh(ctx context.Context, tx *sql.Tx, members []int64) error {
+	// Old workers decode bulk JSON IDs as float64. Keep normal IDs in one
+	// bulk event and carry larger IDs in the existing typed account_id column.
+	const maxBulkAccountID int64 = 1 << 53
+	_, err := tx.ExecContext(ctx, `
+		WITH members AS (SELECT unnest($3::bigint[]) AS id), events AS (
+			SELECT $1::text AS event_type, NULL::bigint AS account_id,
+				jsonb_build_object('account_ids', jsonb_agg(id ORDER BY id)) AS payload
+			FROM members WHERE id <= $4 HAVING count(*) > 0
+			UNION ALL
+			SELECT $2::text, id, NULL::jsonb FROM members WHERE id > $4
+		)
+		INSERT INTO scheduler_outbox_retries (event_id, event_type, account_id, payload, created_at, next_retry_at)
+		SELECT nextval('scheduler_outbox_id_seq'), event_type, account_id, payload, NOW(), statement_timestamp()
+		FROM events
+	`, service.SchedulerOutboxEventAccountBulkChanged, service.SchedulerOutboxEventAccountChanged, pq.Array(members), maxBulkAccountID)
+	return err
+}
 
 func (r *schedulerOutboxRepository) DeferOutboxEvent(ctx context.Context, eventID int64) error {
 	// Copy from PostgreSQL, not a caller-supplied/deserialized payload. The unique
@@ -62,7 +85,10 @@ func (r *schedulerOutboxRepository) ClaimOutboxRetry(ctx context.Context, lease 
 		retry.Event.GroupID = &groupID.Int64
 	}
 	if len(payloadRaw) > 0 {
-		if err := json.Unmarshal(payloadRaw, &retry.Event.Payload); err != nil {
+		// Group IDs in deletion events, like account IDs, can exceed 2^53.
+		decoder := json.NewDecoder(bytes.NewReader(payloadRaw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&retry.Event.Payload); err != nil {
 			return nil, fmt.Errorf("decode scheduler retry event %d: %w", retry.Event.ID, err)
 		}
 	}

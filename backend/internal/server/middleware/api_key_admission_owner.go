@@ -23,6 +23,16 @@ func authorizeScopedUsageRoute(c *gin.Context, key *service.APIKey, cfg *config.
 	if fundingErr == nil {
 		return true
 	}
+	// An application directory reads only the authorized sale group. It
+	// grants neither a funded invocation nor access to a team wallet.
+	if !google && appModelListing(c) && key.HasAdmittedGatewaySale() && key.TeamID == nil {
+		value, _ := c.Get(AppPrincipalKey)
+		app, _ := value.(*service.AppPrincipal)
+		if app.Has("models:read") && app.Key != nil && app.Key.ID == key.ID && app.Key.UserID == key.UserID &&
+			key.GroupID != nil && *key.GroupID == app.App.GroupID && key.Group != nil && key.Group.ID == app.App.GroupID {
+			return true
+		}
+	}
 	allowed := false
 	if c.Request.Method == http.MethodPost && cfg != nil && cfg.RunMode != config.RunModeSimple &&
 		key.Group != nil && key.GroupID != nil && *key.GroupID > 0 && *key.GroupID == key.Group.ID &&
@@ -90,14 +100,14 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 	}
 	_, app := c.Get(AppPrincipalKey)
 	if app && key.ConcurrencyLimit > 0 {
-		host := c.Request.Host
-		listing := c.Request.Method == http.MethodGet
+		host, origin := c.Request.Host, c.GetHeader("Origin")
+		listing := appModelListing(c)
 		lookup = func(ctx context.Context, token string) (*service.APIKey, error) {
 			site, err := apiKeyService.AppOAuth.WithRequestSite(ctx, host)
 			if err != nil {
 				return nil, err
 			}
-			p, err := apiKeyService.AppOAuth.Authenticate(site, token)
+			p, err := apiKeyService.AppOAuth.AuthenticateGateway(site, token, origin)
 			if err != nil || listing && !p.Has("models:read") || !listing && !p.Has("inference:invoke") {
 				return nil, service.ErrAPIKeyNotFound
 			}
@@ -132,7 +142,7 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 			}
 			return latest, nil
 		}
-		if app && c.Request.Method == http.MethodGet {
+		if app && appModelListing(c) {
 			// Refresh the managed key through the original application credential
 			// and sale owner after acquiring a directory slot.
 			c.Set(modelListingRefreshKey, modelListingRefresh(func(ctx context.Context) ([]*service.APIKey, error) {

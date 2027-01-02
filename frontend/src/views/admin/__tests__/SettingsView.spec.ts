@@ -57,6 +57,7 @@ const {
   getOllamaCloudUsageSettings,
   updateOllamaCloudUsageSettings,
   getGroups,
+  getGroupModelCandidates,
   listProxies,
   getProviders,
   updateProvider,
@@ -104,6 +105,7 @@ const {
   }),
   updateOllamaCloudUsageSettings: vi.fn().mockImplementation(async (payload) => payload),
   getGroups: vi.fn(),
+  getGroupModelCandidates: vi.fn(),
   listProxies: vi.fn(),
   getProviders: vi.fn(),
   updateProvider: vi.fn(),
@@ -148,6 +150,7 @@ vi.mock("@/api", () => ({
     },
     groups: {
       getAll: getGroups,
+      getModelAllowlistCandidates: getGroupModelCandidates,
     },
     proxies: {
       list: listProxies,
@@ -1145,17 +1148,47 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
-  it("edits the support ticket card and sends a cleaned config", async () => {
-    getSettings.mockResolvedValueOnce({
+  it("saves and reloads the support ticket form with explicit zero thresholds and AI review", async () => {
+    let stored = {
       ...baseSettingsResponse,
       support_ticket_enabled: false,
-      support_ticket_config: { categories: ["账户与充值", "其他"], max_open_per_user: 5, notice: "" },
-    });
+      support_ticket_config: {
+        categories: ["账户与充值", "其他"], max_open_per_user: 5, notice: "",
+        min_account_age_days: 7, min_total_recharge: 500, max_message_chars: 10000,
+        max_pending_user_messages: 5, violation_limit: 3, violation_window_hours: 24,
+        temp_ban_hours: 24, attachment_max_size_mb: 5, attachment_max_per_message: 4,
+      },
+    };
+    getSettings.mockImplementation(async () => stored);
+    updateSettings.mockImplementation(async (payload) => (stored = { ...stored, ...payload }));
+    getGroups.mockResolvedValue([
+      { id: 21, name: "Ticket Review", status: "active" },
+      { id: 22, name: "Inactive", status: "inactive" },
+    ]);
+    getGroupModelCandidates.mockReset();
+    getGroupModelCandidates.mockImplementation(async (groupId) => Number(groupId) === 21 ? ["review-model"] : []);
     const wrapper = mountView();
     await flushPromises();
     const card = wrapper.get('[data-testid="support-ticket-settings"]');
     expect(card.find('[data-testid="support-ticket-categories"]').exists()).toBe(false);
     await wrapper.get("#support-ticket-enabled").setValue(true);
+    const valueOf = (selector: string) => (wrapper.get(selector).element as HTMLInputElement).value;
+    expect(valueOf("#support-ticket-min-age")).toBe("7");
+    expect(valueOf("#support-ticket-min-recharge")).toBe("500");
+    expect(valueOf("#support-ticket-max-pending")).toBe("5");
+    expect(wrapper.find('[data-testid="support-ticket-ai-group"]').exists()).toBe(false);
+    await wrapper.get("#support-ticket-min-age").setValue("0");
+    await wrapper.get("#support-ticket-min-recharge").setValue("0");
+    await wrapper.get("#support-ticket-violation-limit").setValue("0");
+    await wrapper.get("#support-ticket-ai-review-enabled").setValue(true);
+    await flushPromises();
+    const group = '[data-testid="support-ticket-ai-group"]';
+    const model = '[data-testid="support-ticket-ai-model"]';
+    expect(wrapper.get(group).text()).toContain("Ticket Review");
+    expect(wrapper.get(group).text()).not.toContain("Inactive");
+    await wrapper.get(group).setValue("21");
+    await flushPromises();
+    await wrapper.get(model).setValue("review-model");
     const inputs = () => wrapper.get('[data-testid="support-ticket-categories"]').findAll("input");
     expect(inputs().map((input) => (input.element as HTMLInputElement).value)).toEqual(["账户与充值", "其他"]);
     await wrapper.get('[data-testid="support-ticket-add-category"]').trigger("click");
@@ -1167,9 +1200,19 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     expect(updateSettings.mock.calls[0]?.[0]).toMatchObject({
       support_ticket_enabled: true,
-      support_ticket_config: { categories: ["账户与充值", "其他", "退款"], max_open_per_user: 8, notice: "工作时间 9–21 点" },
+      support_ticket_config: {
+        categories: ["账户与充值", "其他", "退款"], max_open_per_user: 8, notice: "工作时间 9–21 点",
+        min_account_age_days: 0, min_total_recharge: 0, violation_limit: 0,
+        ai_review: { enabled: true, group_id: 21, model: "review-model" },
+      },
     });
     wrapper.unmount();
+    const reloaded = mountView();
+    await flushPromises();
+    expect((reloaded.get("#support-ticket-min-age").element as HTMLInputElement).value).toBe("0");
+    expect((reloaded.get(group).element as HTMLSelectElement).value).toBe("21");
+    expect((reloaded.get(model).element as HTMLSelectElement).value).toBe("review-model");
+    reloaded.unmount();
   });
 
   it("saves expanded image capacity and rejects values above each ceiling", async () => {

@@ -4,9 +4,11 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -15,18 +17,73 @@ type roleMatrixConcurrencyCache struct {
 	startupScans   atomic.Int64
 	periodicScans  atomic.Int64
 	runtimeStarted chan context.Context
+	runtimeExit    chan struct{}
+	scanExit       chan struct{}
 }
 
 func (c *roleMatrixConcurrencyCache) CleanupStaleProcessSlots(context.Context, string) error {
 	c.startupScans.Add(1)
 	return nil
 }
-func (c *roleMatrixConcurrencyCache) CleanupExpiredAccountSlotKeys(context.Context) error {
+func (c *roleMatrixConcurrencyCache) CleanupExpiredAccountSlotKeys(ctx context.Context) error {
 	c.periodicScans.Add(1)
+	if c.scanExit != nil {
+		<-ctx.Done()
+		<-c.scanExit
+	}
 	return nil
 }
 func (c *roleMatrixConcurrencyCache) RunRegionalRuntime(ctx context.Context) {
 	c.runtimeStarted <- ctx
+	if c.runtimeExit != nil {
+		<-ctx.Done()
+		<-c.runtimeExit
+	}
+}
+
+func TestRegionalRuntimeStopJoinsWorkers(t *testing.T) {
+	for _, role := range []string{config.RuntimeRoleGateway, config.RuntimeRoleFull} {
+		t.Run(role, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := &config.Config{Runtime: config.RuntimeConfig{Role: role}}
+				cfg.Gateway.Scheduling.SlotCleanupInterval = time.Hour
+				cache := &roleMatrixConcurrencyCache{
+					runtimeStarted: make(chan context.Context, 1),
+					runtimeExit:    make(chan struct{}),
+					scanExit:       make(chan struct{}),
+				}
+				svc := ProvideConcurrencyService(cache, nil, cfg, nil)
+				// Stop the gateway immediately, but let the full node enter its scan.
+				if role == config.RuntimeRoleFull {
+					synctest.Wait()
+					assert.EqualValues(t, 1, cache.periodicScans.Load())
+				}
+				returned := make(chan struct{}, 2)
+				for range 2 {
+					go func() {
+						svc.StopAPIKeyQueue()
+						returned <- struct{}{}
+					}()
+				}
+				synctest.Wait()
+				assert.ErrorIs(t, (<-cache.runtimeStarted).Err(), context.Canceled)
+				assert.Empty(t, returned, "both stops must wait for the regional runtime")
+				close(cache.runtimeExit)
+				synctest.Wait()
+				if role == config.RuntimeRoleFull {
+					assert.Empty(t, returned, "the cleanup scan still owns the cache")
+				}
+				close(cache.scanExit)
+				synctest.Wait()
+				require.Len(t, returned, 2)
+				svc.StopAPIKeyQueue()
+				scans := cache.periodicScans.Load()
+				svc.StartSlotCleanupWorker(nil, time.Second)
+				synctest.Wait()
+				require.Equal(t, scans, cache.periodicScans.Load())
+			})
+		})
+	}
 }
 
 func TestRuntimeRoleGatesGlobalMaintenanceAndPreservesRegionalRuntime(t *testing.T) {

@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
@@ -164,4 +165,90 @@ func TestSelectAccountWithLoadAwareness_RestrictModelsDisabledKeepsPriorityOrder
 	require.NotNil(t, result)
 	require.NotNil(t, result.Account)
 	require.Equal(t, int64(1), result.Account.ID, "未开启限制时不应因定价列表过滤账号")
+}
+
+type streamSlotCache struct {
+	*mockConcurrencyCache
+	released []int64
+}
+
+func (c *streamSlotCache) ReleaseAccountSlot(_ context.Context, id int64, _ string) error {
+	c.released = append(c.released, id)
+	return nil
+}
+
+type streamSessionCache struct {
+	SessionLimitCache
+	registrations []int64
+	rollbacks     []int64
+}
+
+func (s *streamSessionCache) RegisterSession(_ context.Context, id int64, _ string, _ int, _ time.Duration) (bool, SessionFinalizer, error) {
+	s.registrations = append(s.registrations, id)
+	return true, func(_ context.Context, served bool) error {
+		if !served {
+			s.rollbacks = append(s.rollbacks, id)
+		}
+		return nil
+	}, nil
+}
+
+func TestStreamOnlyStaleSelectionReleasesAndRetries(t *testing.T) {
+	f := newLoadAwareRestrictionFixture(t, false, nil, nil)
+	accounts := f.svc.accountRepo.(*mockAccountRepoForPlatform).accounts
+	sessions := &streamSessionCache{}
+	f.svc.sessionLimitCache = sessions
+	for i := range accounts {
+		accounts[i].Type = AccountTypeOAuth
+		accounts[i].Extra = map[string]any{"max_sessions": 1}
+	}
+	blocked := accounts[0]
+	blocked.StreamOnly = true
+	cache := &openAISnapshotCacheStub{snapshotAccounts: []*Account{&accounts[0], &accounts[1]}, accountsByID: map[int64]*Account{1: &blocked, 2: &accounts[1]}}
+	f.svc.schedulerSnapshot = NewSchedulerSnapshotService(cache, nil, nil, nil, f.svc.cfg)
+	slots := &streamSlotCache{mockConcurrencyCache: f.concurrencyCache}
+	f.svc.concurrencyService = NewConcurrencyService(slots)
+	ctx := WithRequestStreamMode(f.ctx, RequestStreamModeNonStream)
+	excluded := map[int64]struct{}{99: {}}
+	result, err := f.svc.SelectAccountWithLoadAwareness(ctx, &f.groupID, "session", "claude-fable-5-1", excluded, "", 0)
+	require.NoError(t, err)
+	require.True(t, result.Acquired)
+	require.Equal(t, int64(2), result.Account.ID)
+	require.Equal(t, []int64{1}, slots.released)
+	result.ReleaseFunc()
+	require.Equal(t, []int64{1, 2}, slots.released)
+	require.Equal(t, []int64{2}, sessions.registrations, "never register a stale candidate")
+	result.FinishSession(ctx, false)
+	require.Equal(t, []int64{2}, sessions.rollbacks)
+	require.Equal(t, map[int64]struct{}{99: {}}, excluded)
+}
+
+func TestStreamOnlyGatewayRoutedSticky(t *testing.T) {
+	for _, tc := range []struct {
+		mode RequestStreamMode
+		want int64
+	}{{RequestStreamModeNonStream, 2}, {RequestStreamModeStream, 1}, {RequestStreamModeUnknown, 1}} {
+		f := newLoadAwareRestrictionFixture(t, false, map[string]int64{"sticky": 1}, map[string][]int64{"claude-fable-5-1": {1}})
+		f.svc.accountRepo.(*mockAccountRepoForPlatform).accounts[0].StreamOnly = true
+		result, err := f.svc.SelectAccountWithLoadAwareness(WithRequestStreamMode(f.ctx, tc.mode), &f.groupID, "sticky", "claude-fable-5-1", nil, "", 0)
+		require.NoError(t, err)
+		require.True(t, result.Acquired)
+		result.ReleaseFunc()
+		require.Equal(t, tc.want, result.Account.ID)
+		require.Nil(t, result.WaitPlan)
+	}
+}
+
+func TestGatewaySelectionSkipsPoolBeforeRoutedStickyWait(t *testing.T) {
+	f := newLoadAwareRestrictionFixture(t, false, map[string]int64{"sticky": 1}, map[string][]int64{"claude-fable-5-1": {1}})
+	repo := f.svc.accountRepo.(*mockAccountRepoForPlatform)
+	repo.accounts[0].Extra = map[string]any{"upstream_pool_concurrency": nil}
+	result, err := f.svc.SelectAccountWithLoadAwareness(f.ctx, &f.groupID, "sticky", "claude-fable-5-1", nil, "", 0)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, int64(2), result.Account.ID)
+	require.Equal(t, int64(2), f.cache.sessionBindings["sticky"])
+	require.Nil(t, result.WaitPlan)
+	require.True(t, result.Acquired)
+	result.ReleaseFunc()
 }

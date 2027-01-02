@@ -29,6 +29,7 @@ import (
 type collaborationHTTP struct {
 	settings *service.SettingService
 	audit    *service.AuditLogService
+	server   *httptest.Server
 	request  func(actor, method, path, body string, want int) string
 }
 
@@ -42,17 +43,21 @@ func collaborationWithDNS(t *testing.T, f teamHTTPFixture, lookup func(context.C
 	ctx := t.Context()
 	repo := repository.NewSettingRepository(f.Client)
 	settings := service.NewSettingService(repo, &config.Config{})
-	users := service.NewUserService(repository.NewUserRepository(f.Client, f.DB), repo, nil, nil)
+	userRepo := repository.NewUserRepository(f.Client, f.DB)
+	users := service.NewUserService(userRepo, repo, nil, nil)
+	keys := repository.NewAPIKeyRepository(f.Client, f.DB)
+	adminUsers := service.NewAdminService(nil, userRepo, nil, nil, nil, keys, nil, nil, nil, nil, nil, nil, nil, f.Client, settings, nil, nil, nil, nil, nil, nil, nil, nil)
 	audit := service.NewAuditLogService(repository.NewAuditLogRepository(f.DB), nil)
 	audit.StartWriter()
 	t.Cleanup(audit.Stop)
 	router := gin.New()
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	aff := service.NewAffiliateService(repository.NewAffiliateRepository(f.Client, f.DB), settings, nil, nil)
 	h := &handler.Handlers{User: handler.NewUserHandler(users, f.auth, nil, nil, aff, nil), MySites: handler.NewSubsiteHandler(sites, "https://main.example.org", lookup), Admin: &handler.AdminHandlers{
 		Affiliate: admin.NewAffiliateHandler(aff, nil),
 		Setting:   admin.NewSettingHandler(settings, nil, nil, nil, nil, nil, nil),
 		Subsite:   admin.NewSubsiteHandler(sites),
+		User:      admin.NewUserHandler(adminUsers, nil, nil, nil, nil, users, settings),
 	}}
 	h.Admin.Setting.SetStepUpDeps(f.factors, users)
 	routes.RegisterAdminRoutes(router.Group("/api/v1"), h, middleware.NewAdminAuthMiddleware(f.auth, users, settings, audit),
@@ -76,12 +81,12 @@ func collaborationWithDNS(t *testing.T, f teamHTTPFixture, lookup func(context.C
 		data, err := io.ReadAll(res.Body)
 		require.NoError(t, err)
 		require.Equal(t, want, res.StatusCode, string(data))
-		if (want == 200 || want == 201) && (strings.HasPrefix(path, "/api/v1/admin/") || strings.HasPrefix(path, "/api/v1/my-sites") || req.URL.Path == "/api/v1/user/aff" || strings.HasPrefix(path, "/api/v1/user/aff/")) {
+		if (want == 200 || want == 201) && ((strings.HasPrefix(path, "/api/v1/admin/") && !strings.HasPrefix(path, "/api/v1/admin/users/")) || strings.HasPrefix(path, "/api/v1/my-sites") || req.URL.Path == "/api/v1/user/aff" || strings.HasPrefix(path, "/api/v1/user/aff/")) {
 			require.Equal(t, "private, no-store", res.Header.Get("Cache-Control"))
 		}
 		return string(data)
 	}
-	return collaborationHTTP{settings: settings, audit: audit, request: request}
+	return collaborationHTTP{settings: settings, audit: audit, server: server, request: request}
 }
 
 func TestAdminCollaborationSettingsHTTP(t *testing.T) {
@@ -117,7 +122,16 @@ func TestAdminCollaborationSettingsHTTP(t *testing.T) {
 	require.NoError(t, err)
 	read := func(want string) {
 		t.Helper()
-		require.JSONEq(t, `{"code":0,"message":"success","data":`+want+`}`, call(operator, "GET", "", 200))
+		var expectedSwitches map[string]any
+		require.NoError(t, json.Unmarshal([]byte(want), &expectedSwitches))
+		settings := siteResponse[map[string]any](t, call(operator, "GET", "", 200))
+		require.Len(t, settings, 5)
+		for key, value := range expectedSwitches {
+			require.Equal(t, value, settings[key])
+		}
+		require.Equal(t, []any{}, settings[service.SettingKeySubsitePlatformDomainSuffixes])
+		require.Contains(t, settings[service.SettingKeySubsitePlatformReservedPrefixes], "admin")
+		require.Equal(t, float64(5), settings[service.SettingKeySubsitePlatformPrefixMinLength])
 		var public struct {
 			Data map[string]any `json:"data"`
 		}
@@ -129,6 +143,10 @@ func TestAdminCollaborationSettingsHTTP(t *testing.T) {
 		var injected, expected map[string]any
 		require.NoError(t, json.Unmarshal(raw, &injected))
 		require.NoError(t, json.Unmarshal([]byte(want), &expected))
+		for _, key := range []string{service.SettingKeySubsitePlatformDomainSuffixes, service.SettingKeySubsitePlatformReservedPrefixes, service.SettingKeySubsitePlatformPrefixMinLength} {
+			require.NotContains(t, public.Data, key)
+			require.NotContains(t, injected, key)
+		}
 		expected[service.SettingKeyAgentResellerEnabled] = true
 		for key, value := range expected {
 			require.Equal(t, value, public.Data[key], key)
@@ -198,6 +216,38 @@ func TestAdminCollaborationSettingsHTTP(t *testing.T) {
         count(*) FILTER (WHERE request_body LIKE '%omission-canary%' OR request_body LIKE '%teams_enabled%')
         FROM audit_logs WHERE actor_user_id=$1 AND path=$2`, id, path).Scan(&reads, &writes, &denials, &leaks))
 	require.Equal(t, []int{5, 3, 3, 0}, []int{reads, writes, denials, leaks})
+}
+
+func TestAdminCollaborationPlatformDomainsHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	api := newCollaborationHTTP(t, f)
+	id := f.newUser("platform-admin@test.invalid")
+	f.exec(`UPDATE users SET role='admin' WHERE id=$1`, id)
+	_, err := api.settings.AcceptAdminCompliance(t.Context(), service.AdminComplianceAcceptInput{AdminUserID: id, Language: "en", Phrase: service.AdminComplianceAckPhraseEN})
+	require.NoError(t, err)
+	operator := f.token(id)
+	const path = "/api/v1/admin/collaboration/settings"
+	const input = `{"teams_enabled":false,"subsites_enabled":true,"subsite_platform_domain_suffixes":["Hosted.Example.org.","hosted.example.org"],"subsite_platform_reserved_prefixes":[" Proxy "],"subsite_platform_prefix_min_length":3}`
+	api.request(f.token(f.UserID), "PUT", path, input, 403)
+	check := func(raw string) {
+		got := siteResponse[service.CollaborationSettings](t, raw)
+		require.Equal(t, []string{"hosted.example.org"}, got.PlatformDomainSuffixes)
+		require.Equal(t, []string{"proxy"}, got.PlatformReservedPrefixes)
+		require.NotNil(t, got.PlatformPrefixMinLength)
+		require.Equal(t, 3, *got.PlatformPrefixMinLength)
+	}
+	check(api.request(operator, "PUT", path, input, 200))
+	check(api.request(operator, "PUT", path, `{"teams_enabled":true,"subsites_enabled":true}`, 200))
+	api.request(operator, "PUT", path, `{"teams_enabled":false,"subsites_enabled":false,"subsite_platform_domain_suffixes":["*.example.org"],"subsite_platform_prefix_min_length":1}`, 400)
+	got := api.request(operator, "GET", path, "", 200)
+	check(got)
+	require.True(t, siteResponse[service.CollaborationSettings](t, got).TeamsEnabled)
+	f.exec(`UPDATE settings SET value='null' WHERE key='subsite_platform_domain_suffixes'`)
+	require.Nil(t, siteResponse[service.CollaborationSettings](t, api.request(operator, "GET", path, "", 200)).PlatformDomainSuffixes)
+	repaired := siteResponse[service.CollaborationSettings](t, api.request(operator, "PUT", path, `{"teams_enabled":true,"subsites_enabled":true,"subsite_platform_domain_suffixes":[],"subsite_platform_reserved_prefixes":[]}`, 200))
+	require.NotNil(t, repaired.PlatformDomainSuffixes)
+	require.Empty(t, repaired.PlatformDomainSuffixes)
+	require.Contains(t, repaired.PlatformReservedPrefixes, "admin")
 }
 
 func TestAdminSubsitePricingHTTP(t *testing.T) {
@@ -374,7 +424,7 @@ func TestAdminSubsitePricingHTTP(t *testing.T) {
 func TestSubsiteSettlementConcurrency(t *testing.T) {
 	ctx := t.Context()
 	f := newTeamHTTPFixture(t)
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	owner := f.newUser("settlement-owner@test.invalid")
 	var id, other int64
 	addSite := func(status string, dst *int64) {
@@ -461,7 +511,7 @@ func waitForCollaborationBlocker(t *testing.T, f teamHTTPFixture, pid int) {
 func TestSubsitePriceWaitsForClosure(t *testing.T) {
 	ctx := t.Context()
 	f := newTeamHTTPFixture(t)
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	g := &service.Group{Name: "site-price", Platform: service.PlatformAnthropic, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}
 	require.NoError(t, repository.NewGroupRepository(f.Client, f.DB).Create(ctx, g))
 	var id int64
@@ -488,7 +538,7 @@ func TestSubsitePriceWaitsForClosure(t *testing.T) {
 func TestSubsiteSettlementLimit(t *testing.T) {
 	ctx := t.Context()
 	f := newTeamHTTPFixture(t)
-	sites := repository.NewSubsiteRepository(f.DB)
+	sites := repository.NewSubsiteRepository(f.DB, repository.NewBillingCache(f.Redis))
 	var id int64
 	require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name) VALUES ($1,'fixture') RETURNING id`, f.UserID).Scan(&id))
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

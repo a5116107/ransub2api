@@ -110,6 +110,7 @@ type Config struct {
 	Idempotency             IdempotencyConfig             `mapstructure:"idempotency"`
 	BatchImage              BatchImageConfig              `mapstructure:"batch_image"`
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
+	SupportTicket           SupportTicketStorageConfig    `mapstructure:"support_ticket"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
 
 	// Enforce only API-key spending windows in simple mode.
@@ -129,6 +130,13 @@ func (c *Config) UsesSharedSimpleModePool() bool {
 
 func (c *Config) SimpleModeGroupIsolationEnabled() bool {
 	return c != nil && c.RunMode == RunModeSimple && c.SimpleMode.GroupIsolation
+}
+
+// SupportTicketStorageConfig locates the local files of support ticket image
+// attachments (#1418). AttachmentsDir empty means the default
+// <DATA_DIR or ./data>/support-ticket-attachments.
+type SupportTicketStorageConfig struct {
+	AttachmentsDir string `mapstructure:"attachments_dir"`
 }
 
 // PluginConfig 控制管理员手动上传的本地进程插件。
@@ -2700,6 +2708,9 @@ func setDefaults() {
 	viper.SetDefault("pricing.override_file", "")
 	viper.SetDefault("pricing.update_interval_hours", 24)
 	viper.SetDefault("pricing.hash_check_interval_minutes", 10)
+
+	// Support ticket image attachments (#1418): local storage root, empty = default.
+	viper.SetDefault("support_ticket.attachments_dir", "")
 
 	// 本地进程插件。插件必须由管理员手动上传，项目默认不携带任何插件能力。
 	viper.SetDefault("plugins.data_dir", "")

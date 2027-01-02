@@ -89,6 +89,17 @@ func TestRegionalVideoDynamicSaleContracts(t *testing.T) {
 					capacity.brokerClient, err = control.NewClient(server.URL, roots, clientCert, regionalControlPin(serverCert))
 					require.NoError(t, err)
 					t.Cleanup(capacity.brokerClient.Close)
+					// The finance worker shares the SQL queue, not ownership of
+					// slot grants. Leave a valid operation for the slot worker.
+					capacity.local = &slots.Local{DB: integrationDB, Region: scope.Region}
+					now := slotGrantTime(t)
+					g := slots.Grant{LeaseID: epoch, Region: scope.Region, Resource: slots.Resource{Kind: "account", ID: account.ID}, Slots: 1, Revision: 1, IssuedAt: now, ExpiresAt: now.Add(30 * time.Second)}
+					queue := control.Broker{DB: integrationDB, Slots: capacity.local}
+					require.NoError(t, queue.Queue(ctx, epoch, "slots/issue", g))
+					t.Cleanup(func() {
+						_, err := integrationDB.Exec(`DELETE FROM regional_broker_operations WHERE operation_id=$1`, epoch)
+						require.NoError(t, err)
+					})
 				}
 				meter, err := ProvideRegionalMetering(integrationDB, &config.Config{Runtime: config.RuntimeConfig{RegionalFundsFile: path}}, capacity, integrationRedis)
 				require.NoError(t, err)
@@ -164,6 +175,9 @@ func TestRegionalVideoDynamicSaleContracts(t *testing.T) {
 				require.NoError(t, requests.Complete(ctx, event))
 				meter.Stop()
 				if mode == "regional" {
+					var slotState string
+					require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT state FROM regional_broker_operations WHERE operation_id=$1`, epoch).Scan(&slotState))
+					require.Equal(t, "pending", slotState, "a finance cycle cannot issue or install slot grants")
 					// The primary already installed this authorized version during
 					// issue; it must not need today's mutated group to settle it.
 					_, err = primary.Settle(ctx, "us", event, verify)
@@ -469,4 +483,55 @@ func TestRegionalFundsCloseRestartAndUnknownHold(t *testing.T) {
 	var state string
 	require.NoError(t, integrationDB.QueryRow("SELECT state FROM regional_broker_operations WHERE operation_id=$1", "close:"+lease.LeaseID).Scan(&state))
 	require.Equal(t, "installed", state)
+}
+
+func TestRegionalFundsBrokerOneConnection(t *testing.T) {
+	user := regionalLedgerUser(t)
+	// Keep the forced acknowledgement failure in a private regional database.
+	db, _ := newBillingAuditDatabase(t)
+	db.SetMaxOpenConns(1)
+	lease := regionalLedgerLease(t, fmt.Sprintf("single-%d", user), user, 1_000_000_000)
+	remote := &fundsLostClose{primary: &ledger.Primary{DB: integrationDB}}
+	b := control.Broker{DB: db, Remote: remote, Quota: &ledger.Local{DB: db, Region: lease.RegionID}}
+	other := control.Broker{DB: db, Remote: remote, Quota: &ledger.Local{DB: db, Region: "eu"}}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	check := func(id, wantState, wantBalance string) {
+		t.Helper()
+		var state, balance string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT state FROM regional_broker_operations WHERE operation_id=$1`, id).Scan(&state))
+		require.Equal(t, wantState, state)
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT balance::text FROM users WHERE id=$1`, user).Scan(&balance))
+		require.Equal(t, wantBalance, balance)
+	}
+	require.NoError(t, b.Queue(ctx, lease.LeaseID, "quota/issue", lease))
+	require.NoError(t, other.RunOnce(ctx))
+	require.ErrorIs(t, other.Replay(ctx, lease.LeaseID), ledger.ErrConflict)
+	check(lease.LeaseID, "pending", "10.00000000")
+
+	_, err := db.ExecContext(ctx, `ALTER TABLE regional_broker_operations ADD CONSTRAINT fail_ack CHECK(state <> 'installed')`)
+	require.NoError(t, err)
+	require.ErrorContains(t, b.Replay(ctx, lease.LeaseID), "fail_ack")
+	check(lease.LeaseID, "pending", "9.00000000")
+	var installed bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM regional_local_leases WHERE lease_id=$1)`, lease.LeaseID).Scan(&installed))
+	require.False(t, installed)
+	_, err = db.ExecContext(ctx, `ALTER TABLE regional_broker_operations DROP CONSTRAINT fail_ack`)
+	require.NoError(t, err)
+	require.NoError(t, b.RunOnce(ctx))
+	require.NoError(t, b.Replay(ctx, lease.LeaseID))
+	check(lease.LeaseID, "installed", "9.00000000")
+
+	require.NoError(t, b.Quota.Drain(ctx, lease.LeaseID))
+	receipt, err := b.Quota.Close(ctx, lease.LeaseID)
+	require.NoError(t, err)
+	closeID := "close:" + lease.LeaseID
+	require.NoError(t, b.Queue(ctx, closeID, "quota/close", receipt))
+	require.NoError(t, other.RunOnce(ctx))
+	require.ErrorIs(t, other.Replay(ctx, closeID), ledger.ErrConflict)
+	check(closeID, "pending", "9.00000000")
+	require.ErrorContains(t, b.RunOnce(ctx), "lost close acknowledgment")
+	check(closeID, "pending", "10.00000000")
+	require.NoError(t, b.Replay(ctx, closeID))
+	check(closeID, "installed", "10.00000000")
 }

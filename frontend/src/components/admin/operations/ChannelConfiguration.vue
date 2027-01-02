@@ -4,6 +4,7 @@
       <form class="card flex flex-wrap items-end gap-3 p-4" @submit.prevent="selectChannel(channelDraft)">
         <label class="text-sm">{{ t('channelConfig.currentChannel') }}<input v-model.number="channelDraft" class="input mt-1 block" type="number" min="0" step="1" data-testid="configuration-channel" /></label>
         <button class="btn btn-secondary">{{ t('profitOps.apply') }}</button><button type="button" class="btn btn-secondary" @click="selectChannel(0)">{{ t('profitOps.overview') }}</button>
+        <UpstreamPools v-if="auth.isAdmin" @changed="changed" />
         <a v-if="scope.account_id" class="text-sm underline" :id="`channel-account-${scope.account_id}`" :href="accountLocation(scope.account_id)" @click="journey.visit($event, scope.account_id, null, {})">{{ t(journey.fromAccount(scope.account_id) ? 'upstreamOps.accountLink.backToAccount' : 'profitOps.account') }} #{{ scope.account_id }}</a>
       </form>
       <p v-if="stale" role="status" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950">{{ t('channelConfig.stale') }}</p>
@@ -41,6 +42,7 @@ import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { useAuthStore } from '@/stores/auth'
 import type { OperationsQuery } from '@/api/admin/profitOperations'
 import { profitScopeFromQuery } from './channelConfigScope'
+const UpstreamPools = defineAsyncComponent(() => import('./UpstreamPools.vue'))
 const UpstreamChannelManager=defineAsyncComponent(()=>import('@/components/admin/operations/UpstreamChannelManager.vue').then(module=>module.default))
 const ProfitProviders=defineAsyncComponent(()=>import('@/components/admin/operations/ProfitProviders.vue').then(module=>module.default))
 const MatureProvidersPanel=defineAsyncComponent(()=>import('@/components/admin/operations/MatureProvidersPanel.vue').then(module=>module.default))

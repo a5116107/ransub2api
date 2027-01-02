@@ -574,6 +574,52 @@ func (s *priorityGuardPluginStream) Send(*pluginv1.ForwardRequest) error {
 	return errors.New("fixture stops at first plugin frame")
 }
 
+func TestProcurementAdapterFinalAdmission(t *testing.T) {
+	for _, path := range []string{"siwc", "bps", "plugin"} {
+		t.Run(path, func(t *testing.T) {
+			selected := gatewayProfitTestAccount(901, PlatformOpenAI, .025, 9)
+			selected.Type = AccountTypeOAuth
+			if path == "siwc" {
+				selected.Extra = map[string]any{OpenAISIWCEnabledKey: true}
+			}
+			current := selected
+			svc := &OpenAIGatewayService{accountRepo: &turnAdmissionRepo{account: &current}}
+			gate := &openAIProfitControlGate{groupID: 9, platform: PlatformOpenAI, threshold: .5}
+			ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, gate)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.openai.com/v1/responses", strings.NewReader(`{"model":"fixture"}`))
+			require.NoError(t, err)
+			revoke := func() { current.Schedulable = false }
+			stream := &priorityGuardPluginStream{}
+			runtime := &pluginRuntime{api: &priorityGuardPluginClient{stream: stream, prepared: revoke}, client: &hcplugin.Client{}}
+			if path == "plugin" {
+				svc.pluginManager = &PluginManager{}
+				svc.pluginManager.route.Store(&pluginRoute{pluginID: 1, rolloutPercent: 100, runtime: runtime})
+			}
+			svc.httpUpstream = &runtimeFallbackUpstream{do: func(r *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+				require.NotEqual(t, "plugin", path)
+				require.True(t, HTTPUpstreamRequiresSingleHop(r.Context()), "a 307/308 must not replay a gated POST")
+				revoke()
+				_, err := GuardHTTPUpstreamSend(r)
+				return nil, err
+			}}
+			var resp *http.Response
+			if path == "bps" {
+				resp, err = svc.doPriorityObservedHTTP(req, "", &selected)
+			} else {
+				resp, err = svc.doOpenAIUpstream(req, "", &selected)
+			}
+			require.Nil(t, resp)
+			require.ErrorContains(t, err, "account_ineligible")
+			require.False(t, IsOpenAIInitialAdmissionRejection(err))
+			if path == "plugin" {
+				require.Zero(t, stream.sends)
+				require.ErrorIs(t, stream.ctx.Err(), context.Canceled)
+				require.Zero(t, runtime.inFlight.Load())
+			}
+		})
+	}
+}
+
 func TestPriorityObservationHTTPAfterPluginPreparation(t *testing.T) {
 	svc, req, account, _, _, ctx := reviewNativeFixture(t, OpenAIWSIngressModeHTTPBridge)
 	account.Type = AccountTypeOAuth

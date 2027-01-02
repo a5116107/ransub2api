@@ -25,6 +25,7 @@ type ConcurrencyCache interface {
 	// 账号槽位管理
 	// 键格式: concurrency:account:{accountID}（有序集合，成员为 requestID）
 	AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error)
+	// ReleaseAccountSlot retires only a reservation made through the ordinary account path.
 	ReleaseAccountSlot(ctx context.Context, accountID int64, requestID string) error
 	GetAccountConcurrency(ctx context.Context, accountID int64) (int, error)
 	GetAccountConcurrencyBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error)
@@ -317,7 +318,7 @@ func (s *ConcurrencyService) SetAccountLoadBatchCacheTTL(ttl time.Duration) {
 type AcquireResult struct {
 	Acquired    bool
 	ReleaseFunc func() // Must be called when done (typically via defer)
-	// RequestID is the exact Redis member owned by this result. Live transfer
+	// RequestID identifies the exact Redis member or SQL request. Live transfer
 	// uses it to move the reservation atomically instead of counting it twice.
 	RequestID string
 }
@@ -346,6 +347,26 @@ type UserLoadInfo struct {
 	LoadRate           int // 0-100+ (percent)
 }
 
+// AuxiliaryAccountRequestPrefix separates one-shot, non-generation requests
+// from ordinary ownership. These IDs are never exposed for a Live handoff.
+const AuxiliaryAccountRequestPrefix = "aux:"
+
+// AccountRequestTracker records in-flight ownership without consuming a seat.
+// Subscribers recheck their signed view under the account budget lock.
+type AccountRequestTracker interface {
+	TrackAccountRequest(ctx context.Context, id int64, request string, finite bool, checkLocal func() (bool, error)) (bool, error)
+}
+
+// TracksAccountRequests means an ordinary account release also certifies drain.
+// A disconnected client is not evidence that the upstream operation has ended.
+func (s *ConcurrencyService) TracksAccountRequests() bool {
+	if s == nil {
+		return false
+	}
+	_, tracked := s.cache.(AccountRequestTracker)
+	return tracked
+}
+
 // AcquireAccountSlot attempts to acquire a concurrency slot for an account.
 // Capacity exhaustion returns Acquired=false; the caller owns any waiting.
 // Returns a release function that MUST be called when the request completes.
@@ -360,18 +381,18 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 			return &AcquireResult{Acquired: false}, nil
 		}
 	}
-	// If maxConcurrency is 0 or negative, no limit
 	// A stale scheduler snapshot may still carry the concurrency from before an
 	// AI action. Recheck the shared authority before admitting a new slot; never
 	// enlarge a caller's stricter bound or interrupt an already-held request.
-	if reader, ok := s.performancePauses.(interface {
-		AIOpsRuntime(context.Context, []int64) (map[int64]AIOpsRuntime, error)
-	}); ok {
+	if reader, ok := s.performancePauses.(accountRuntimeReader); ok {
 		runtime, err := reader.AIOpsRuntime(ctx, []int64{accountID})
 		if err != nil {
 			return nil, err
 		}
 		if current, exists := runtime[accountID]; exists {
+			if current.StreamOnly && RequestStreamModeFromContext(ctx) == RequestStreamModeNonStream {
+				return nil, streamOnlyChanged(accountID)
+			}
 			if current.Paused {
 				return &AcquireResult{Acquired: false}, nil
 			}
@@ -380,22 +401,82 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 			}
 		}
 	}
-	if maxConcurrency <= 0 {
-		return &AcquireResult{
-			Acquired:    true,
-			ReleaseFunc: func() {}, // no-op
-		}, nil
+	// SQL regions must prove drain even without a finite slot. The callback
+	// is local-only: a subscriber rechecks its signed view under the budget
+	// lock without borrowing another SQL connection or consulting Redis.
+	if maxConcurrency <= 0 && !s.TracksAccountRequests() {
+		if guard, ok := s.cache.(interface {
+			AllowUnlimitedAccount(context.Context, int64) (bool, error)
+		}); ok {
+			allowed, err := guard.AllowUnlimitedAccount(ctx, accountID)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				return &AcquireResult{}, nil
+			}
+		}
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
+		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
 	}
 
-	// Generate unique request ID for this slot
-	requestID := generateRequestID()
+	return s.acquireAccountRequest(ctx, accountID, maxConcurrency, false)
+}
 
-	acquired, err := s.cache.AcquireAccountSlot(ctx, accountID, maxConcurrency, requestID)
+var errAuxiliaryAccountUnavailable = errors.New("account unavailable for auxiliary request")
+
+// beginAuxiliaryAccountRequest protects the entire outbound operation, not
+// just receipt of HTTP headers. It never queues or takes a generation seat.
+func (s *ConcurrencyService) beginAuxiliaryAccountRequest(ctx context.Context, account *Account) (func(), error) {
+	if !s.TracksAccountRequests() {
+		return func() {}, nil
+	}
+	if account == nil {
+		return nil, errors.New("missing account for auxiliary request")
+	}
+	got, err := s.acquireAccountRequest(ctx, account.ID, account.Concurrency, true)
+	if err != nil {
+		return nil, err
+	}
+	if !got.Acquired {
+		return nil, errAuxiliaryAccountUnavailable
+	}
+	return got.ReleaseFunc, nil
+}
+
+func (s *ConcurrencyService) acquireAccountRequest(ctx context.Context, accountID int64, maxConcurrency int, auxiliary bool) (*AcquireResult, error) {
+	requestID := generateRequestID()
+	if auxiliary {
+		requestID = AuxiliaryAccountRequestPrefix + requestID
+	}
+	var acquired bool
+	var err error
+	if auxiliary || maxConcurrency <= 0 {
+		finite := maxConcurrency > 0
+		tracker := s.cache.(AccountRequestTracker)
+		acquired, err = tracker.TrackAccountRequest(ctx, accountID, requestID, finite, func() (bool, error) {
+			local, ok := s.performancePauses.(localPerformancePauseReader)
+			if !ok {
+				return false, ErrLocalSchedulerSnapshotUnavailable
+			}
+			blocked, err := local.blocked(ctx, []int64{accountID}, &finite)
+			return err == nil && !blocked[accountID], err
+		})
+	} else {
+		acquired, err = s.cache.AcquireAccountSlot(ctx, accountID, maxConcurrency, requestID)
+	}
 	release := func() {
 		releaseConcurrencySlot(ctx, "account", accountID, requestID, s.cache.ReleaseAccountSlot)
 	}
+	if err == nil && acquired {
+		// A confirmed reservation still belongs to admission until the
+		// live request can adopt it; do not hand it to canceled forwarding.
+		err = context.Cause(ctx)
+	}
 	if err != nil {
-		// A lost reply does not prove the server rejected the reservation.
+		// Both ambiguous and canceled successful replies require cleanup.
 		release()
 		return nil, err
 	}
@@ -518,25 +599,16 @@ func (s *ConcurrencyService) AcquireAPIKeySlot(ctx context.Context, apiKeyID int
 	if !ok {
 		return nil, fmt.Errorf("API key concurrency admission unavailable")
 	}
-	requestID := generateRequestID()
-	leaseCache, ok := s.cache.(APIKeySlotLeaseCache)
-	owner, ownerOK := apiKeyAdmissionOwnerFromContext(ctx)
-	if !ok || leaseCache.APIKeySlotTTL() <= 2*time.Second || leaseCache.APIKeySlotRefreshInterval() <= 0 || !ownerOK {
-		return nil, fmt.Errorf("API key concurrency requires a renewable lease and cancellation owner")
-	}
-	started := time.Now()
-	acquireCtx, cancel := context.WithTimeout(ctx, apiKeySlotTrackTimeout)
-	acquired, err := cache.AcquireAPIKeySlot(acquireCtx, apiKeyID, maxConcurrency, requestID)
-	cancel()
+	// The immediate API never enters the FIFO, but has the same grant handoff
+	// and shutdown rules as a request with queueing disabled.
+	reservation, err := s.reserveAPIKeySlotImmediate(ctx, cache, apiKeyID, maxConcurrency)
 	if err != nil {
-		// The write may have succeeded even if its response was lost.
-		releaseAPIKeySlot(cache, apiKeyID, requestID)
-		return nil, fmt.Errorf("acquire API key %d concurrency slot: %w", apiKeyID, err)
+		return nil, err
 	}
-	if !acquired {
-		return &AcquireResult{Acquired: false}, nil
+	if reservation == nil {
+		return &AcquireResult{}, nil
 	}
-	return &AcquireResult{Acquired: true, ReleaseFunc: keepEnforcedAPIKeySlot(owner, leaseCache, apiKeyID, requestID, started)}, nil
+	return &AcquireResult{Acquired: true, ReleaseFunc: reservation.Release}, nil
 }
 
 // TrackAPIKeySlot records one active request slot for an API key without
@@ -849,41 +921,27 @@ func (s *ConcurrencyService) CleanupExpiredAccountSlots(ctx context.Context, acc
 
 // StartSlotCleanupWorker starts a background cleanup worker for expired account slots.
 func (s *ConcurrencyService) StartSlotCleanupWorker(_ AccountRepository, interval time.Duration) {
-	if s == nil || s.cache == nil || interval <= 0 {
+	if s == nil || s.cache == nil || s.apiKeyQueueStop == nil || interval <= 0 {
 		return
 	}
 
-	stopCtx := s.apiKeyQueueStopContext()
-	if stopCtx == nil {
-		stopCtx = context.Background()
-	}
-	runCleanup := func() {
-		if stopCtx.Err() != nil {
-			return
-		}
-		cleanupCtx, cancel := context.WithTimeout(stopCtx, 5*time.Second)
-		err := s.cache.CleanupExpiredAccountSlotKeys(cleanupCtx)
-		cancel()
-		if err != nil && stopCtx.Err() == nil {
-			logger.LegacyPrintf("service.concurrency", "Warning: cleanup expired account slots failed: %v", err)
-			return
-		}
-	}
-
-	go func() {
+	s.apiKeyQueueStop.startWorker(func(stopCtx context.Context) {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-
-		runCleanup()
-		for {
+		for stopCtx.Err() == nil {
+			cleanupCtx, cancel := context.WithTimeout(stopCtx, 5*time.Second)
+			err := s.cache.CleanupExpiredAccountSlotKeys(cleanupCtx)
+			cancel()
+			if err != nil && stopCtx.Err() == nil {
+				logger.LegacyPrintf("service.concurrency", "Warning: cleanup expired account slots failed: %v", err)
+			}
 			select {
 			case <-stopCtx.Done():
 				return
 			case <-ticker.C:
-				runCleanup()
 			}
 		}
-	}()
+	})
 }
 
 // GetAccountConcurrencyBatch gets current concurrency counts for multiple accounts.

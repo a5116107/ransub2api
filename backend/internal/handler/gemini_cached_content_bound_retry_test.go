@@ -82,7 +82,7 @@ func newBoundRetryEnv(t *testing.T, upstream *boundRetryUpstream, slots service.
 	env.seed(time.Now().Add(time.Hour))
 
 	env.h.geminiCompatService = service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: env.accounts},
-		nil, nil, nil, nil, nil, upstream, nil, &config.Config{})
+		nil, nil, nil, nil, nil, upstream, nil, nil, &config.Config{})
 	return env
 }
 

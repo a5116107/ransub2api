@@ -12,7 +12,8 @@ import (
 // the first flight has completed, the late caller starts a new flight. It must
 // consume the now-fresh entry rather than repeat the upstream request.
 func TestOpenAIModelsSingleflightRechecksCompletedRefresh(t *testing.T) {
-	svc := &OpenAIGatewayService{}
+	tracker := &auxiliaryRequestTestCache{deny: true}
+	svc := &OpenAIGatewayService{concurrencyService: &ConcurrencyService{cache: tracker}}
 	const key = "late-cold-caller"
 	manifest := &OpenAIModelsResponse{Body: []byte(`{"models":[]}`)}
 	svc.openAIModelsCache.set(key, manifest, time.Now())
@@ -22,6 +23,7 @@ func TestOpenAIModelsSingleflightRechecksCompletedRefresh(t *testing.T) {
 		return manifest, nil
 	})
 	require.NoError(t, result.Err)
+	require.Zero(t, tracker.claims)
 	require.Equal(t, 0, calls, "a fresh cache entry must avoid a second upstream request")
 	require.NotNil(t, result.Val)
 }

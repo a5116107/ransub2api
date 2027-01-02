@@ -13,6 +13,7 @@ const {
   listWithEtag,
   getById,
   getPerformance,
+  getMetricThresholds,
   getBatchTodayStats,
   getManagementCapabilities,
   getBatchUsage,
@@ -31,6 +32,7 @@ const {
   listWithEtag: vi.fn(),
   getById: vi.fn(),
   getPerformance: vi.fn(),
+  getMetricThresholds: vi.fn(),
   getBatchTodayStats: vi.fn(),
   getManagementCapabilities: vi.fn(),
   getBatchUsage: vi.fn(),
@@ -54,6 +56,7 @@ const impact = () => ({ account_ids: [42], observed_at: '2026-12-21T08:00:00Z', 
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
+    ops: { getMetricThresholds },
     accounts: {
       getManagementCapabilities,
       list: listAccounts,
@@ -205,6 +208,7 @@ describe('admin AccountsView lite account list', () => {
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'compact-etag', data: null })
     getById.mockReset().mockResolvedValue(fullAccount)
     readImpact.mockReset().mockResolvedValue(impact())
+    getMetricThresholds.mockReset().mockResolvedValue({})
     getPerformance.mockReset().mockResolvedValue({})
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
     getManagementCapabilities.mockReset().mockResolvedValue({ concurrency_upgrade_enabled: false })
@@ -219,6 +223,14 @@ describe('admin AccountsView lite account list', () => {
     refreshCredentials.mockReset()
     showError.mockReset()
     showWarning.mockReset()
+  })
+
+  it.each([true, false])('reads global error thresholds only for administrators: %s', async isAdmin => {
+    auth.isAdmin = isAdmin
+    const w = mountView()
+    await flushPromises()
+    expect(getMetricThresholds).toHaveBeenCalledTimes(isAdmin ? 1 : 0)
+    w.unmount()
   })
 
   async function locate(query = '?account_id=42&group_id=7') {

@@ -423,3 +423,35 @@ func TestBackendModeObserverOwnUsageOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestBackendModeObserverSessionRead(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settings := newBackendModeSettingService(t, "true")
+	for _, tc := range []struct {
+		role, method, path string
+		want               int
+	}{
+		{service.RoleObserver, http.MethodGet, "/api/v1/auth/me", http.StatusOK},
+		{service.RoleAdmin, http.MethodGet, "/api/v1/auth/me", http.StatusOK},
+		{service.RoleUser, http.MethodGet, "/api/v1/auth/me", http.StatusForbidden},
+		{"", http.MethodGet, "/api/v1/auth/me", http.StatusForbidden},
+		{service.RoleObserver, http.MethodPost, "/api/v1/auth/me", http.StatusForbidden},
+		{service.RoleObserver, http.MethodGet, "/api/v1/users/me", http.StatusForbidden},
+		{service.RoleObserver, http.MethodGet, "/api/v1/other/auth/me", http.StatusForbidden},
+		{service.RoleObserver, http.MethodGet, "/api/v1/subscriptions/active", http.StatusForbidden},
+		{service.RoleObserver, http.MethodGet, "/api/v1/announcements", http.StatusForbidden},
+		{service.RoleObserver, http.MethodPost, "/api/v1/auth/revoke-all-sessions", http.StatusForbidden},
+	} {
+		t.Run(tc.role+tc.method+tc.path, func(t *testing.T) {
+			router := gin.New()
+			router.Use(func(c *gin.Context) { c.Set(string(ContextKeyUserRole), tc.role) }, BackendModeUserGuard(settings))
+			router.Handle(tc.method, tc.path, func(c *gin.Context) {
+				require.Equal(t, tc.role == service.RoleObserver, c.GetBool(ContextKeyObserverSessionOnly))
+				c.Status(http.StatusOK)
+			})
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+			require.Equal(t, tc.want, w.Code)
+		})
+	}
+}

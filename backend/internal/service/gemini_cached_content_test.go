@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -87,6 +89,120 @@ func (r *geminiCachedContentRepoStub) DeleteMutation(_ context.Context, id int64
 		}
 	}
 	return ErrGeminiCachedContentMutationConflict
+}
+
+type geminiRecoveryRepo struct {
+	GeminiCachedContentRepository
+	record *GeminiCachedContent
+	step   func(string)
+}
+
+func (r *geminiRecoveryRepo) ListStaleMutations(context.Context, int) ([]int64, error) {
+	r.step("scan")
+	return []int64{1, 2}, nil
+}
+
+func (r *geminiRecoveryRepo) TakeOverStaleMutation(_ context.Context, _ int64, token string, _ time.Duration) (*GeminiCachedContent, string, error) {
+	r.step("takeover")
+	return r.record, token, nil
+}
+
+func (r *geminiRecoveryRepo) ReleaseMutation(context.Context, int64, string) error {
+	r.step("release")
+	return nil
+}
+
+func TestGeminiCachedContentRecoveryStop(t *testing.T) {
+	steps := []string{"scan", "takeover", "PATCH", "close", "release"}
+	for _, phase := range steps {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var trace []string
+				unblock := make(chan struct{})
+				step := func(name string) {
+					trace = append(trace, name)
+					if name == phase {
+						<-unblock
+					}
+				}
+				account := &Account{
+					ID: 9, Platform: PlatformGemini, Type: AccountTypeAPIKey,
+					Credentials: map[string]any{"api_key": "fixture"},
+				}
+				repo := &geminiRecoveryRepo{step: step, record: &GeminiCachedContent{
+					ID: 1, AccountID: account.ID, UpstreamName: "cachedContents/test",
+					RouteFingerprint: GeminiCachedContentRouteFingerprint(account),
+					ExpireTime:       time.Now().Add(time.Hour),
+				}}
+				upstream := &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+					step(req.Method)
+					body := &cacheProbeRouteCloseBody{
+						ReadCloser: io.NopCloser(strings.NewReader(`{}`)),
+						change:     func() { step("close") },
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+				}}
+				compat := &GeminiMessagesCompatService{
+					accountRepo: &opsAccountsStub{account: account}, httpUpstream: upstream, cfg: &config.Config{},
+				}
+				svc := ProvideGeminiCachedContentService(repo, compat, compat.cfg)
+				synctest.Wait()
+				time.Sleep(geminiCachedContentMutationRecoveryInterval + time.Millisecond)
+				synctest.Wait()
+				stopped := make(chan struct{}, 2)
+				for range 2 {
+					go func() { svc.Stop(); stopped <- struct{}{} }()
+				}
+				synctest.Wait()
+				early := len(stopped)
+				close(unblock)
+				synctest.Wait()
+				require.Zero(t, early, "Stop returned during %s", phase)
+				require.Len(t, stopped, 2)
+				svc.Stop()
+				svc.Start()
+				time.Sleep(2 * geminiCachedContentMutationRecoveryInterval)
+				want := steps
+				if phase == "scan" {
+					want = steps[:1] // a stopped scan must not start a takeover
+				}
+				require.Equal(t, want, trace)
+			})
+		})
+	}
+}
+
+func TestGeminiCachedContentRecoveryStopRacesStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := &geminiRecoveryRepo{step: func(name string) { t.Errorf("work after stop: %s", name) }}
+		svc := NewGeminiCachedContentService(repo, nil, nil)
+		start := make(chan struct{})
+		var callers sync.WaitGroup
+		for range 8 {
+			callers.Go(func() { <-start; svc.Start() })
+			callers.Go(func() { <-start; svc.Stop() })
+		}
+		close(start)
+		callers.Wait()
+		select {
+		case <-svc.stopCh:
+		default:
+			t.Fatal("Stop returned without stopping recovery")
+		}
+		svc.Start()
+		time.Sleep(2 * geminiCachedContentMutationRecoveryInterval)
+	})
+}
+
+func TestGeminiCachedContentRecoveryStopBeforeStart(t *testing.T) {
+	repo := &geminiRecoveryRepo{step: func(name string) { t.Errorf("work after stop: %s", name) }}
+	svc := NewGeminiCachedContentService(repo, nil, nil)
+	svc.Stop()
+	svc.Start()
+	svc.Stop()
+	n, err := svc.RecoverStaleMutations(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, n)
 }
 
 func TestGeminiCacheWriteRejectsDeleteMutation(t *testing.T) {

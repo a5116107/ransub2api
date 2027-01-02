@@ -19,11 +19,11 @@ Manages user authentication state, login/logout, and token persistence.
 
 **Actions:**
 
-- `login(credentials)` - Authenticate user with username/password
+- `login(credentials)` - Authenticate user with email/password
 - `register(userData)` - Register new user account
 - `logout()` - Clear authentication and logout
-- `checkAuth()` - Restore session from localStorage
-- `refreshUser()` - Fetch latest user data from server
+- `checkAuth()` - Restore the browser session and return the initial identity read. The [router](../router/README.md) already starts it.
+- `refreshUser()` - Read the current identity. In backend-only mode observers receive basic session fields, not profile bindings, keys or subscriptions.
 
 ### 2. App Store (`app.ts`)
 
@@ -65,24 +65,14 @@ import { useAuthStore } from '@/stores'
 // In component setup
 const authStore = useAuthStore()
 
-// Initialize on app startup
-authStore.checkAuth()
-
-// Login
-try {
-  await authStore.login({ username: 'user', password: 'pass' })
-  console.log('Logged in:', authStore.user)
-} catch (error) {
-  console.error('Login failed:', error)
-}
-
+// Use the login view for password, passkey and pending second-factor steps.
 // Check authentication
 if (authStore.isAuthenticated) {
   console.log('User is logged in:', authStore.user?.username)
 }
 
 // Logout
-authStore.logout()
+await authStore.logout()
 ```
 
 ### App Store
@@ -125,29 +115,12 @@ appStore.hideToast(toastId)
 ```vue
 <script setup lang="ts">
 import { useAuthStore, useAppStore } from '@/stores'
-import { onMounted } from 'vue'
 
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
-onMounted(() => {
-  // Check for existing session
-  authStore.checkAuth()
-})
-
-async function handleLogin(username: string, password: string) {
-  try {
-    await appStore.withLoading(async () => {
-      await authStore.login({ username, password })
-    })
-    appStore.showSuccess('Welcome back!')
-  } catch (error) {
-    appStore.showError('Login failed. Please check your credentials.')
-  }
-}
-
 async function handleLogout() {
-  authStore.logout()
+  await authStore.logout()
   appStore.showInfo('You have been logged out.')
 }
 </script>
@@ -162,9 +135,7 @@ async function handleLogout() {
       Welcome, {{ authStore.user?.username }}!
       <button @click="handleLogout">Logout</button>
     </div>
-    <div v-else>
-      <button @click="handleLogin('user', 'pass')">Login</button>
-    </div>
+    <RouterLink v-else to="/login">Login</RouterLink>
   </div>
 </template>
 ```

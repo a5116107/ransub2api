@@ -15,6 +15,8 @@
         </div>
         <div class="flex flex-wrap gap-3 text-sm">
           <button class="btn btn-primary" type="button" data-testid="edit-located" :disabled="readingAccount" @click="readLocated(true)">{{ t('common.edit') }}</button>
+          <UpstreamPools v-if="authStore.isAdmin" :groups="located.groups" :direct-account="!!located.extra?.upstream_pool_id && !hasOrigin && !route?.query.group_id"
+            @open="onLocatedPoolOpen" @changed="refreshLocatedOnClose = true" />
           <a v-if="channelLocation(located)" id="located-channel" @click="journey.openTool($event, located.id, 'channel')" class="btn btn-secondary" :href="channelLocation(located)">{{ located.upstream_channel_binding?.channel?.name || t('channelConfig.title') }}</a>
           <a v-if="authStore.isAdmin && toolVisible('/admin/account-quality')" id="located-quality" @click="journey.openTool($event, located.id, 'quality')" class="btn btn-secondary" :href="`/admin/account-quality?account_id=${located.id}`">{{ t('qualityOps.title') }}</a>
         </div>
@@ -56,6 +58,7 @@
             @create="showCreate = true"
           >
             <template #after>
+              <UpstreamPools v-if="authStore.isAdmin" :groups="groups" @open="showUpstreamPools = $event" @changed="reload" />
               <a v-if="authStore.isAdmin && toolVisible('/admin/channel-config')" href="/admin/upstream-channels" class="btn btn-secondary" data-testid="manage-upstream-channels">{{ t('upstreamEntities.manage') }}</a>
               <!-- Auto Refresh Dropdown -->
               <div class="relative" ref="autoRefreshDropdownRef" data-testid="account-auto-refresh">
@@ -661,6 +664,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import UpstreamPools from '@/components/admin/operations/UpstreamPools.vue'
 import { getSupplyAccountImpact, supplyImpactLimit } from '@/api/admin/supplyOverview'
 import { guardRestoreReason, validAccountImpact } from '@/utils/supplyOverview'
 import AccountSupplyImpact from '@/components/admin/account/AccountSupplyImpact.vue'
@@ -700,7 +704,7 @@ import { fetchAllAccountIds } from '@/utils/accountSelection'
 import { buildGrokUsageRefreshKey, buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { blockedUpstreamQuote, readBillingProbe } from '@/utils/upstreamBillingProbe'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
@@ -813,6 +817,15 @@ const newAPIConfigAccount = ref<Account | null>(null)
 const handleConfigureNewAPIUpstream = (account: Account) => {
   if (authStore.isAdmin && (account.type === 'apikey' || (account.type === 'gateway' && account.credentials?.upstream_kind === 'new_api'))) {
     newAPIConfigAccount.value = account
+  }
+}
+const showUpstreamPools = ref(false)
+let refreshLocatedOnClose = false
+function onLocatedPoolOpen(open: boolean) {
+  showUpstreamPools.value = open
+  if (!open && refreshLocatedOnClose) {
+    refreshLocatedOnClose = false
+    if (locating.value && authStore.isAdmin && located.value) void readLocated(false, true)
   }
 }
 const showCreate = ref(false)
@@ -1493,11 +1506,13 @@ const performanceAccount = ref<Account | null>(null)
 // undefined means unavailable; null is an explicitly disabled Ops threshold.
 const performanceErrorThreshold = ref<number | null | undefined>(undefined)
 const loadPerformanceErrorThreshold = async () => {
+  performanceErrorThreshold.value = undefined
+  if (!authStore.isAdmin) return
   try {
     const thresholds = await adminAPI.ops.getMetricThresholds()
-    if (!accountViewDisposed) performanceErrorThreshold.value = thresholds.upstream_error_rate_percent_max ?? null
+    if (!accountViewDisposed && authStore.isAdmin) performanceErrorThreshold.value = thresholds.upstream_error_rate_percent_max ?? null
   } catch {
-    if (!accountViewDisposed) performanceErrorThreshold.value = undefined
+    // Leave the threshold unavailable; never interpret a failed read as disabled.
   }
 }
 let performanceAbort: AbortController | null = null
@@ -1768,6 +1783,7 @@ const isAnyModalOpen = computed(() => {
     performanceAccount.value !== null ||
     switchPreview.value !== null ||
     newAPIConfigAccount.value !== null ||
+    showUpstreamPools.value ||
     showCreate.value ||
     showEdit.value ||
     showSync.value ||
@@ -2363,26 +2379,40 @@ const toggleSelectAllVisible = (event: Event) => {
   const target = event.target as HTMLInputElement
   toggleVisible(target.checked)
 }
+const deleteReason = (error: unknown) => {
+  switch (extractApiErrorCode(error)) {
+    case 'UPSTREAM_POOL_ACCOUNT_BOUND': return t('admin.accounts.deletePoolBound')
+    case 'ACCOUNT_DELETE_BUSY': return t('admin.accounts.deleteBusy')
+    case 'OBSERVER_SCOPE_FORBIDDEN': return t('admin.accounts.deleteOutsideScope')
+    default: return ''
+  }
+}
+const reloadAfterDelete = async () => {
+  try {
+    await reload()
+  } catch {
+    appStore.showError(t('admin.accounts.deleteRefreshFailed'))
+  }
+}
 const handleBulkDelete = async () => {
   const accountIds = [...selIds.value]
   if (!confirm(t('admin.accounts.bulkActions.confirmDelete', { count: accountIds.length }))) return
   try {
     const result = await adminAPI.accounts.batchDelete(accountIds)
     if (result.failed > 0) {
-      appStore.showError(t('admin.accounts.bulkActions.partialSuccess', {
-        success: result.success,
-        failed: result.failed
-      }))
+      const summary = t('admin.accounts.bulkActions.partialSuccess', { success: result.success, failed: result.failed })
+      const reasons = new Set(result.errors?.map(deleteReason).filter(Boolean))
+      appStore.showError([summary, ...reasons].join(' '))
       setSelectedIds(result.failed_ids?.length ? result.failed_ids : accountIds)
     } else {
       appStore.showSuccess(t('admin.accounts.bulkActions.deleteSuccess', { count: result.success }))
       clearSelection()
     }
-    await reload()
   } catch (error) {
-    console.error('Failed to bulk delete accounts:', error)
-    appStore.showError(String(error))
+    appStore.showError(deleteReason(error) || t('admin.accounts.bulkDeleteFailed'))
+    return
   }
+  await reloadAfterDelete()
 }
 const handleBulkResetStatus = async () => {
   if (!confirm(t('common.confirm'))) return
@@ -3087,7 +3117,19 @@ const confirmCreateSparkShadow = async () => {
   }
 }
 const handleDelete = (a: Account) => { deletingAcc.value = a; showDeleteDialog.value = true }
-const confirmDelete = async () => { if(!deletingAcc.value) return; try { await adminAPI.accounts.delete(deletingAcc.value.id); showDeleteDialog.value = false; deletingAcc.value = null; reload() } catch (error) { console.error('Failed to delete account:', error) } }
+const confirmDelete = async () => {
+  const account = deletingAcc.value
+  if (!account) return
+  showDeleteDialog.value = false
+  deletingAcc.value = null
+  try {
+    await adminAPI.accounts.delete(account.id)
+  } catch (error) {
+    appStore.showError(deleteReason(error) || t('admin.accounts.deleteFailed'))
+    return
+  }
+  await reloadAfterDelete()
+}
 const handleToggleSchedulable = (a: Account) => checkSwitch([a.id], !a.schedulable, 'single')
 const handleShowTempUnsched = (a: Account) => { tempUnschedAcc.value = a; showTempUnsched.value = true }
 const handleTempUnschedReset = async (updated: Account) => {
@@ -3148,13 +3190,13 @@ const handleClickOutside = (event: MouseEvent) => {
 
 // Resolve the exact account independently of list pagination or saved filters.
 // Refresh the same object and its membership before handing it to the original editor.
-async function readLocated(edit = false) {
+async function readLocated(edit = false, refresh = false) {
   detailRequest?.abort()
   const signal = (detailRequest = new AbortController()).signal
   const id = positiveRouteID(route?.query.account_id), group = positiveRouteID(route?.query.group_id)
   locatingError.value = ''
   readingAccount.value = true
-  if (!edit) { located.value = null; showAccountImpact.value = false }
+  if (!edit && !refresh) { located.value = null; showAccountImpact.value = false }
   try {
     if (!authStore.isAdmin) { locatingError.value = 'forbidden'; return }
     if (!id || (route?.query.group_id !== undefined && !group)) { locatingError.value = 'invalid'; return }
@@ -3174,7 +3216,7 @@ async function readLocated(edit = false) {
       showEdit.value = true
     } else {
       await nextTick()
-      if (!signal.aborted) {
+      if (!signal.aborted && !showUpstreamPools.value) {
         const pos = journey.position()
         const tool = pos?.account === id && !pos.plan && (pos.detail === 'quality' || pos.detail === 'channel') ? pos.detail : ''
         const link = tool ? document.getElementById(`located-${tool}`) : null
@@ -3194,6 +3236,7 @@ async function readLocated(edit = false) {
 }
 
 function enterAccountPage() {
+  refreshLocatedOnClose = false
   detailRequest?.abort()
   performanceAccount.value = null
   showEdit.value = false; edAcc.value = null; located.value = null

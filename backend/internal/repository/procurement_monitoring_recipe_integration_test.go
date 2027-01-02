@@ -13,13 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
-	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
-	"github.com/gin-gonic/gin"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
@@ -56,25 +54,9 @@ func TestProcurementMonitoringRecipePostgresAdminHTTP(t *testing.T) {
 	native := service.NewScheduledTestService(repository.NewScheduledTestPlanRepository(db), nil)
 	_, err = native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: accounts[0], ModelID: "existing", CronExpression: "0 * * * *", Enabled: true, MaxResults: 50})
 	require.NoError(t, err)
-	users := repository.NewUserRepository(client, db)
-	auth := service.NewAuthService(client, users, nil, nil, &config.Config{JWT: config.JWTConfig{Secret: "recipe-local-fixture", ExpireHour: 1}}, nil, nil, nil, nil, nil, nil, nil, nil)
-	tokens := map[string]string{}
-	for _, role := range []string{"admin", "user", "observer"} {
-		var id int64
-		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role) VALUES($1,'fixture',$2) RETURNING id`, "recipe-"+role+"@test.invalid", role).Scan(&id))
-		user, err := users.GetByID(ctx, id)
-		require.NoError(t, err)
-		tokens[role], err = auth.GenerateToken(ctx, user)
-		require.NoError(t, err)
-	}
 	h := admin.NewChannelHandler(service.NewChannelService(repository.NewChannelRepository(db), nil, nil, nil, nil), nil, nil)
-	router := gin.New()
-	protected := router.Group("/api/v1/admin")
-	protected.Use(gin.HandlerFunc(middleware.NewAdminAuthMiddleware(auth, service.NewUserService(users, nil, nil, nil), nil, nil)))
-	protected.Use((&admin.AccountHandler{}).AuthorizeObserver)
-	protected.GET("/upstream-procurement/products/:id/impact", h.ProcurementProductImpact)
-	protected.POST("/upstream-procurement/products/:id/monitoring-recipe", h.ApplyProcurementRecipe)
-	protected.POST("/upstream-procurement/monitoring-preview", h.ProcurementSharedMonitoringPreview)
+	newRouter, tokens := workbenchRoleSessions(ctx, t, db, client)
+	router := newRouter(&handler.AdminHandlers{Account: &admin.AccountHandler{}, Channel: h})
 	run := func(role, query string) *httptest.ResponseRecorder {
 		t.Helper()
 		w := httptest.NewRecorder()

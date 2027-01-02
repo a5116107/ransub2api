@@ -98,6 +98,7 @@ export interface ProcurementClassification extends ProcurementRequestScope {
   }
 }
 export interface ProcurementQualification {
+  reviewed_pool_id?: string
   version: 1; state: 'qualified' | 'blocked' | 'pending'; reason: string
   account_id: number; group_id: number; policy_revision: number; catalog_revision?: number
   public_model: string; source_mapping?: ProcurementSourceObservationSelection; scope: ProcurementRequestScope['scope']

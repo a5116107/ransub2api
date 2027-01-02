@@ -170,6 +170,29 @@ func (s *AccountRepoSuite) TestCreate() {
 	s.Require().Equal("test-create", got.Name)
 }
 
+func TestStreamOnlyAccountStorage(t *testing.T) {
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+	ctx := t.Context()
+	check := require.New(t)
+	a := &service.Account{Name: "stream", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Credentials: map[string]any{}, Extra: map[string]any{}, Concurrency: 1, Schedulable: true, StreamOnly: true}
+	check.NoError(repo.Create(ctx, a))
+	for _, want := range []bool{true, false, true} {
+		if a.StreamOnly != want {
+			a.StreamOnly = want
+			check.NoError(repo.Update(ctx, a))
+		}
+		current, err := repo.GetByID(ctx, a.ID)
+		check.NoError(err)
+		check.Equal(want, current.StreamOnly)
+		check.Equal(want, buildSchedulerMetadataAccount(*current).StreamOnly)
+		controls, err := repo.AIOpsRuntime(ctx, []int64{a.ID})
+		check.NoError(err)
+		check.Contains(controls, a.ID)
+		check.Equal(want, controls[a.ID].StreamOnly)
+	}
+}
+
 func (s *AccountRepoSuite) TestGetByID_NotFound() {
 	_, err := s.repo.GetByID(s.ctx, 999999)
 	s.Require().Error(err, "expected error for non-existent ID")

@@ -197,6 +197,9 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		if slotResult != openAISlotAcquireOK {
 			return
 		}
+		if accountRelease != nil {
+			defer accountRelease()
+		}
 		retryRPM, rpmErr := rpmAdmission.acquire(c.Request.Context(), h.gatewayService, account, accountRelease, failedAccountIDs)
 		if retryRPM {
 			continue
@@ -210,12 +213,10 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		writerSizeBeforeForward := c.Writer.Size()
 		forwardStart := time.Now()
 		var result *service.OpenAIForwardResult
-		result, err = func() (*service.OpenAIForwardResult, error) {
-			if accountRelease != nil {
-				defer accountRelease()
-			}
-			return h.gatewayService.ForwardAlphaSearch(rpmAdmission.forwardContext(c.Request.Context(), account), c, account, forwardBody)
-		}()
+		result, err = h.gatewayService.ForwardAlphaSearch(rpmAdmission.forwardContext(c.Request.Context(), account), c, account, forwardBody)
+		if accountRelease != nil {
+			accountRelease()
+		}
 		if service.IsUpstreamModerationDenied(err) {
 			return
 		}

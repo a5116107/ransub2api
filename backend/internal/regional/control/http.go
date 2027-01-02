@@ -289,14 +289,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			err = h.Slots.Renew(ctx, grant)
 		}
 	case Prefix + "/slots/drain":
-		var request struct {
-			LeaseID string `json:"lease_id"`
-		}
+		var request slotDrainRequest
 		if decode(w, r, &request) != nil {
 			w.WriteHeader(400)
 			return
 		}
-		err = h.Slots.BeginDrain(ctx, h.Scope.Region, request.LeaseID)
+		if g := request.Expected; g != nil {
+			if g.LeaseID != request.LeaseID || g.Resource.Kind != "account" || g.Region != h.Scope.Region || h.Scope.resource(g.Resource) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			err = h.Slots.ConfirmAccountDrain(ctx, h.Scope.Region, *g)
+		} else {
+			err = h.Slots.BeginDrain(ctx, h.Scope.Region, request.LeaseID)
+		}
 	case Prefix + "/slots/close":
 		var receipt slots.DrainReceipt
 		if decode(w, r, &receipt) != nil {
@@ -446,11 +452,22 @@ func (c *Client) SyncVideoDirectory(ctx context.Context, report video.Snapshot) 
 	}
 	return directory, nil
 }
-func (c *Client) DrainSlots(ctx context.Context, id string) error {
-	return c.post(ctx, "/slots/drain", struct {
-		LeaseID string `json:"lease_id"`
-	}{id}, nil)
+
+type slotDrainRequest struct {
+	LeaseID  string       `json:"lease_id"`
+	Expected *slots.Grant `json:"expected,omitempty"`
 }
+
+func (c *Client) DrainSlots(ctx context.Context, id string) error {
+	return c.post(ctx, "/slots/drain", slotDrainRequest{LeaseID: id}, nil)
+}
+
+// Older handlers reject the unknown expected field rather than returning an
+// ordinary drain acknowledgement as proof of a previously lost reply.
+func (c *Client) ConfirmAccountDrain(ctx context.Context, g slots.Grant) error {
+	return c.post(ctx, "/slots/drain", slotDrainRequest{LeaseID: g.LeaseID, Expected: &g}, nil)
+}
+
 func (c *Client) CloseSlots(ctx context.Context, r slots.DrainReceipt) error {
 	return c.post(ctx, "/slots/close", r, nil)
 }

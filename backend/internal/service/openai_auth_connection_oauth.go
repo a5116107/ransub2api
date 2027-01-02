@@ -387,6 +387,11 @@ func (s *OpenAIOAuthReauthService) ConnectionAccessToken(ctx context.Context, ac
 	if !ok {
 		return "", errors.New("connection OAuth adapter unavailable")
 	}
+	release, err := beginModelCredentialRefresh(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	c.RefreshAttemptID = uuid.NewString()
 	begun, err := r.BeginAuthConnectionRefresh(ctx, c, c.RefreshAttemptID)
 	if err != nil {

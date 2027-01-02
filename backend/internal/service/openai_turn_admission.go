@@ -317,6 +317,9 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 	if !accountAllowedByAPIKeyGroup(ctx, selected) {
 		return nil, denyOpenAITurn("group_membership_changed")
 	}
+	if !AccountEligibleForRequestStreamMode(selected, RequestStreamModeFromContext(ctx)) {
+		return nil, denyOpenAITurn("account_ineligible")
+	}
 	gatewayView := selected.gatewayProtocolSource != nil
 	gatewayModel := selected.gatewayProtocolModel
 	if gatewayView {
@@ -326,6 +329,9 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 	if !gatewayView && !selected.IsOpenAI() && !strictProvider && (s.schedulerSnapshot == nil || s.schedulerSnapshot.localSnapshotReader == nil) {
 		// Ungated providers retain their existing direct-call behavior. Strict
 		// Grok and multi-protocol text requests share OpenAI's authoritative reader.
+		if err := checkUngatedStreamMode(ctx, s.accountRepo, s.cfg, selected); err != nil {
+			return nil, err
+		}
 		return selected, nil
 	}
 	latest := selected
@@ -385,7 +391,9 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 				if err != nil || latest == nil || latest.ID != selected.ID {
 					return nil, denyOpenAITurn("latest_state_unavailable")
 				}
-				if cacheTTL > 0 && !gatewayView {
+				// A first read during a pause or pool transition must not keep
+				// the account unavailable for the entire TTL after recovery.
+				if cacheTTL > 0 && !gatewayView && !latest.StreamOnly && !latest.PerformancePaused && !latest.hasUpstreamPoolBinding() {
 					s.openAITurnAdmissionCache.store(latest, parent)
 				}
 			}
@@ -398,13 +406,10 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 	if latest.Platform != selected.Platform || (latest.Type != selected.Type && selected.AuthConnectionID == "") {
 		return nil, denyOpenAITurn("account_binding_changed")
 	}
-	// Independent AI pauses must be checked at the final send boundary as well
-	// as slot acquisition. The normal account admission cache cannot grant
-	// permission after an AI control transaction paused the selected account.
+	// A cached turn must respect current stream restrictions, pool bindings
+	// and both pause authorities. Reuse the uncached runtime read.
 	if s != nil && s.accountRepo != nil && (s.schedulerSnapshot == nil || s.schedulerSnapshot.localSnapshotReader == nil) {
-		if guard, ok := s.accountRepo.(interface {
-			AIOpsRuntime(context.Context, []int64) (map[int64]AIOpsRuntime, error)
-		}); ok {
+		if guard, ok := s.accountRepo.(accountRuntimeReader); ok {
 			checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			controls, err := guard.AIOpsRuntime(checkCtx, []int64{latest.ID})
 			cancel()
@@ -412,7 +417,7 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 				return nil, denyOpenAITurn("latest_state_unavailable")
 			}
 			control, found := controls[latest.ID]
-			if !found || control.Paused {
+			if !found || control.Paused || control.PoolBound || (control.StreamOnly && RequestStreamModeFromContext(ctx) == RequestStreamModeNonStream) {
 				return nil, denyOpenAITurn("account_ineligible")
 			}
 		}
@@ -442,7 +447,7 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 		}
 		latest = view
 	}
-	if authoritativeRead && !latest.IsSchedulable() {
+	if !AccountEligibleForRequestStreamMode(latest, RequestStreamModeFromContext(ctx)) || (authoritativeRead && !latest.IsSchedulable()) {
 		return nil, denyOpenAITurn("account_ineligible")
 	}
 	if authoritativeRead && latest.IsShadow() && (parent == nil || parent.IsShadow() ||

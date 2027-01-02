@@ -65,11 +65,20 @@ func TestUpstreamCredentialPreRequestRetryIsolation(t *testing.T) {
 }
 
 func TestOpenAIPreRequestRetrySafety(t *testing.T) {
-	for _, name := range []string{"transient", "persistent", "no_trace", "got_conn", "header_field", "wrote_headers", "wrote_request", "response_byte", "certificate", "cancelled", "cancel_during_backoff", "direct", "grok", "default", "harvest", "no_getbody", "getbody_error", "429", "502", "503", "redirect_already_sent"} {
+	for _, name := range []string{"transient", "persistent", "no_trace", "got_conn", "header_field", "wrote_headers", "wrote_request", "response_byte", "certificate", "cancelled", "cancel_during_backoff", "revoked_during_backoff", "direct", "grok", "default", "harvest", "no_getbody", "getbody_error", "429", "502", "503", "redirect_already_sent"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var calls, originalTrace int
+			denied := errors.New("send permission revoked")
+			if name == "revoked_during_backoff" {
+				ctx = service.WithHTTPUpstreamSendGuard(ctx, func(context.Context) error {
+					if calls > 0 {
+						return denied
+					}
+					return nil
+				})
+			}
 			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{TLSHandshakeStart: func() { originalTrace++ }})
 			req, err := http.NewRequestWithContext(ctx, "POST", "https://example.test/first", strings.NewReader("payload"))
 			require.NoError(t, err)
@@ -173,6 +182,9 @@ func TestOpenAIPreRequestRetrySafety(t *testing.T) {
 				want = 2
 			}
 			require.Equal(t, want, calls)
+			if name == "revoked_during_backoff" {
+				require.ErrorIs(t, err, denied)
+			}
 			if name == "transient" {
 				require.Equal(t, 1, originalTrace, "preserve caller trace")
 			}

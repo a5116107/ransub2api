@@ -22,7 +22,9 @@ func userLiveLoadUnlimitedRequest(t *testing.T, c *regionalConcurrencyCache) (se
 	slot, err := service.NewConcurrencyService(c).AcquireUserSlot(context.Background(), id, 0)
 	require.NoError(t, err)
 	require.True(t, slot.Acquired)
-	return service.LiveLeaseTransferRequest{AccountID: id, UserID: id, APIKeyID: id, UserRequestID: slot.RequestID, LeaseID: fmt.Sprint(id)}, slot
+	r := service.LiveLeaseTransferRequest{UserID: id, APIKeyID: id, UserRequestID: slot.RequestID, LeaseID: fmt.Sprint(id)}
+	acquireUnlimitedLiveSource(t, c, &r)
+	return r, slot
 }
 
 func userLiveLoadProof(t *testing.T, c *regionalConcurrencyCache, r service.LiveLeaseTransferRequest) string {
@@ -47,7 +49,7 @@ func TestUserLiveLoadRegionalCrashedOrLegacyOwnerStaysUnknown(t *testing.T) {
 				ctx := context.Background()
 				c := userLiveLoadRegionalCache(t, local)
 				r, slot := userLiveLoadUnlimitedRequest(t, c)
-				ok, err := c.AcquireLiveLeaseTransferring(ctx, r)
+				ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 				require.NoError(t, err)
 				require.True(t, ok)
 				slot.ReleaseFunc() // The process then exits without close/abort.
@@ -66,12 +68,12 @@ WHERE region_id=$1 AND lease_id=$2`, c.region(), r.LeaseID)
 				ok, err = c.RefreshLiveLease(ctx, r.AccountID, r.UserID, r.APIKeyID, r.LeaseID)
 				require.NoError(t, err)
 				require.True(t, ok)
-				ok, err = c.AcquireLiveLeaseTransferring(ctx, r)
+				ok, err = c.AcquireLiveLeaseTransferring(ctx, r, nil)
 				require.NoError(t, err)
 				require.True(t, ok)
 				require.Equal(t, before, userLiveLoadProof(t, c, r))
 				next := r
-				next.AccountID++
+				acquireUnlimitedLiveSource(t, c, &next)
 				next.ReplacedAccountID = r.AccountID
 				ok, err = c.MigrateLiveLeaseAccount(ctx, next)
 				require.NoError(t, err)
@@ -97,7 +99,7 @@ func TestUserLiveLoadRegionalFreshnessRenewalIsFencedAndReadOnly(t *testing.T) {
 			ctx := context.Background()
 			c := userLiveLoadRegionalCache(t, local)
 			r, slot := userLiveLoadUnlimitedRequest(t, c)
-			ok, err := c.AcquireLiveLeaseTransferring(ctx, r)
+			ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 			require.NoError(t, err)
 			require.True(t, ok)
 			defer slot.ReleaseFunc()
@@ -172,7 +174,7 @@ func TestUserLiveLoadRegionalConcurrentHandoffAndCloseSamples(t *testing.T) {
 					r, slot := userLiveLoadUnlimitedRequest(t, c)
 					defer slot.ReleaseFunc()
 					if transition != "handoff-oldrelease" && transition != "handoff-oldrelease-close" {
-						ok, err := c.AcquireLiveLeaseTransferring(ctx, r)
+						ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 						require.NoError(t, err)
 						require.True(t, ok)
 					}
@@ -197,7 +199,7 @@ func TestUserLiveLoadRegionalConcurrentHandoffAndCloseSamples(t *testing.T) {
 					stableCount := 1
 					switch transition {
 					case "handoff-oldrelease", "handoff-oldrelease-close":
-						ok, err := c.AcquireLiveLeaseTransferring(ctx, r)
+						ok, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 						require.NoError(t, err)
 						require.True(t, ok)
 						slot.ReleaseFunc()
@@ -207,7 +209,7 @@ func TestUserLiveLoadRegionalConcurrentHandoffAndCloseSamples(t *testing.T) {
 						}
 					case "migration":
 						next := r
-						next.AccountID++
+						acquireUnlimitedLiveSource(t, c, &next)
 						next.ReplacedAccountID = r.AccountID
 						ok, err := c.MigrateLiveLeaseAccount(ctx, next)
 						require.NoError(t, err)
@@ -263,7 +265,7 @@ func TestUserLiveLoadRegionalClosedSourceExcludedAfterCleanupFailure(t *testing.
 			base, ok := c.ConcurrencyCache.(*concurrencyCache)
 			require.True(t, ok)
 			c.ConcurrencyCache = &userLiveLoadCleanupFailureCache{concurrencyCache: base}
-			acquired, err := c.AcquireLiveLeaseTransferring(ctx, r)
+			acquired, err := c.AcquireLiveLeaseTransferring(ctx, r, nil)
 			require.NoError(t, err)
 			require.True(t, acquired)
 			require.NoError(t, c.ReleaseLiveLease(ctx, r.AccountID, r.UserID, r.APIKeyID, r.LeaseID))
@@ -294,9 +296,12 @@ func TestUserLiveLoadRegionalSQLDependencyFailureIsUnknown(t *testing.T) {
 			} else {
 				c.primary.DB = db
 			}
-			r, slot := userLiveLoadUnlimitedRequest(t, c)
+			id := time.Now().UnixNano()
+			slot, err := service.NewConcurrencyService(c).AcquireUserSlot(t.Context(), id, 0)
+			require.NoError(t, err)
+			require.True(t, slot.Acquired)
 			defer slot.ReleaseFunc()
-			requireUserLiveLoadUnknown(t, c, r.UserID)
+			requireUserLiveLoadUnknown(t, c, id)
 		})
 	}
 }

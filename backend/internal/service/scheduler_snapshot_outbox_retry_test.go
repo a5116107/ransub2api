@@ -335,3 +335,26 @@ func TestSchedulerOutboxRetryOrdinaryFeedbackKeepsItsExistingMergeSemantics(t *t
 	require.NoError(t, svc.cache.SetAccount(context.Background(), &old))
 	require.True(t, cache.account.Schedulable, "this PR must not silently replace ordinary request feedback semantics")
 }
+
+func TestSchedulerOutboxFeedbackPreservesCommittedPoolFields(t *testing.T) {
+	old := Account{ID: 101, Extra: map[string]any{
+		"upstream_pool_id": 9, "upstream_pool_concurrency": 2, "upstream_model_costs": "obsolete",
+		"upstream_pool_quote": "old", "cooldown": "new feedback",
+	}}
+	current := Account{ID: old.ID, Extra: map[string]any{
+		"upstream_pool_id": 10, "upstream_pool_concurrency": 3, "upstream_pool_quote": "current",
+		"upstream_capability_hold": true, "upstream_pool_scheduling": nil, "cooldown": "old feedback",
+	}}
+	accounts := &retryAccountRepository{current: []Account{current}}
+	cache := &retryAccountCache{outboxCleanupCache: &outboxCleanupCache{}}
+	svc := NewSchedulerSnapshotService(cache, nil, accounts, nil, nil)
+	require.NoError(t, svc.UpdateAccountInCache(context.Background(), &old))
+	require.Equal(t, map[string]any{
+		"upstream_pool_id": 10, "upstream_pool_concurrency": 3, "upstream_pool_quote": "current",
+		"upstream_capability_hold": true, "upstream_pool_scheduling": nil, "cooldown": "new feedback",
+	}, cache.account.Extra)
+	require.Equal(t, 2, old.Extra["upstream_pool_concurrency"])
+	accounts.current[0].Extra = nil
+	require.NoError(t, svc.UpdateAccountInCache(context.Background(), &old))
+	require.Equal(t, map[string]any{"cooldown": "new feedback"}, cache.account.Extra)
+}

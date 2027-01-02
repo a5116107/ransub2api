@@ -22,9 +22,12 @@ func (h *SettingHandler) SaveCollaborationSettings(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	var settings service.CollaborationSettings
 	if !httputil.DecodeFields(c, map[string]any{
-		service.SettingKeyTeamsEnabled:    &settings.TeamsEnabled,
-		service.SettingKeySubsitesEnabled: &settings.SubsitesEnabled,
-	}) {
+		service.SettingKeyTeamsEnabled:                    &settings.TeamsEnabled,
+		service.SettingKeySubsitesEnabled:                 &settings.SubsitesEnabled,
+		service.SettingKeySubsitePlatformDomainSuffixes:   &settings.PlatformDomainSuffixes,
+		service.SettingKeySubsitePlatformReservedPrefixes: &settings.PlatformReservedPrefixes,
+		service.SettingKeySubsitePlatformPrefixMinLength:  &settings.PlatformPrefixMinLength,
+	}, service.SettingKeySubsitePlatformDomainSuffixes, service.SettingKeySubsitePlatformReservedPrefixes, service.SettingKeySubsitePlatformPrefixMinLength) {
 		response.BadRequest(c, "Expected teams_enabled and subsites_enabled as booleans")
 		return
 	}
@@ -32,7 +35,7 @@ func (h *SettingHandler) SaveCollaborationSettings(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, settings)
+	h.GetCollaborationSettings(c)
 }
 
 type SubsiteHandler struct{ sites service.SubsiteRepository }

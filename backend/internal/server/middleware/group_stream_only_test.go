@@ -14,6 +14,7 @@ import (
 )
 
 type streamOnlyProbe struct {
+	mode         service.RequestStreamMode
 	handled      bool
 	body         string
 	rejectReason IngressRejectReason
@@ -34,6 +35,7 @@ func newStreamOnlyRouter(group *service.Group, probe *streamOnlyProbe) *gin.Engi
 	r.Use(GroupStreamOnly())
 	handle := func(c *gin.Context) {
 		probe.handled = true
+		probe.mode = service.RequestStreamModeFromContext(c.Request.Context())
 		if c.Request.Body != nil {
 			raw, _ := io.ReadAll(c.Request.Body)
 			probe.body = string(raw)
@@ -61,6 +63,29 @@ func serveStreamOnly(r *gin.Engine, method, path, body string) *httptest.Respons
 }
 
 var streamOnlyGroup = &service.Group{Platform: service.PlatformAnthropic, StreamOnly: true}
+
+func TestStreamOnlyOrdinaryGroupPreservesClientMode(t *testing.T) {
+	for _, tc := range []struct {
+		path, body string
+		want       service.RequestStreamMode
+	}{
+		{"/v1/messages", `{"stream":true}`, service.RequestStreamModeStream},
+		{"/v1/responses", `{"stream":true,"Stream":false}`, service.RequestStreamModeNonStream},
+		{"/v1/chat/completions", `{}`, service.RequestStreamModeNonStream},
+		{"/v1/chat/completions", `{`, service.RequestStreamModeUnknown},
+		{"/v1beta/models/test:generateContent", `{}`, service.RequestStreamModeNonStream},
+		{"/v1beta/models/test:streamGenerateContent", `{}`, service.RequestStreamModeStream},
+		{"/v1beta/models/test:countTokens", `{}`, service.RequestStreamModeUnknown},
+		{"/v1/embeddings", `{}`, service.RequestStreamModeUnknown},
+	} {
+		probe := &streamOnlyProbe{}
+		r := newStreamOnlyRouter(&service.Group{}, probe)
+		w := serveStreamOnly(r, http.MethodPost, tc.path, tc.body)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, tc.want, probe.mode, tc.path)
+		require.Equal(t, tc.body, probe.body)
+	}
+}
 
 func TestGroupStreamOnly_AllowsNonStreamWhenDisabled(t *testing.T) {
 	probe := &streamOnlyProbe{}

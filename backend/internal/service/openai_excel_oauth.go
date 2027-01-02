@@ -263,6 +263,11 @@ func (s *OpenAIOAuthReauthService) ExcelAccessToken(ctx context.Context, account
 		if err != nil {
 			return "", err
 		}
+		release, err := beginModelCredentialRefresh(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer release()
 		refreshCtx, stop := context.WithTimeout(ctx, 45*time.Second)
 		response, err := s.oauth.oauthClient.RefreshTokenWithClientID(refreshCtx, reauthMapString(credentials, "refresh_token"), proxyURL, openai.ExcelClientID)
 		stop()

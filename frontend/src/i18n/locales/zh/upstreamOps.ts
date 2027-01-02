@@ -616,6 +616,8 @@ export default {
     cacheThreshold: "要求：Token 命中率至少 {rate}% · 至少 {rounds} 轮暖请求",
     cacheMeasured: "本次实测：{rate}% · {rounds} 轮暖请求",
     cacheBoundary: "这是指定上游的合成实测，不是下游 Key 的业务命中率，也不证明跨 Key 缓存共享。",
+    poolReview: '池 #{id} · 仅预演，暂不接单',
+    poolReviewBoundary: '按产品默认价检查当前模型。结果不证明模型身份，也不占用并发。',
     qualificationTitle: '完整供货检查',
     qualificationStates: { qualified: '合格 · 当前证据齐备', blocked: '不合格 · 当前未达标', pending: '待核 · 暂未满足', not_evaluated: '未评估完整供货' },
     qualificationReasons: { all_supply_evidence_passed: '该来源、模型和请求方式的全部供货检查通过。', evidence_failed: '有检查明确未通过，请查看下面的结果。', model_not_allowed: '当前产品或账号未允许此模型。', evidence_unavailable: '所需检查缺失或已过期，暂不认定合格。', scope_unconfirmed: '范围或证据尚未完整对应，暂不认定合格。', expired: '本次结论已到期，请重新读取。', not_evaluated: '本次只核对已配置的要求，不判断能否供货。' },
@@ -631,7 +633,7 @@ export default {
     evaluatedGatesLegacy: '缺少账号保护或价格有效期，请重新核对。',
     accountControlsTitle: '账号保护',
     accountControlsStates: { pass: '核对时通过', fail: '账号保护拒绝', unknown: '未核对或已到期' },
-    accountControlsReasons: { account_controls_passed: '核对时未触发账号保护；不代表已取得并发槽位。', account_unavailable: '账号未读取到，保持未知。', account_state_unconfirmed: '账号状态未识别，保持未知。', account_inactive: '账号未启用或处于错误状态。', scheduling_disabled: '账号已停止调度；不会因价格通过自动恢复。', performance_paused: '性能或 AI 运维保护已暂停此账号。', account_expired: '账号已到期且启用了到期暂停。', account_overloaded: '账号处于过载保护期。', account_rate_limited: '账号限流尚未恢复。', account_cooldown: '账号处于临时冷却期。', account_quota_exceeded: '账号原生额度已用尽。', expired: '保护快照已到期，请重新预演；到期不代表已恢复。', not_checked: '服务未返回账号保护核对，保持未知。' },
+    accountControlsReasons: { shared_capacity_unavailable: '账号有上游池配置，共享容量尚未启用，暂不接单。', account_controls_passed: '核对时未触发账号保护；不代表已取得并发槽位。', account_unavailable: '账号未读取到，保持未知。', account_state_unconfirmed: '账号状态未识别，保持未知。', account_inactive: '账号未启用或处于错误状态。', scheduling_disabled: '账号已停止调度；不会因价格通过自动恢复。', performance_paused: '性能或 AI 运维保护已暂停此账号。', account_expired: '账号已到期且启用了到期暂停。', account_overloaded: '账号处于过载保护期。', account_rate_limited: '账号限流尚未恢复。', account_cooldown: '账号处于临时冷却期。', account_quota_exceeded: '账号原生额度已用尽。', expired: '保护快照已到期，请重新预演；到期不代表已恢复。', not_checked: '服务未返回账号保护核对，保持未知。' },
     evaluatedGatesBoundary: '结果最多保留 30 秒，不预留容量。供货资格见上方。',
 
     availabilityTitle: '当前范围的最新可用状态',

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/regional/video"
@@ -23,11 +24,11 @@ func (c *regionalConcurrencyCache) hasAsyncVideoDirectory() bool {
 // A size/scan/commit failure publishes nothing, never an apparently empty page.
 func (c *regionalConcurrencyCache) exportAsyncVideoDirectory(ctx context.Context) (video.Snapshot, error) {
 	snapshot := video.Snapshot{SchemaVersion: video.SchemaVersion, Authority: c.persistentUpstreamKeyAuthority(), Entries: []video.Entry{}}
-	tx, err := c.database().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	tx, finish, err := c.beginRuntimeTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return snapshot, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer finish()
 	// The lifetime starts with the captured SQL view, before any row-lock
 	// wait. A slow export must not re-date old task evidence as freshly read.
 	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&snapshot.IssuedAt); err != nil {
@@ -117,6 +118,18 @@ func installAsyncVideoDirectorySnapshot(ctx context.Context, tx *sql.Tx, consume
 	return err
 }
 
+func (c *regionalConcurrencyCache) storeAsyncVideoDirectorySnapshot(ctx context.Context, snapshot video.Snapshot) error {
+	tx, finish, err := c.beginRuntimeTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	if err = installAsyncVideoDirectorySnapshot(ctx, tx, c.persistentUpstreamKeyAuthority(), snapshot); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // The existing listener has one fixed, certificate-pinned regional assignment.
 // Neither a request body nor a directory entry can invent another source.
 func (c *regionalConcurrencyCache) exchangeAsyncVideoDirectory(ctx context.Context, region string, report video.Snapshot) (video.Directory, error) {
@@ -125,15 +138,7 @@ func (c *regionalConcurrencyCache) exchangeAsyncVideoDirectory(ctx context.Conte
 		region != c.runtimeConfig.Scope.Region || report.Authority != video.LocalAuthority(region) {
 		return directory, video.ErrConflict
 	}
-	tx, err := c.database().BeginTx(ctx, nil)
-	if err != nil {
-		return directory, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err = installAsyncVideoDirectorySnapshot(ctx, tx, video.PrimaryAuthority, report); err != nil {
-		return directory, err
-	}
-	if err = tx.Commit(); err != nil {
+	if err := c.storeAsyncVideoDirectorySnapshot(ctx, report); err != nil {
 		return directory, err
 	}
 	primary, err := c.exportAsyncVideoDirectory(ctx)
@@ -159,20 +164,13 @@ func (c *regionalConcurrencyCache) refreshAsyncVideoDirectory(ctx context.Contex
 	if err != nil {
 		return err
 	}
-	tx, err := c.database().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
+	// SyncVideoDirectory validates the exact primary/region pair and echo.
 	for _, snapshot := range directory.Snapshots {
-		if snapshot.Authority == report.Authority {
-			continue
-		}
-		if err = installAsyncVideoDirectorySnapshot(ctx, tx, report.Authority, snapshot); err != nil {
-			return err
+		if snapshot.Authority == video.PrimaryAuthority {
+			return c.storeAsyncVideoDirectorySnapshot(ctx, snapshot)
 		}
 	}
-	return tx.Commit()
+	return video.ErrConflict
 }
 
 // Poll every configured source through its existing pinned media client. The
@@ -182,31 +180,21 @@ func (c *regionalConcurrencyCache) refreshForwardVideoDirectory(ctx context.Cont
 		return video.ErrUnavailable
 	}
 	authorities := c.videoForwarder.Authorities()
-	results := make(chan error, len(authorities))
-	for _, authority := range authorities {
-		go func() {
+	results := make([]error, len(authorities))
+	var workers sync.WaitGroup
+	for i, authority := range authorities {
+		workers.Go(func() {
 			cycle, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			snapshot, err := c.videoForwarder.Snapshot(cycle, authority)
 			if err == nil {
-				var tx *sql.Tx
-				tx, err = c.database().BeginTx(cycle, nil)
-				if err == nil {
-					defer func() { _ = tx.Rollback() }()
-					err = installAsyncVideoDirectorySnapshot(cycle, tx, c.persistentUpstreamKeyAuthority(), snapshot)
-					if err == nil {
-						err = tx.Commit()
-					}
-				}
+				err = c.storeAsyncVideoDirectorySnapshot(cycle, snapshot)
 			}
-			results <- err
-		}()
+			results[i] = err
+		})
 	}
-	var joined error
-	for range authorities {
-		joined = errors.Join(joined, <-results)
-	}
-	return joined
+	workers.Wait()
+	return errors.Join(results...)
 }
 
 func (c *regionalConcurrencyCache) checkAsyncVideoDirectory(ctx context.Context, tx *sql.Tx, taskKey string, local *regionalAsyncVideoKeyRecord) error {
@@ -273,11 +261,11 @@ func (c *regionalConcurrencyCache) checkAsyncVideoDirectory(ctx context.Context,
 // Terminal release bypasses the directory: expired metadata cannot strand a
 // proven terminal task's existing capacity or grant ownership of another one.
 func (c *regionalConcurrencyCache) readRegionalAsyncVideoTask(ctx context.Context, taskKey string, checkDirectory bool) (*regionalAsyncVideoKeyRecord, error) {
-	tx, err := c.database().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	tx, finish, err := c.beginRuntimeTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer finish()
 	record, err := c.scanRegionalAsyncVideoRecord(tx.QueryRowContext(ctx, regionalAsyncVideoSelect+` WHERE task_key=$1`, taskKey))
 	if errors.Is(err, sql.ErrNoRows) {
 		record, err = c.readCompletedAsyncVideoTask(ctx, tx, taskKey)

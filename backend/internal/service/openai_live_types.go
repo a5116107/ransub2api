@@ -16,6 +16,7 @@ const (
 
 var (
 	ErrLiveUnavailable            = errors.New("live is unavailable")
+	ErrLiveAccountIneligible      = errors.New("live account no longer eligible")
 	ErrLiveConcurrencyFull        = errors.New("live concurrency is full")
 	ErrLiveCallNotFound           = errors.New("live call not found")
 	ErrLiveIdentityMismatch       = errors.New("live call identity mismatch")
@@ -70,6 +71,7 @@ type LiveCallRecord struct {
 	GroupID         int64
 	SubscriptionID  int64
 	LeaseID         string
+	MediaAuthority  string
 	Model           string
 	CreatedAt       time.Time
 	ExpiresAt       time.Time
@@ -97,7 +99,7 @@ type LiveCallStore interface {
 	GetLiveCall(ctx context.Context, callHash string) (*LiveCallRecord, error)
 	ClaimLiveController(ctx context.Context, callHash, controller, owner string) (bool, error)
 	ReleaseLiveController(ctx context.Context, callHash, owner string) (bool, error)
-	GetLiveController(ctx context.Context, callHash string) (string, error)
+	GetLiveController(ctx context.Context, callHash string) (controller, owner string, err error)
 	MarkLiveCallClosed(ctx context.Context, callHash string, ttl time.Duration) (bool, error)
 }
 
@@ -117,10 +119,47 @@ type LiveConcurrencyCache interface {
 	ReleaseLiveLease(ctx context.Context, accountID, userID, apiKeyID int64, leaseID string) error
 }
 
+// LiveMediaFinalizer separates local lease cleanup from proof that upstream
+// media ended. Repeating a confirmed event must never charge usage again.
+type LiveMediaFinalizer interface {
+	LiveMediaAuthority() string
+	RejectLiveMediaKey(ctx context.Context, record *LiveCallRecord) error
+	FinishLiveMedia(ctx context.Context, record *LiveCallRecord, confirmed bool) error
+}
+
+// Only the local Key allocator sees this context; the transport receives
+// the resulting lease, not the handoff or its caller's identity.
+type liveMediaOwnerKey struct{}
+
+func WithLiveMediaKeyOwner(ctx context.Context, owner *LiveCallRecord) context.Context {
+	return context.WithValue(ctx, liveMediaOwnerKey{}, owner)
+}
+
+func LiveMediaKeyOwnerFromContext(ctx context.Context) *LiveCallRecord {
+	owner, _ := ctx.Value(liveMediaOwnerKey{}).(*LiveCallRecord)
+	return owner
+}
+
+type liveAccountRecheckKey struct{}
+
+type liveAccountRecheck func(context.Context, int64, int) error
+
+// RecheckLiveTransferAccount evaluates the request-local subscriber authority
+// after the SQL handoff has locked the relevant budgets. It must not read SQL
+// or Redis, pause renewal, or modify the transfer identity.
+func RecheckLiveTransferAccount(ctx context.Context, accountID int64, selectedMax int, requireSnapshot bool) error {
+	if check, ok := ctx.Value(liveAccountRecheckKey{}).(liveAccountRecheck); ok {
+		return check(ctx, accountID, selectedMax)
+	}
+	if requireSnapshot {
+		return ErrLiveAccountIneligible
+	}
+	return nil
+}
+
 // LiveLeaseTransferRequest carries one ordinary account/user/key reservation
-// each. RequestID fields are the exact Redis members owned by the caller; an
-// empty ID is only valid when the matching Max is 0 (the dimension is
-// unlimited and has no ordinary member to move).
+// each. RequestID identifies the ordinary Redis or SQL owner. Regional
+// accounts also transfer an in-flight identity when AccountMax is zero.
 type LiveLeaseTransferRequest struct {
 	AccountID        int64
 	AccountMax       int
@@ -132,9 +171,8 @@ type LiveLeaseTransferRequest struct {
 	APIKeyMax        int
 	KeyRequestID     string
 	LeaseID          string
-	// ReplacedAccountID is the account whose Live member is replaced when an
-	// already-held joint Key/user lease migrates to a new account after a
-	// retryable SDP failure. Zero means no previous account member is held.
+	// ReplacedAccountID is the previous owner, including after account-only
+	// release. Only the initial handoff has no predecessor.
 	ReplacedAccountID int64
 }
 
@@ -143,7 +181,9 @@ type LiveLeaseTransferRequest struct {
 // operation, so no user/account/key dimension is counted twice and a missing
 // source fails closed.
 type LiveLeaseTransferCache interface {
-	AcquireLiveLeaseTransferring(ctx context.Context, request LiveLeaseTransferRequest) (bool, error)
+	// beforeMove stops ordinary Key renewal only after account eligibility is
+	// established, before the transfer can remove any source member. It may be nil.
+	AcquireLiveLeaseTransferring(ctx context.Context, request LiveLeaseTransferRequest, beforeMove func()) (bool, error)
 	// MigrateLiveLeaseAccount keeps an existing joint Key/user Live lease and
 	// atomically replaces its account member with the new ordinary account
 	// reservation. The Key and user members are never released or re-queued.

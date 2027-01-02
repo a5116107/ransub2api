@@ -19,13 +19,9 @@ import (
 // was handed to HTTP. In particular, a missing trace is NOT proof of no write.
 // Keep evidence across all redirects/connections in the first Client.Do call.
 func doWithOpenAIPreRequestRetry(client *http.Client, req *http.Request, proxyURL string, profile service.HTTPUpstreamProfile) (*http.Response, error) {
-	if req != nil {
-		if err := service.CheckHTTPUpstreamSendGuard(req.Context()); err != nil {
-			if req.Body != nil {
-				_ = req.Body.Close()
-			}
-			return nil, err
-		}
+	req, err := service.GuardHTTPUpstreamSend(req)
+	if err != nil {
+		return nil, err
 	}
 	if req == nil || req.URL == nil || req.URL.Scheme != "https" ||
 		strings.TrimSpace(proxyURL) == "" || profile != service.HTTPUpstreamProfileOpenAI ||
@@ -80,6 +76,11 @@ func doWithOpenAIPreRequestRetry(client *http.Client, req *http.Request, proxyUR
 			return nil, err
 		}
 		second.Body = body
+	}
+	// Backoff and rebuilding the body may outlive permission to send.
+	second, err = service.GuardHTTPUpstreamSend(second)
+	if err != nil {
+		return nil, err
 	}
 	// No URL, proxy credentials, account identity or request body in this marker.
 	slog.Info("openai.upstream_pre_request_retry", "attempt", 2, "reason", "tls_handshake_before_http")

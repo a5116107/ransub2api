@@ -142,6 +142,7 @@ export default {
   },
 
   adminCompliance: {
+    statusFailed: '暂时未能读取合规确认状态',
     title: '部署与运营合规确认',
     blockingNotice: '继续使用控制台前，须完成部署与运营合规确认。',
     riskNotice: '本确认用于以清晰、显著、可留痕的方式提示自部署实例的合规义务与运营风险。',

@@ -15,8 +15,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -99,6 +101,68 @@ func profitBillingScopeTestAccount(t *testing.T, id int64, model, protocol strin
 		"entries": []map[string]any{{"model": model, "protocol": protocol, "service_tier": "priority", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": covered}},
 	}
 	return account
+}
+
+type streamWaitAuthority struct {
+	service.AccountRepository
+	reads      int
+	restrictAt int
+}
+
+func (r *streamWaitAuthority) PerformancePaused(context.Context, []int64) (map[int64]bool, error) {
+	return nil, nil
+}
+func (r *streamWaitAuthority) AIOpsRuntime(_ context.Context, ids []int64) (map[int64]service.AIOpsRuntime, error) {
+	r.reads++
+	return map[int64]service.AIOpsRuntime{ids[0]: {StreamOnly: ids[0] == 1 && r.reads >= r.restrictAt}}, nil
+}
+
+type streamWaitSlots struct {
+	profitCountingConcurrencyCache
+	waits int
+}
+
+func (c *streamWaitSlots) AcquireAccountSlot(_ context.Context, id int64, _ int, _ string) (bool, error) {
+	return id == 2, nil
+}
+func (c *streamWaitSlots) IncrementAccountWaitCount(context.Context, int64, int) (bool, error) {
+	c.waits++
+	return true, nil
+}
+func (c *streamWaitSlots) DecrementAccountWaitCount(context.Context, int64) error {
+	c.waits--
+	return nil
+}
+
+func TestStreamOnlyQueueReselect(t *testing.T) {
+	for _, restrictAt := range []int{1, 3} {
+		t.Run(fmt.Sprint(restrictAt), func(t *testing.T) {
+			repo := &streamWaitAuthority{restrictAt: restrictAt}
+			slots := &streamWaitSlots{}
+			concurrency := service.ProvideConcurrencyService(slots, repo, &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}, nil)
+			defer concurrency.StopAPIKeyQueue()
+			h := &OpenAIGatewayHandler{gatewayService: &service.OpenAIGatewayService{}, concurrencyHelper: NewConcurrencyHelper(concurrency, SSEPingFormatClaude, 0)}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequestWithContext(service.WithRequestStreamMode(t.Context(), service.RequestStreamModeNonStream), http.MethodPost, "/v1/responses", nil)
+			started := false
+			selectSlot := func(id int64) (func(), openAISlotAcquireResult) {
+				selection := &service.AccountSelectionResult{Account: profitSlotTestAccount(id, 0.2), WaitPlan: &service.AccountWaitPlan{AccountID: id, MaxConcurrency: 1, MaxWaiting: 4, Timeout: time.Second}}
+				return h.acquireResponsesAccountSlot(c, nil, "", selection, false, &started, zap.NewNop())
+			}
+			release, result := selectSlot(1)
+			require.Nil(t, release)
+			require.Equal(t, openAISlotAcquireProfitVetoed, result)
+			require.False(t, c.Writer.Written())
+			require.Zero(t, slots.waits)
+			require.Equal(t, restrictAt, repo.reads)
+			release, result = selectSlot(2)
+			require.Equal(t, openAISlotAcquireOK, result)
+			require.NotNil(t, release)
+			release()
+			require.Equal(t, int64(1), slots.accountReleases.Load())
+		})
+	}
 }
 
 func TestAcquireResponsesAccountSlotBillingScope(t *testing.T) {
@@ -259,6 +323,78 @@ func TestBillingCandidateHTTPHandlersFilterBeforeSlot(t *testing.T) {
 					require.Zero(t, calls)
 					require.Empty(t, repo.initialReads)
 				}
+			})
+		}
+	}
+}
+
+// Model the regional ownership contract without masking duplicate releases.
+type regionalHandlerSlots struct {
+	profitCountingConcurrencyCache
+	attempts, misses int
+	unlimitedID      string
+}
+
+func (s *regionalHandlerSlots) TrackAccountRequest(_ context.Context, _ int64, request string, _ bool, _ func() (bool, error)) (bool, error) {
+	s.unlimitedID = request
+	return true, nil
+}
+
+func (s *regionalHandlerSlots) AcquireAccountSlot(context.Context, int64, int, string) (bool, error) {
+	s.attempts++
+	return s.attempts > s.misses, nil
+}
+
+func TestAcquireResponsesAccountSlotRegionalOwner(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, path := range []string{"eager", "fast", "queue"} {
+		for _, veto := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/veto=%t", path, veto), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					slots := &regionalHandlerSlots{}
+					gw := &service.OpenAIGatewayService{}
+					svc := service.NewConcurrencyService(slots)
+					defer svc.StopAPIKeyQueue()
+					h := &OpenAIGatewayHandler{gatewayService: gw, concurrencyHelper: NewConcurrencyHelper(svc, SSEPingFormatNone, 0)}
+					groupID := int64(50)
+					ctx, cancel := context.WithCancel(profitSlotTestContext(t, gw, groupID, false))
+					defer cancel()
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", nil)
+					account := profitSlotTestAccount(4, 0.3)
+					if veto {
+						markup := 2.0
+						account.GroupRateMultiplier = &markup
+					}
+					selection := &service.AccountSelectionResult{Account: account, WaitPlan: &service.AccountWaitPlan{
+						AccountID: account.ID, MaxConcurrency: 2, Timeout: time.Second, MaxWaiting: 2}}
+					switch path {
+					case "eager":
+						held, err := svc.AcquireAccountSlot(ctx, account.ID, 0)
+						require.NoError(t, err)
+						require.NotEmpty(t, held.RequestID)
+						selection.Acquired, selection.ReleaseFunc = true, held.ReleaseFunc
+					case "queue":
+						slots.misses = 2 // fast path and immediate wait retry
+					}
+					started := false
+					release, status := h.acquireResponsesAccountSlot(c, &groupID, "", selection, false, &started, zap.NewNop())
+					if path == "queue" {
+						require.Equal(t, 3, slots.attempts)
+					}
+					cancel()
+					synctest.Wait()
+					if veto {
+						require.Equal(t, openAISlotAcquireProfitVetoed, status)
+						require.Nil(t, release)
+					} else {
+						require.Equal(t, openAISlotAcquireOK, status)
+						require.Zero(t, slots.accountReleases.Load(), "client disconnect is not upstream completion")
+						release()
+						release()
+					}
+					require.EqualValues(t, 1, slots.accountReleases.Load())
+				})
 			})
 		}
 	}

@@ -4,6 +4,7 @@ package repository_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -1427,6 +1428,49 @@ func TestProcurementQualificationPostgresHTTPReadOnly(t *testing.T) {
 	read("pending")
 	command.Requests[0].PublicModel = command.Requests[0].Scope.Model
 	read("qualified")
+	// Verified pool evidence is per model, not a seat.
+	{
+		id := command.Requests[0].AccountID
+		poolID := bindQualificationPool(t, db, id)
+		pooled := read("qualified")
+		require.Equal(t, poolID, pooled.QualificationEvidence.ReviewedPoolID)
+		require.Equal(t, 9, pooled.Product.EvaluatedGates.PassedGates)
+		require.Equal(t, pooled.Product.EvaluatedGates.ValidUntil, pooled.QualificationEvidence.ValidUntil)
+		original := command.Requests[0]
+		command.Requests[0].Scope.Model, command.Requests[0].PublicModel = "gpt-6-sol", "gpt-6-sol"
+		require.Equal(t, "model_scope_not_declared", read("blocked").SourceObservation.Reason)
+		// Declare a second model on the same supplier group, but do not give it
+		// the first model's fingerprint, availability, price coverage or cache.
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe,data,rate_applicability,entries,1}',
+ (extra#>'{upstream_billing_probe,data,rate_applicability,entries,0}')||'{"model":"gpt-6-sol"}'::jsonb) WHERE id=$1`, id)
+		require.NoError(t, err)
+		other := read("pending")
+		require.Equal(t, poolID, other.QualificationEvidence.ReviewedPoolID)
+		require.Contains(t, other.QualificationEvidence.UnmetGates, "model_behavior")
+		require.Contains(t, other.QualificationEvidence.UnmetGates, "cache")
+		command.Requests[0] = original
+		read("qualified")
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET rate_limit_reset_at=now()+interval '5 minutes' WHERE id=$1`, id)
+		require.NoError(t, err)
+		require.Equal(t, "account_rate_limited", read("blocked").Product.AccountControls.Reason)
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET rate_limit_reset_at=NULL WHERE id=$1`, id)
+		require.NoError(t, err)
+		read("qualified")
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_pool_concurrency}','2.0') WHERE id=$1`, id)
+		require.NoError(t, err)
+		require.Zero(t, read("blocked").QualificationEvidence.ReviewedPoolID)
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_pool_concurrency}','2') WHERE id=$1`, id)
+		require.NoError(t, err)
+		read("qualified")
+		_, err = db.ExecContext(ctx, `UPDATE upstream_pools SET config=jsonb_set(config,'{lines}',(config->'lines')||(config->'lines')) WHERE id=$1`, poolID)
+		require.NoError(t, err)
+		require.Equal(t, "shared_capacity_unavailable", read("blocked").Product.AccountControls.Reason)
+		var used int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT primary_used FROM regional_slot_budgets WHERE kind='upstream_pool' AND resource_id=$1`, poolID).Scan(&used))
+		require.Equal(t, 2, used)
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=(extra-'upstream_pool_id'-'upstream_pool_concurrency')#-'{upstream_billing_probe,data,rate_applicability,entries,1}' WHERE id=$1`, id)
+		require.NoError(t, err)
+	}
 	// A writer during price loading affects only the next read, never the
 	// already frozen evidence/product authority of this projection.
 	repo := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db))
@@ -1455,4 +1499,50 @@ func TestProcurementQualificationPostgresHTTPReadOnly(t *testing.T) {
 	var members int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM account_groups WHERE group_id=$1`, *command.ProductGroupID).Scan(&members))
 	require.Zero(t, members, "qualification does not create product members")
+}
+
+func bindQualificationPool(t *testing.T, db *sql.DB, id int64) int64 {
+	t.Helper()
+	ctx := t.Context()
+	const poolID int64 = 9007199254740993
+	_, err := db.ExecContext(ctx, `INSERT INTO upstream_pools(id,name,config) VALUES($1,'qualification pool',
+ jsonb_build_object('concurrency',2,'lines',jsonb_build_array(jsonb_build_object('account_id',$2::bigint))))`, poolID, id)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM regional_slot_budgets WHERE kind='upstream_pool' AND resource_id=$1`, poolID)
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM upstream_pools WHERE id=$1`, poolID)
+	})
+	_, err = db.ExecContext(ctx, `INSERT INTO regional_slot_budgets(kind,resource_id,primary_used) VALUES('upstream_pool',$1,2)`, poolID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=extra||jsonb_build_object('upstream_pool_id',$2::bigint,'upstream_pool_concurrency',2) WHERE id=$1`, id, poolID)
+	require.NoError(t, err)
+	return poolID
+}
+
+func TestProcurementPoolPreviewCannotAuthorizeMembership(t *testing.T) {
+	f := newAutomaticMembershipFixture(t)
+	ctx := t.Context()
+	poolID := bindQualificationPool(t, f.db, f.account)
+	catalog := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(f.db))
+	// A direct read passes before AND after the existing membership is withdrawn.
+	// Neither the saved review nor a later maintenance tick may consume it.
+	for _, expected := range []int{1, 0} {
+		preview, err := catalog.PreviewProcurementClassification(ctx, f.command, f.channels.ProcurementComponentPrice)
+		require.NoError(t, err)
+		require.Len(t, preview.Results, 1)
+		require.Equal(t, "qualified", preview.Results[0].Qualification)
+		require.Equal(t, poolID, preview.Results[0].QualificationEvidence.ReviewedPoolID)
+		require.EqualValues(t, expected, f.state(t).CurrentOwned)
+		saved, err := f.repo.PreviewProcurementManagement(ctx, f.group, nil, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: f.channels.ProcurementComponentPrice})
+		require.NoError(t, err)
+		require.Len(t, saved.Reconciliation.Changes, 1)
+		checks := saved.Reconciliation.Changes[0].Checks
+		require.Len(t, checks, 1)
+		require.Equal(t, "blocked", checks[0].Review.Qualification)
+		require.Zero(t, checks[0].Review.QualificationEvidence.ReviewedPoolID)
+		require.Equal(t, "shared_capacity_unavailable", checks[0].Review.Product.AccountControls.Reason)
+		require.NoError(t, f.channels.ReconcileProcurementMemberships(ctx))
+		require.Zero(t, f.state(t).CurrentOwned)
+		require.EqualValues(t, 3, f.sends.Load())
+	}
 }

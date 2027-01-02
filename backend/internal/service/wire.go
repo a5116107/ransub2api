@@ -22,6 +22,15 @@ import (
 	"go.uber.org/zap"
 )
 
+// ProvideSupportTicketService builds the ticket service with its image
+// attachment store rooted at the configured directory (#1418).
+func ProvideSupportTicketService(repo SupportTicketRepository, settings *SettingService, cfg *config.Config, review *SupportTicketAIReviewService) *SupportTicketService {
+	svc := NewSupportTicketService(repo, settings)
+	svc.SetAttachmentStore(NewSupportTicketAttachmentStore(ResolveSupportTicketAttachmentsDir(cfg)))
+	svc.SetAIReviewHook(review)
+	return svc
+}
+
 func ProvideGrokOAuthService(proxyRepo ProxyRepository, oauthClient GrokOAuthClient, cfg *config.Config, redisClient *redis.Client) *GrokOAuthService {
 	svc := NewGrokOAuthService(proxyRepo, oauthClient, cfg)
 	// wire.go is depguard-exempt for redis; construct the Redis session store here.
@@ -560,7 +569,7 @@ func ProvideConcurrencyService(cache ConcurrencyCache, accountRepo AccountReposi
 		svc.performancePauses = localPerformancePauseReader{reader: snapshot.localSnapshotReader}
 	}
 	if runtime, ok := cache.(interface{ RunRegionalRuntime(context.Context) }); ok {
-		go runtime.RunRegionalRuntime(svc.apiKeyQueueStopContext())
+		svc.apiKeyQueueStop.startWorker(runtime.RunRegionalRuntime)
 	}
 	// This scans shared expired-slot indexes, not this process's live requests.
 	// Keep request leases and regional runtime active on every role; let full
@@ -1236,7 +1245,8 @@ var ProviderSet = wire.NewSet(
 	ProvideChannelMonitorV2Aggregator,
 	ProvideChannelMonitorV3Service,
 	ProvideChannelMonitorV3Prober,
-	NewSupportTicketService,
+	ProvideSupportTicketService,
+	NewSupportTicketAIReviewService,
 	NewChannelMonitorRequestTemplateService,
 	ProvideUserPlatformQuotaUsageFlusher,
 	NewUsageBillingLaneCombiner,
@@ -1282,6 +1292,21 @@ func (r *durableUsageBillingLanes) DeferUsageBillingCache(ctx context.Context, k
 		DeferUsageBillingCache(context.Context, UsageBillingEventKey) error
 	}); ok {
 		return retry.DeferUsageBillingCache(ctx, key)
+	}
+	return nil
+}
+
+// Direct cache receipts belong to the physical repository, not the billing lanes.
+func (r *durableUsageBillingLanes) ClaimDirectBalanceCache(ctx context.Context, limit int) ([]DirectBalanceCacheReceipt, error) {
+	if receipts, ok := r.DurableUsageBillingRepository.(directBalanceCacheRepository); ok {
+		return receipts.ClaimDirectBalanceCache(ctx, limit)
+	}
+	return nil, nil
+}
+
+func (r *durableUsageBillingLanes) AcknowledgeDirectBalanceCache(ctx context.Context, usageLogIDs ...int64) error {
+	if receipts, ok := r.DurableUsageBillingRepository.(directBalanceCacheRepository); ok {
+		return receipts.AcknowledgeDirectBalanceCache(ctx, usageLogIDs...)
 	}
 	return nil
 }

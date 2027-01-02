@@ -242,6 +242,10 @@ type PerformancePauseReader interface {
 type localPerformancePauseReader struct{ reader LocalSchedulerSnapshotReader }
 
 func (r localPerformancePauseReader) PerformancePaused(ctx context.Context, ids []int64) (map[int64]bool, error) {
+	return r.blocked(ctx, ids, nil)
+}
+
+func (r localPerformancePauseReader) blocked(ctx context.Context, ids []int64, finite *bool) (map[int64]bool, error) {
 	details, ok := r.reader.(LocalSchedulerDetailReader)
 	if !ok {
 		return nil, ErrLocalSchedulerSnapshotUnavailable
@@ -253,7 +257,10 @@ func (r localPerformancePauseReader) PerformancePaused(ctx context.Context, ids 
 	paused := make(map[int64]bool, len(ids))
 	for _, id := range ids {
 		a := accounts[id]
-		paused[id] = a == nil || !a.IsSchedulable()
+		if a != nil && !AccountEligibleForRequestStreamMode(a, RequestStreamModeFromContext(ctx)) {
+			return nil, streamOnlyChanged(id)
+		}
+		paused[id] = a == nil || a.ID != id || !a.IsSchedulable() || (finite != nil && (a.Concurrency > 0) != *finite)
 	}
 	return paused, nil
 }

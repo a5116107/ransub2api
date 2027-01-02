@@ -23,11 +23,15 @@ func (s *billingCacheMissStub) GetUserBalance(ctx context.Context, userID int64)
 }
 
 func (s *billingCacheMissStub) SetUserBalance(ctx context.Context, userID int64, balance float64) error {
-	s.setBalanceCalls.Add(1)
-	return nil
+	panic("unfenced balance writes are not a refill")
 }
 
-func (s *billingCacheMissStub) DeductUserBalance(ctx context.Context, userID int64, amount float64) error {
+func (s *billingCacheMissStub) StartBalanceRefill(context.Context, int64) (string, error) {
+	return "test-permit", nil
+}
+
+func (s *billingCacheMissStub) RefillUserBalance(context.Context, int64, string, float64) error {
+	s.setBalanceCalls.Add(1)
 	return nil
 }
 

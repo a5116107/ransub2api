@@ -234,7 +234,7 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 					pricing, nil, billingCache, nil, transport, deferred, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, limits)
 				var gemini *service.GeminiMessagesCompatService
 				if tc.platform == service.PlatformGemini {
-					gemini = service.NewGeminiMessagesCompatService(accounts, groups, sticky, snapshot, nil, nil, transport, nil, cfg)
+					gemini = service.NewGeminiMessagesCompatService(accounts, groups, sticky, snapshot, nil, nil, transport, nil, concurrency, cfg)
 				}
 				h := handler.NewGatewayHandler(v, nil, gemini, nil, nil, concurrency, billingCache, nil, keySvc, nil, nil, nil, nil, cfg, nil)
 				switch {

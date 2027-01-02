@@ -404,6 +404,9 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	if account == nil {
 		return "account_nil"
 	}
+	if !AccountEligibleForRequestStreamMode(account, RequestStreamModeFromContext(ctx)) {
+		return "stream_only"
+	}
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return "group_membership_changed"
 	}
@@ -965,13 +968,13 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 
 	// 3. 按优先级 + LRU 选择最佳账号
 	// Select by priority + LRU
-	selected, compactBlocked, filterStats := s.selectBestAccount(ctx, groupID, platform, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
-
-	if selected == nil {
-		return nil, false, noAvailableOpenAISelectionError(requestedModel, compactBlocked, filterStats.summary(""))
-	}
-
-	hydrated, err := s.hydrateSelectedAccount(ctx, selected, groupID)
+	hydrated, err := selectWithStreamFallback(ctx, excludedIDs, func(skip map[int64]struct{}) (*Account, error) {
+		selected, compactBlocked, filterStats := s.selectBestAccount(ctx, groupID, platform, accounts, requestedModel, skip, requireCompact, requiredCapability, preferLowUpstreamRate)
+		if selected == nil {
+			return nil, noAvailableOpenAISelectionError(requestedModel, compactBlocked, filterStats.summary(""))
+		}
+		return s.hydrateSelectedAccount(ctx, selected, groupID)
+	})
 	if err != nil {
 		return nil, false, err
 	}
@@ -980,7 +983,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 	// 终检否决的账号不得成为新的粘性目标；无门保持既有 eager 绑定与 TTL）
 	// Set sticky session binding (deferred until terminal admission under a profit gate)
 	if sessionHash != "" && !gatewayProfitControlGateActive(ctx) && openAIStickyBindingSnapshotFromContext(ctx, groupID, sessionHash) == nil {
-		_ = s.setStickySessionAccountID(ctx, groupID, sessionHash, selected.ID, openaiStickySessionTTL)
+		_ = s.setStickySessionAccountID(ctx, groupID, sessionHash, hydrated.ID, openaiStickySessionTTL)
 	}
 
 	return hydrated, false, nil
@@ -1216,6 +1219,12 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, useUpstreamTokenCost bool, stickyBindingAllowed ...func(*Account) bool) (*AccountSelectionResult, error) {
+	return selectWithStreamFallback(ctx, excludedIDs, func(skip map[int64]struct{}) (*AccountSelectionResult, error) {
+		return s.selectWithLoadAwarenessOnce(ctx, groupID, platform, sessionHash, requestedModel, skip, requireCompact, requiredCapability, useUpstreamTokenCost, stickyBindingAllowed...)
+	})
+}
+
+func (s *OpenAIGatewayService) selectWithLoadAwarenessOnce(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, useUpstreamTokenCost bool, stickyBindingAllowed ...func(*Account) bool) (*AccountSelectionResult, error) {
 	ctx = s.withOAuth429Routing(ctx, requestedModel, requireCompact)
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
@@ -1744,7 +1753,12 @@ func (s *OpenAIGatewayService) tryAcquireAccountSlot(ctx context.Context, accoun
 	if s.concurrencyService == nil {
 		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
 	}
-	return s.concurrencyService.AcquireAccountSlot(ctx, accountID, maxConcurrency)
+	result, err := s.concurrencyService.AcquireAccountSlot(ctx, accountID, maxConcurrency)
+	// A load probe can keep looking. A queued handler receives the typed error directly.
+	if IsStreamOnlyChange(err) {
+		return &AcquireResult{}, nil
+	}
+	return result, err
 }
 
 func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccount(ctx context.Context, account *Account, groupID *int64, platform string, requestedModel string, requireCompact bool, requiredCapability OpenAIEndpointCapability, ticketCompactOverride ...bool) *Account {
@@ -1984,6 +1998,9 @@ func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, accou
 	hydrated, err := load(ctx, account)
 	if err != nil {
 		return nil, err
+	}
+	if hydrated != nil && !AccountEligibleForRequestStreamMode(hydrated, RequestStreamModeFromContext(ctx)) {
+		return nil, streamOnlyChanged(account.ID)
 	}
 	if !accountAllowedForSelection(ctx, s.cfg, groupID, hydrated) {
 		return nil, ErrNoAvailableAccounts

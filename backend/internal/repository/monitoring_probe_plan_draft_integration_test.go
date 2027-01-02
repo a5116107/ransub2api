@@ -3,7 +3,10 @@
 package repository_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,14 +15,90 @@ import (
 	"testing"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+// Use registered routes and isolated sessions for preview, apply and pool reads.
+// Login and setup share the caller's deadline with the workbench requests.
+func workbenchRoleSessions(ctx context.Context, t *testing.T, db *sql.DB, client *dbent.Client) (func(*handler.AdminHandlers) *gin.Engine, map[string]string) {
+	t.Helper()
+	cfg := &config.Config{JWT: config.JWTConfig{Secret: rand.Text(), ExpireHour: 1, RefreshTokenExpireDays: 1}}
+	users := repository.NewUserRepository(client, db)
+	userService := service.NewUserService(users, nil, nil, nil)
+	settings := service.NewSettingService(repository.NewSettingRepository(client), cfg)
+	clients, _ := repository.SharedConcurrencyRedisClients(t, 1)
+	auth := service.NewAuthService(client, users, nil, repository.NewRefreshTokenCache(clients[0]), cfg, settings, nil, nil, nil, nil, nil, nil, nil)
+	login := handler.NewAuthHandler(cfg, auth, userService, settings, nil, nil, nil, nil)
+	audit := middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() })
+	adminAuth := middleware.NewAdminAuthMiddleware(auth, userService, settings, nil)
+	newAdminRouter := func(h *handler.AdminHandlers) *gin.Engine {
+		h.Compliance = admin.NewComplianceHandler(settings)
+		router := gin.New()
+		routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: h}, adminAuth, audit, nil, settings, nil)
+		return router
+	}
+	router := newAdminRouter(&handler.AdminHandlers{Account: &admin.AccountHandler{}})
+	routes.RegisterAuthRoutes(router.Group("/api/v1"), &handler.Handlers{Auth: login}, middleware.NewJWTAuthMiddleware(auth, userService, settings, nil), audit, clients[0], settings, nil)
+	tokens := map[string]string{}
+	call := func(method, path, role string, payload any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		var body bytes.Buffer
+		if payload != nil {
+			require.NoError(t, json.NewEncoder(&body).Encode(payload))
+		}
+		req := httptest.NewRequestWithContext(ctx, method, "/api/v1/"+path, &body)
+		req.Header.Set("Content-Type", "application/json")
+		if role != "" {
+			req.Header.Set("Authorization", "Bearer "+tokens[role])
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, status, w.Code, "%s %s %s", role, method, path)
+		return w
+	}
+	for _, role := range []string{service.RoleAdmin, service.RoleUser, service.RoleObserver} {
+		email, password := "monitor-"+role+"@test.invalid", rand.Text()
+		hash, err := auth.HashPassword(password)
+		require.NoError(t, err)
+		var id int64
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role) VALUES($1,$2,$3) RETURNING id`, email, hash, role).Scan(&id))
+		w := call(http.MethodPost, "auth/login", "", handler.LoginRequest{Email: email, Password: password}, http.StatusOK)
+		var response struct {
+			Data handler.AuthResponse `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		require.NotNil(t, response.Data.User)
+		require.Equal(t, id, response.Data.User.ID)
+		require.Equal(t, role, response.Data.User.Role)
+		require.NotEmpty(t, response.Data.AccessToken)
+		require.NotEmpty(t, response.Data.RefreshToken, "unexpected access-only fallback")
+		tokens[role] = response.Data.AccessToken
+		me := call(http.MethodGet, "auth/me", role, nil, http.StatusOK)
+		var profile struct {
+			Data struct {
+				ID   int64  `json:"id"`
+				Role string `json:"role"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(me.Body.Bytes(), &profile))
+		require.Equal(t, id, profile.Data.ID)
+		require.Equal(t, role, profile.Data.Role)
+	}
+	// The disposable admin must pass the same first-use check as the browser.
+	locked := call(http.MethodGet, "admin/accounts/upstream-pools", service.RoleAdmin, nil, http.StatusLocked)
+	require.Contains(t, locked.Body.String(), "ADMIN_COMPLIANCE_ACK_REQUIRED")
+	call(http.MethodPost, "admin/compliance/accept", service.RoleAdmin, admin.AcceptAdminComplianceRequest{Language: "zh", Phrase: service.AdminComplianceAckPhraseZH}, http.StatusOK)
+	return newAdminRouter, tokens
+}
 
 func TestMonitoringProbePlanDraftHTTPPostgres(t *testing.T) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
@@ -35,22 +114,8 @@ func TestMonitoringProbePlanDraftHTTPPostgres(t *testing.T) {
 	probe.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
 	h := &admin.AccountHandler{}
 	h.SetUpstreamBillingProbeService(probe)
-	users := repository.NewUserRepository(client, db)
-	auth := service.NewAuthService(client, users, nil, nil, &config.Config{JWT: config.JWTConfig{Secret: "draft-budget-fixture", ExpireHour: 1}}, nil, nil, nil, nil, nil, nil, nil, nil)
-	tokens := map[string]string{}
-	for _, role := range []string{"admin", "user", "observer"} {
-		var id int64
-		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role) VALUES($1,'fixture',$2) RETURNING id`, "draft-budget-"+role+"@test.invalid", role).Scan(&id))
-		user, err := users.GetByID(ctx, id)
-		require.NoError(t, err)
-		tokens[role], err = auth.GenerateToken(ctx, user)
-		require.NoError(t, err)
-	}
-	router := gin.New()
-	protected := router.Group("/api/v1/admin")
-	protected.Use(gin.HandlerFunc(middleware.NewAdminAuthMiddleware(auth, service.NewUserService(users, nil, nil, nil), nil, nil)))
-	protected.Use(h.AuthorizeObserver)
-	protected.POST("/accounts/upstream-billing-probe/budget/preview", h.PreviewMonitoringProbeCoverage)
+	newRouter, tokens := workbenchRoleSessions(ctx, t, db, client)
+	router := newRouter(&handler.AdminHandlers{Account: h})
 	run := func(role, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		w := httptest.NewRecorder()

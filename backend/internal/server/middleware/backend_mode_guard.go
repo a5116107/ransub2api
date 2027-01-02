@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net/http"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -9,7 +10,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// BackendModeUserGuard blocks non-admin users from accessing user routes when backend mode is enabled.
+// ContextKeyObserverSessionOnly limits the session refresh to login fields, not a full profile.
+const ContextKeyObserverSessionOnly = "observer_session_only"
+
+// BackendModeUserGuard restricts observers to their session and read-only own usage.
 // Must be placed AFTER JWT auth middleware so that the user role is available in context.
 func BackendModeUserGuard(settingService *service.SettingService) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -18,6 +22,11 @@ func BackendModeUserGuard(settingService *service.SettingService) gin.HandlerFun
 			return
 		}
 		role, _ := GetUserRoleFromContext(c)
+		if role == service.RoleObserver && c.Request.Method == http.MethodGet && c.FullPath() == "/api/v1/auth/me" {
+			c.Set(ContextKeyObserverSessionOnly, true)
+			c.Next()
+			return
+		}
 		if role == service.RoleAdmin || (role == service.RoleObserver && observerOwnUsageRoute(c)) {
 			c.Next()
 			return
@@ -29,7 +38,7 @@ func BackendModeUserGuard(settingService *service.SettingService) gin.HandlerFun
 
 // Grant only the read-only own-usage surface in backend mode.
 func observerOwnUsageRoute(c *gin.Context) bool {
-	if c.Request.Method != "GET" {
+	if c.Request.Method != http.MethodGet {
 		return false
 	}
 	switch c.FullPath() {

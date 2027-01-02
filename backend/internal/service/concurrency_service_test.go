@@ -225,6 +225,16 @@ func TestAcquireAccountSlot_UnlimitedConcurrency(t *testing.T) {
 	}
 }
 
+func TestAcquireAccountSlot_UnlimitedCanceled(t *testing.T) {
+	svc := NewConcurrencyService(&stubConcurrencyCacheForTest{})
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cause := errors.New("forwarding no longer active")
+	cancel(cause)
+	result, err := svc.AcquireAccountSlot(ctx, 1, 0)
+	require.ErrorIs(t, err, cause)
+	require.Nil(t, result)
+}
+
 func TestAcquireAccountSlot_CacheError(t *testing.T) {
 	cache := &stubConcurrencyCacheForTest{acquireErr: errors.New("redis down")}
 	svc := NewConcurrencyService(cache)

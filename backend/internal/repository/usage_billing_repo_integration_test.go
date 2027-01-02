@@ -15,6 +15,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -56,6 +57,78 @@ func TestSeedanceUsageBillingLostAcknowledgementReplay(t *testing.T) {
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_billing_dedup WHERE request_id=$1 AND api_key_id=$2`, command.RequestID, key.ID).Scan(&count))
 	require.InDelta(t, 9.814825, balance, 1e-8)
 	require.Equal(t, 1, count)
+}
+
+func TestWanVideoSettlementReplay(t *testing.T) {
+	ctx := t.Context()
+	db, client := newBillingAuditDatabase(t)
+	user := mustCreateUser(t, client, &service.User{Email: "wan@example.invalid", PasswordHash: "unused", Balance: 10})
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "fixture-" + uuid.NewString(), Name: "wan", Quota: 100})
+	account := mustCreateAccount(t, client, &service.Account{Name: "wan", Platform: service.PlatformQwen, Type: service.AccountTypeAPIKey})
+	rdb := testRedis(t)
+	gateway := func() *service.OpenAIGatewayService {
+		g := service.ProvideOpenAIGatewayService(service.OpenAIGatewayDependencies{Cache: NewGatewayCache(rdb), Config: &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}})
+		t.Cleanup(g.StopAsyncVideoKeyReleaseRecovery)
+		t.Cleanup(g.StopOpenAICodexTicketHarvester)
+		return g
+	}
+	status, content := gateway(), gateway()
+	task := "video_proxy_" + uuid.NewString()
+	price := 0.25
+	quote := service.GrokVideoPendingBilling{Model: "wan3.0-video", UpstreamTaskID: "wan-task", WanUnitPrice: &price, VideoResolution: "720p"}
+	require.NoError(t, status.StoreGrokVideoPendingBilling(ctx, task, user.ID, key.ID, quote))
+	snapshot, err := content.LoadGrokVideoPendingBilling(ctx, task, user.ID, key.ID)
+	require.NoError(t, err)
+	require.NotNil(t, snapshot)
+	require.Equal(t, quote.WanUnitPrice, snapshot.WanUnitPrice)
+	type outcome struct {
+		gateway *service.OpenAIGatewayService
+		won     bool
+		err     error
+	}
+	claims := make(chan outcome, 2)
+	for _, g := range []*service.OpenAIGatewayService{status, content} {
+		go func() {
+			won, err := g.ClaimGrokVideoBilling(ctx, task, user.ID, key.ID)
+			claims <- outcome{g, won, err}
+		}()
+	}
+	first, second := <-claims, <-claims
+	require.NoError(t, first.err)
+	require.NoError(t, second.err)
+	require.NotEqual(t, first.won, second.won)
+	if !first.won {
+		first, second = second, first
+	}
+	// Reconstruct a terminal poll after the first committed debit lost its acknowledgement.
+	base := 5.5 * *snapshot.WanUnitPrice
+	actual := base * 1.5
+	mode := string(service.BillingModeVideo)
+	requestID := service.StableGrokVideoBillingRequestID(task)
+	billing := NewUsageBillingRepository(client, db).(service.UsageSettlementRepository)
+	for _, apply := range []bool{true, false} {
+		if !apply {
+			require.NoError(t, first.gateway.ReleaseGrokVideoBilling(ctx, task, user.ID, key.ID))
+			won, err := second.gateway.ClaimGrokVideoBilling(ctx, task, user.ID, key.ID)
+			require.NoError(t, err)
+			require.True(t, won)
+		}
+		cmd := &service.UsageBillingCommand{RequestID: requestID, UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID,
+			Model: snapshot.Model, BalanceCost: actual, APIKeyQuotaCost: actual, RequestPayloadHash: service.HashUsageRequestPayload([]byte(task))}
+		usage := &service.UsageLog{UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID, RequestID: requestID,
+			Model: snapshot.Model, VideoCount: 1, BillingMode: &mode, TotalCost: base, ActualCost: actual, RateMultiplier: 1.5, CreatedAt: time.Now()}
+		result, err := billing.ApplyUsage(ctx, cmd, usage)
+		require.NoError(t, err)
+		require.Equal(t, apply, result.Result.Applied)
+		require.True(t, result.Settled)
+		require.Equal(t, actual, result.Event.Usage.ActualCost)
+	}
+	var balance, used float64
+	var rows int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT u.balance,k.quota_used,(SELECT count(*) FROM usage_logs WHERE api_key_id=k.id AND request_id=$2) FROM users u JOIN api_keys k ON k.user_id=u.id WHERE k.id=$1`, key.ID, requestID).Scan(&balance, &used, &rows))
+	require.Equal(t, 7.9375, balance)
+	require.Equal(t, 2.0625, used)
+	require.Equal(t, 1, rows)
 }
 
 func TestUsageBillingRepositoryApply_DeduplicatesBalanceBilling(t *testing.T) {

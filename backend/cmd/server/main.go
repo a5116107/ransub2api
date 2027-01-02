@@ -305,5 +305,4 @@ func runMainServer() {
 		log.Printf("Closing server connections: %v", err)
 	}
 	log.Println("Server exited")
-	mihomo.CloseAll()
 }

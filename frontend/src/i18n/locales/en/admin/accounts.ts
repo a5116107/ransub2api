@@ -1,5 +1,8 @@
 export default {
     accounts: {
+      streamOnly: 'Streaming requests only',
+      streamOnlyImport: 'This import cannot preset streaming only. Turn it off first, then edit the account after import.',
+      streamOnlyHint: 'Non-streaming chats will use other available accounts.',
       domesticRouteAutoSchedule: 'Automatic scheduling by domestic model route latency',
       domesticRouteAutoScheduleHint: 'Sends a short streaming request over this account’s route every hour. Upstream charges may apply. A first text under 3 seconds enables scheduling. A slower response, timeout or upstream failure pauses scheduling. Paused accounts are tested again.',
       platformSwitch: {
@@ -188,6 +191,11 @@ export default {
       crsBack: 'Back',
       editAccount: 'Edit Account',
       deleteAccount: 'Delete Account',
+      deleteFailed: 'Could not delete the account. Refresh and try again.',
+      deleteRefreshFailed: 'Deletion results are in, but the list is out of date. Refresh to see the latest status.',
+      deletePoolBound: 'Remove the account or its linked Spark account from the upstream pool first.',
+      deleteBusy: 'The account or its test plan is being updated. Try again shortly.',
+      deleteOutsideScope: 'You do not have permission to delete this account or its linked account.',
       searchAccounts: 'Search accounts...',
       notes: 'Notes',
       notesPlaceholder: 'Enter notes',

@@ -38,6 +38,7 @@ type Account struct {
 	Notes                   *string
 	Platform                string
 	Type                    string
+	StreamOnly              bool
 	Credentials             map[string]any
 	Extra                   map[string]any
 	ProxyID                 *int64
@@ -328,6 +329,15 @@ func (a *Account) schedulingBlockReasonAt(now time.Time) string {
 	if a.PerformancePaused {
 		return "performance_paused"
 	}
+	// Pool bindings cannot use independent slots. Do not turn an ineligible
+	// candidate into a sticky wait plan while shared capacity is unavailable.
+	if a.hasUpstreamPoolBinding() {
+		return "shared_capacity_unavailable"
+	}
+	return a.accountLimitsBlockReasonAt(now)
+}
+
+func (a *Account) accountLimitsBlockReasonAt(now time.Time) string {
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
 		return "account_expired"
 	}
@@ -2164,6 +2174,13 @@ func (a *Account) GetOpenAISessionID() string {
 		return ""
 	}
 	return strings.TrimSpace(a.GetExtraString("openai_session_id"))
+}
+
+// A partial, null or malformed binding is not proof of independent capacity.
+func (a *Account) hasUpstreamPoolBinding() bool {
+	_, id := a.Extra["upstream_pool_id"]
+	_, limit := a.Extra["upstream_pool_concurrency"]
+	return id || limit
 }
 
 func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapability) bool {

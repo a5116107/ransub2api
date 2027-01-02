@@ -353,6 +353,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// 判断是否真的绑定了粘性会话：有 sessionKey 且已经绑定到某个账号
 	hasBoundSession := sessionKey != "" && sessionBoundAccountID > 0
 
+	// Resolve an abandoned selection before retry and on every early return.
+	var pendingSession *service.AccountSelectionResult
+	defer func() { pendingSession.FinishSession(c.Request.Context(), false) }()
+
 	if platform == service.PlatformGemini {
 		fs := NewFailoverState(h.maxAccountSwitchesGemini, hasBoundSession)
 
@@ -361,7 +365,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		c.Request = c.Request.WithContext(h.gatewayService.WithSingleAntigravityAccountGroupProbe(c.Request.Context(), apiKey.GroupID))
 
 		for {
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
+			pendingSession.FinishSession(c.Request.Context(), false)
+			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0))
+			pendingSession = selection
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
@@ -370,7 +376,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				if h.writePinnedClaudeCodeRestriction(c, err, streamStarted) {
 					return
 				}
+				if fs.onlyAdmissionVetoes(err) {
+					markOpsRoutingCapacityLimited(c)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
+					return
+				}
 				if len(fs.FailedAccountIDs) == 0 {
+					if fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+						return
+					}
 					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, service.PlatformGemini)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -408,6 +423,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if selection.Acquired && selection.ReleaseFunc != nil {
+				selection.ReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), selection.ReleaseFunc)
+				defer selection.ReleaseFunc()
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
@@ -428,6 +447,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 			// 3. 获取账号并发槽位
 			accountReleaseFunc := selection.ReleaseFunc
+			var slotErr error
 			if !selection.Acquired {
 				if selection.WaitPlan == nil {
 					markOpsRoutingCapacityLimited(c)
@@ -461,7 +481,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 				}
 
-				accountReleaseFunc, err = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
+				accountReleaseFunc, slotErr = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
 					c,
 					account.ID,
 					selection.WaitPlan.MaxConcurrency,
@@ -469,10 +489,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqStream,
 					&streamStarted,
 				)
-				if err != nil {
-					reqLog.Warn("gateway.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				if accountReleaseFunc != nil {
+					accountReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), accountReleaseFunc)
+					defer accountReleaseFunc()
+				}
+				if slotErr != nil && !service.IsStreamOnlyChange(slotErr) {
+					reqLog.Warn("gateway.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(slotErr))
 					releaseWait()
-					h.handleConcurrencyError(c, err, "account", streamStarted)
+					h.handleConcurrencyError(c, slotErr, "account", streamStarted)
 					return
 				}
 				// Slot acquired: no longer waiting in queue.
@@ -480,13 +504,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			// 终检与准入后绑定使用选号结果携带的门（见 responses 同名注释）。
 			admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
-			latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
+			latest, vetoed, reason := h.gatewaySlotVetoLatest(admissionCtx, account, slotErr)
 			if vetoed {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
 				reqLog.Debug("gateway.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 				if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
+					if fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+						return
+					}
 					reqLog.Warn("gateway.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
 					markOpsRoutingCapacityLimited(c)
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
@@ -503,8 +531,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqLog.Warn("gateway.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				}
 			}
-			// 账号槽位/等待计数需要在超时或断开时安全回收
-			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 			// 转发请求 - 根据账号平台分流
 			var result *service.ForwardResult
@@ -529,6 +555,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			} else {
 				result, err = h.geminiCompatService.Forward(requestCtx, c, account, body)
 			}
+			selection.FinishSession(c.Request.Context(), err == nil || result != nil)
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
@@ -668,23 +695,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// 是否单账号分组在 antigravity 账号遇到 503 或模型限流预检查时才判定。
 	c.Request = c.Request.WithContext(h.gatewayService.WithSingleAntigravityAccountGroupProbe(c.Request.Context(), currentAPIKey.GroupID))
 
-	// 会话槽失败释放：failover 链上每个选中的 Anthropic OAuth 账号都注册过同一会话
-	// （checkAndRegisterSession）。若请求最终失败（转发失败/客户端中断/换号耗尽），
-	// 须立即释放本次会话注册——上游从未真正服务该会话，继续占槽会让 max_sessions
-	// 受限的账号被失败请求的 session hash 卡满整个空闲窗口，后续新会话全部被拒。
-	// 成功请求保持既有空闲超时语义（会话按最后活动时间过期）。
-	sessionSlotAccounts := make(map[int64]*service.Account)
-	upstreamServedSession := false
-	defer func() {
-		if upstreamServedSession {
-			return
-		}
-		// 客户端可能已断开、请求 ctx 已取消，用独立 ctx 执行释放
-		for _, acc := range sessionSlotAccounts {
-			h.gatewayService.ReleaseAccountSession(context.Background(), acc, sessionKey)
-		}
-	}()
-
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
 		retryWithFallback := false
@@ -703,7 +713,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				zap.Bool("has_bound_session", hasBoundSession),
 				zap.Int("failed_account_count", len(fs.FailedAccountIDs)),
 			)
+			pendingSession.FinishSession(c.Request.Context(), false)
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			pendingSession = selection
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
@@ -712,7 +724,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				if h.writePinnedClaudeCodeRestriction(c, err, streamStarted) {
 					return
 				}
+				if fs.onlyAdmissionVetoes(err) {
+					markOpsRoutingCapacityLimited(c)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
+					return
+				}
 				if len(fs.FailedAccountIDs) == 0 {
+					if fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+						return
+					}
 					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, currentAPIKey, reqModel, reqModel, platform)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -751,6 +772,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if selection.Acquired && selection.ReleaseFunc != nil {
+				selection.ReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), selection.ReleaseFunc)
+				defer selection.ReleaseFunc()
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform)
 
 			// [DEBUG-STICKY] 打印账号选择结果
@@ -781,6 +806,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 			// 3. 获取账号并发槽位
 			accountReleaseFunc := selection.ReleaseFunc
+			var slotErr error
 			if !selection.Acquired {
 				if selection.WaitPlan == nil {
 					markOpsRoutingCapacityLimited(c)
@@ -814,7 +840,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 				}
 
-				accountReleaseFunc, err = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
+				accountReleaseFunc, slotErr = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
 					c,
 					account.ID,
 					selection.WaitPlan.MaxConcurrency,
@@ -822,10 +848,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqStream,
 					&streamStarted,
 				)
-				if err != nil {
-					reqLog.Warn("gateway.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				if accountReleaseFunc != nil {
+					accountReleaseFunc = h.concurrencyHelper.wrapAccountRelease(c.Request.Context(), accountReleaseFunc)
+					defer accountReleaseFunc()
+				}
+				if slotErr != nil && !service.IsStreamOnlyChange(slotErr) {
+					reqLog.Warn("gateway.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(slotErr))
 					releaseWait()
-					h.handleConcurrencyError(c, err, "account", streamStarted)
+					h.handleConcurrencyError(c, slotErr, "account", streamStarted)
 					return
 				}
 				// Slot acquired: no longer waiting in queue.
@@ -833,28 +863,27 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			// 终检与准入后绑定使用选号结果携带的门（见 responses 同名注释）。
 			admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
-			latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
+			latest, vetoed, reason := h.gatewaySlotVetoLatest(admissionCtx, account, slotErr)
 			if vetoed {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
 				reqLog.Debug("gateway.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 				if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
+					if fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+						return
+					}
 					reqLog.Warn("gateway.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
 					markOpsRoutingCapacityLimited(c)
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
 					return
 				}
-				// 尝试被否决（从未转发），立即释放该账号的会话注册
-				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
-				delete(sessionSlotAccounts, account.ID)
 				continue
 			}
 			account = latest
 			selection.Account = latest
 			deferCacheSessionBinding := h.gatewayService.DeferNativeTextCacheSessionBinding(admissionCtx, currentAPIKey.GroupID, account)
-			// 记录本请求注册过会话槽的账号（profit 准入后账号已定）
-			sessionSlotAccounts[account.ID] = account
 			// 缓存产品的原生文本流须完整成功后再改绑；其他等待路径保持原
 			// eager/准入后绑定，已抢槽且无门的路径仍由选号内部绑定。
 			if (selection.ProfitGateActive() || !selection.Acquired) && !deferCacheSessionBinding {
@@ -862,8 +891,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqLog.Warn("gateway.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				}
 			}
-			// 账号槽位/等待计数需要在超时或断开时安全回收
-			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 			// ===== 用户消息串行队列 START =====
 			var queueRelease func()
@@ -979,6 +1006,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			} else {
 				result, err = h.gatewayService.Forward(requestCtx, c, account, attemptParsedReq)
 			}
+			selection.FinishSession(c.Request.Context(), err == nil || result != nil)
 
 			if probeResponse != nil {
 				c.Writer = probeResponse.ResponseWriter
@@ -1126,11 +1154,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						currentSubscription = nil
 						fallbackUsed = true
 						retryWithFallback = true
-						// 原分组账号已确定性失败（prompt too long），先释放其会话注册再走兜底分组
-						for _, acc := range sessionSlotAccounts {
-							h.gatewayService.ReleaseAccountSession(context.Background(), acc, sessionKey)
-						}
-						sessionSlotAccounts = make(map[int64]*service.Account)
 						break
 					}
 					_ = h.antigravityGatewayService.WriteMappedClaudeError(c, account, promptTooLongErr.StatusCode, promptTooLongErr.RequestID, promptTooLongErr.Body)
@@ -1150,9 +1173,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
 					case FailoverContinue:
-						// 本次尝试已确定性失败，立即释放该账号的会话注册
-						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
-						delete(sessionSlotAccounts, account.ID)
 						c.Request = c.Request.WithContext(service.WithLineFailoverPreviousAccount(c.Request.Context(), account.ID))
 						continue
 					case FailoverExhausted:
@@ -1192,8 +1212,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 不会走到这里重复计费。
 				if result != nil {
 					submitForwardUsage(result)
-					// 上游已接受并计量本次会话（流中断），会话槽保持既有语义
-					upstreamServedSession = true
 				}
 				return
 			}
@@ -1231,8 +1249,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 
 			submitForwardUsage(result)
-			// 转发成功，会话槽保持既有空闲超时语义
-			upstreamServedSession = true
 			return
 		}
 		if !retryWithFallback {
@@ -1988,6 +2004,7 @@ func (h *GatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotT
 }
 
 func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, platform string, streamStarted bool) {
+	copyFailoverRetryAfter(c, failoverErr.ResponseHeaders)
 	if failoverErr.Reason == service.UpstreamKeyAdmissionReason {
 		h.handleStreamingAwareErrorWithCode(c, http.StatusServiceUnavailable, "server_error", string(service.UpstreamKeyAdmissionReason), "No shared upstream Key capacity is available", streamStarted)
 		return
@@ -2343,8 +2360,6 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	if err := h.gatewayService.ForwardCountTokens(c.Request.Context(), c, account, parsedReq); err != nil {
 		reqLog.Error("gateway.count_tokens_forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		// 错误响应已在 ForwardCountTokens 中处理
-		// 上游未服务该会话，立即释放选号时注册的会话槽（客户端可能已断开，用独立 ctx）
-		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 		return
 	}
 }

@@ -862,7 +862,7 @@ func (s *AccountTestService) fetchUpstreamModelListRequest(ctx context.Context, 
 		return models, body, nil, err
 	}
 	if account.IsExcelBPSEnabled() && s.openaiGatewayService != nil {
-		response, err := s.openaiGatewayService.FetchOpenAIModelsList(ctx, account)
+		response, err := s.openaiGatewayService.fetchExcelBPSAccountModelsWithPolicy(ctx, account, openAIModelsReadSync)
 		if err != nil {
 			return nil, nil, nil, newUpstreamModelSyncUpstreamError("Excel BPS model discovery failed", err)
 		}

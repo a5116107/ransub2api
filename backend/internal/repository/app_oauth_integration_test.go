@@ -154,6 +154,37 @@ func TestAppOAuthPostgres(t *testing.T) {
 	_, err = s.Token(ctx, "first", secret, form, false)
 	require.Error(t, err)
 	access := appString(t, results[0], "access_token")
+	t.Run("browser gateway grants rotate with their session", func(t *testing.T) {
+		const origin = "https://app.example"
+		t.Setenv("SUB2API_BROWSER_ORIGIN", origin)
+		t.Setenv("SUB2API_BROWSER_CLIENT_ID", "first")
+		code := issue(true, false)
+		code.Set("browser_origin", origin)
+		t.Setenv("SUB2API_BROWSER_CLIENT_ID", "second")
+		_, e := s.Token(ctx, "first", secret, code, false)
+		require.EqualError(t, e, "invalid_client")
+		t.Setenv("SUB2API_BROWSER_CLIENT_ID", "first")
+		pair, e := s.Token(ctx, "first", secret, code, false)
+		require.NoError(t, e)
+		browser := appString(t, pair, "browser_token")
+		_, e = s.AuthenticateGateway(ctx, browser, origin)
+		require.NoError(t, e)
+		_, e = s.Authenticate(ctx, browser)
+		require.Error(t, e)
+		_, e = s.AuthenticateGateway(ctx, browser, "https://other.example")
+		require.Error(t, e)
+		refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {appString(t, pair, "refresh_token")}, "browser_origin": {origin}}
+		next, e := s.Token(ctx, "first", secret, refresh, false)
+		require.NoError(t, e)
+		_, e = s.AuthenticateGateway(ctx, browser, origin)
+		require.Error(t, e)
+		_, e = s.AuthenticateGateway(ctx, appString(t, next, "browser_token"), origin)
+		require.NoError(t, e)
+		_, e = s.Token(ctx, "first", secret, url.Values{"token": {appString(t, next, "access_token")}}, true)
+		require.NoError(t, e)
+		_, e = s.AuthenticateGateway(ctx, appString(t, next, "browser_token"), origin)
+		require.Error(t, e)
+	})
 	t.Run("icon changes preserve consent and pending exchanges", func(t *testing.T) {
 		before, e := s.Authenticate(ctx, access)
 		require.NoError(t, e)
@@ -244,6 +275,26 @@ func TestAppOAuthPostgres(t *testing.T) {
 		require.Contains(t, me.Body.String(), `"client_id":"first"`)
 		require.NotContains(t, me.Body.String(), "app:")
 		require.NotContains(t, me.Body.String(), secret)
+
+		t.Run("browser exchange", func(t *testing.T) {
+			const origin = "https://app.example"
+			code := issue(true, false)
+			code.Set("browser_origin", origin)
+			t.Setenv("SUB2API_BROWSER_ORIGIN", "")
+			t.Setenv("SUB2API_BROWSER_CLIENT_ID", "first")
+			call("POST", "app-oauth/token", secret, code.Encode(), 401)
+			t.Setenv("SUB2API_BROWSER_ORIGIN", origin)
+			response := call("POST", "app-oauth/token", secret, code.Encode(), 200)
+			var pair map[string]any
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &pair))
+			browser := appString(t, pair, "browser_token")
+			call("GET", "app-oauth/me", browser, "", 401)
+			refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {appString(t, pair, "refresh_token")}}
+			response = call("POST", "app-oauth/token", secret, refresh.Encode(), 200)
+			require.NotContains(t, response.Body.String(), "browser_token")
+			_, e := s.AuthenticateGateway(ctx, browser, origin)
+			require.EqualError(t, e, "invalid_token")
+		})
 
 		// Drive a separate, profile-only grant entirely through the HTTP handlers.
 		clientID = "http-profile"
@@ -403,6 +454,84 @@ func TestAppOAuthPostgres(t *testing.T) {
 	require.EqualError(t, s.Revoke(ctx, uid+1, "", grantID), "invalid_grant")
 	require.EqualError(t, s.Revoke(ctx, 0, "second", grantID), "invalid_grant")
 	pending := issue(true, false)
+	t.Run("browser gateway rechecks queue ownership", func(t *testing.T) {
+		const origin = "https://app.example"
+		t.Setenv("SUB2API_BROWSER_ORIGIN", origin)
+		t.Setenv("SUB2API_BROWSER_CLIENT_ID", "first")
+		code := issue(true, false)
+		code.Set("browser_origin", origin)
+		pair, e := s.Token(ctx, "first", secret, code, false)
+		require.NoError(t, e)
+		browser := appString(t, pair, "browser_token")
+		_, e = conn.Exec(`UPDATE api_keys SET concurrency_limit=1 WHERE id=$1`, p.Key.ID)
+		require.NoError(t, e)
+		router := gin.New()
+		router.Use(middleware.CORS(config.CORSConfig{}), gin.HandlerFunc(middleware.ProvideVideoAwareKeyAuth(keys, nil, cfg, repository.NewVideoPrechargeRepository(conn))))
+		router.GET("/v1/models", func(c *gin.Context) {
+			groups, err := middleware.RefreshModelListingGroups(c)
+			require.NoError(t, err)
+			require.Len(t, groups, 1)
+			require.Equal(t, p.Key.ID, groups[0].ID)
+			c.Status(204)
+		})
+		videoHandler := func(c *gin.Context) {
+			key, ok := middleware.GetAPIKeyFromContext(c)
+			require.True(t, ok)
+			require.Equal(t, service.PlatformQwen, key.Group.Platform)
+			_, listing := middleware.GetModelListingGroups(c)
+			require.False(t, listing, "video reads still require normal billing and task ownership")
+			c.Status(204)
+		}
+		router.GET("/v1/videos/:request_id", videoHandler)
+		router.GET("/v1/videos/:request_id/content", videoHandler)
+		router.POST("/v1/chat/completions", func(c *gin.Context) {
+			queue := service.NewConcurrencyService(nil)
+			defer queue.StopAPIKeyQueue()
+			limit, ok, err := queue.RevalidateAPIKeyQueueTurn(c.Request.Context())
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, 1, limit)
+			_, err = s.Token(ctx, "first", secret, url.Values{"token": {appString(t, pair, "access_token")}}, true)
+			require.NoError(t, err)
+			_, ok, err = queue.RevalidateAPIKeyQueueTurn(c.Request.Context())
+			require.True(t, ok)
+			require.Error(t, err)
+			c.Status(204)
+		})
+		call := func(t *testing.T, method, path, from, model string, status int) {
+			t.Helper()
+			req := httptest.NewRequest(method, path, strings.NewReader(`{"model":"`+model+`"}`))
+			req.Header.Set("Authorization", "Bearer "+browser)
+			req.Header.Set("Origin", from)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, status, w.Code, path)
+			if status == 204 {
+				require.Equal(t, origin, w.Header().Get("Access-Control-Allow-Origin"))
+				require.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"))
+			}
+		}
+		call(t, "GET", "/v1/models", "", "", 401)
+		call(t, "GET", "/v1/models", "https://other.example", "", 401)
+		call(t, "GET", "/v1/models", origin, "", 204)
+		call(t, "GET", "/v1/videos/panel", origin, "", 403)
+		const task = "/v1/videos/video_proxy_40c2e3ad-221b-403d-a201-9ad631466efd"
+		call(t, "GET", task, origin, "", 404)
+		t.Run("Qwen uses the media owner lookup", func(t *testing.T) {
+			_, err := conn.Exec(`UPDATE groups SET platform=$1 WHERE id=$2`, service.PlatformQwen, group)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, err := conn.Exec(`UPDATE groups SET platform=$1 WHERE id=$2`, service.PlatformOpenAI, group)
+				require.NoError(t, err)
+			})
+			call(t, "GET", task, origin, "", 204)
+			call(t, "GET", task+"/content", origin, "", 204)
+		})
+		call(t, "POST", "/v1/chat/completions", origin, "other", 403)
+		call(t, "POST", "/v1/chat/completions", origin, "test", 204)
+		call(t, "GET", "/v1/models", origin, "", 401)
+	})
 	t.Run("queued request checks revocation", func(t *testing.T) {
 		_, e := conn.Exec(`UPDATE api_keys SET concurrency_limit=1 WHERE id=$1`, p.Key.ID)
 		require.NoError(t, e)
@@ -673,6 +802,14 @@ func TestAppOAuthSiteIsolation(t *testing.T) {
 	form := url.Values{"grant_type": {"authorization_code"}, "code": {parsed.Query().Get("code")}, "redirect_uri": {req.Redirect}, "code_verifier": {verifier}}
 	_, err = s.Token(main, a.ClientID, secret, form, false)
 	require.EqualError(t, err, "invalid_client")
+	t.Run("browser requires both model scopes", func(t *testing.T) {
+		t.Setenv("SUB2API_BROWSER_CLIENT_ID", a.ClientID)
+		t.Setenv("SUB2API_BROWSER_ORIGIN", "https://app.example")
+		form.Set("browser_origin", "https://app.example")
+		defer form.Del("browser_origin")
+		_, e := s.Token(sub, a.ClientID, secret, form, false)
+		require.EqualError(t, e, "invalid_scope")
+	})
 	tokens, err := s.Token(sub, a.ClientID, secret, form, false)
 	require.NoError(t, err)
 	token := appString(t, tokens, "access_token")
@@ -703,6 +840,72 @@ func TestAppOAuthSiteIsolation(t *testing.T) {
 	}
 	invoke("main.example", 401)
 	invoke("sale.example", 204)
+	t.Run("browser directory stays on the original sale", func(t *testing.T) {
+		const origin = "https://app.example"
+		app := a
+		app.ClientID = "canvas"
+		app.Allowed = []string{"models:read", "inference:invoke"}
+		t.Setenv("SUB2API_BROWSER_CLIENT_ID", app.ClientID)
+		t.Setenv("SUB2API_BROWSER_ORIGIN", origin)
+		secret, err := s.Save(sub, "", "create", app)
+		require.NoError(t, err)
+		request := req
+		request.ClientID, request.Scope = app.ClientID, strings.Join(app.Allowed, " ")
+		preview, err := s.Preview(sub, user, request)
+		require.NoError(t, err)
+		cb, err := s.Decision(sub, user, appString(t, preview, "request_id"), true)
+		require.NoError(t, err)
+		u, err := url.Parse(cb)
+		require.NoError(t, err)
+		code := url.Values{"grant_type": {"authorization_code"}, "code": {u.Query().Get("code")}, "redirect_uri": {request.Redirect}, "code_verifier": {verifier}, "browser_origin": {origin}}
+		pair, err := s.Token(sub, app.ClientID, secret, code, false)
+		require.NoError(t, err)
+		browser := appString(t, pair, "browser_token")
+		principal, err := s.AuthenticateGateway(sub, browser, origin)
+		require.NoError(t, err)
+		exec(`UPDATE api_keys SET concurrency_limit=1 WHERE id=$1`, principal.Key.ID)
+		router.GET("/v1/models", gin.HandlerFunc(middleware.NewAPIKeyAuthMiddleware(keys, nil, &config.Config{})), func(c *gin.Context) {
+			groups, err := middleware.RefreshModelListingGroups(c)
+			require.NoError(t, err)
+			require.Len(t, groups, 1)
+			require.True(t, groups[0].HasAdmittedGatewaySale())
+			require.Equal(t, site, *groups[0].AgentPricing.SubsiteID)
+			c.Status(204)
+		})
+		listing := func(host string, want int) {
+			t.Helper()
+			r := httptest.NewRequest("GET", "https://"+host+"/v1/models", nil)
+			r.Header.Set("Authorization", "Bearer "+browser)
+			r.Header.Set("Origin", origin)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, r)
+			require.Equal(t, want, w.Code)
+		}
+		router.POST("/v1/videos", gin.HandlerFunc(middleware.ProvideVideoAwareKeyAuth(keys, nil, &config.Config{}, repository.NewVideoPrechargeRepository(db))), func(c *gin.Context) {
+			t.Fatal("subsite media must not reach forwarding")
+		})
+		video := httptest.NewRequest("POST", "https://sale.example/v1/videos", strings.NewReader(`{"model":"test"}`))
+		video.Header.Set("Authorization", "Bearer "+browser)
+		video.Header.Set("Origin", origin)
+		video.Header.Set("Content-Type", "application/json")
+		rejected := httptest.NewRecorder()
+		router.ServeHTTP(rejected, video)
+		require.Equal(t, 503, rejected.Code, rejected.Body.String())
+		require.Contains(t, rejected.Body.String(), "SCOPED_BILLING_UNAVAILABLE")
+		var balance, used float64
+		var rows int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT u.balance,k.quota_used,
+            (SELECT count(*) FROM usage_logs WHERE api_key_id=k.id)
+            FROM users u JOIN api_keys k ON k.user_id=u.id WHERE k.id=$1 AND u.id=$2`, principal.Key.ID, user).Scan(&balance, &used, &rows))
+		require.Equal(t, 5.0, balance)
+		require.Zero(t, used)
+		require.Zero(t, rows)
+		listing("main.example", 401)
+		listing("sale.example", 204)
+		exec(`UPDATE subsite_groups SET enabled=false WHERE subsite_id=$1`, site)
+		t.Cleanup(func() { exec(`UPDATE subsite_groups SET enabled=true WHERE subsite_id=$1`, site) })
+		listing("sale.example", 403)
+	})
 	exec(`UPDATE subsite_groups SET enabled=false WHERE subsite_id=$1`, site)
 	invoke("sale.example", 403)
 	require.NoError(t, set.Set(ctx, "subsites_enabled", "false"))

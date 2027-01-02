@@ -387,7 +387,7 @@ func newCachedBillingEnvWithConcurrency(t *testing.T, balance float64, concurren
 	gw := service.NewGatewayService(nil, groupRepo, usage, nil, userRepo, nil, nil, nil, cfg, snapshot, concurrency,
 		billing, nil, &service.BillingCacheService{}, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	upstream := &cachedBillingUpstream{}
-	compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: accounts}, nil, nil, nil, nil, nil, upstream, nil, cfg)
+	compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: accounts}, nil, nil, nil, nil, nil, upstream, nil, concurrency, cfg)
 	repo := &cachedBillingRepo{records: map[string]*service.GeminiCachedContent{}, mutations: map[int64]cachedBillingMutation{}}
 	h := &GatewayHandler{
 		gatewayService:             gw,
@@ -438,10 +438,10 @@ func (e *cachedBillingEnv) waitForUsage(t *testing.T, n int) []float64 {
 	return e.usage.totals()
 }
 
+const cachedBillingCreateRequest = `{"model":"models/gemini-2.5-pro","ttl":"86400s","contents":[{"role":"user","parts":[{"text":"doc"}]}]}`
+
 func (e *cachedBillingEnv) create() *httptest.ResponseRecorder {
-	return e.serve(http.MethodPost, "/v1beta/cachedContents",
-		`{"model":"models/gemini-2.5-pro","ttl":"86400s","contents":[{"role":"user","parts":[{"text":"doc"}]}]}`,
-		nil, e.h.GeminiCachedContentsCreate)
+	return e.serve(http.MethodPost, "/v1beta/cachedContents", cachedBillingCreateRequest, nil, e.h.GeminiCachedContentsCreate)
 }
 
 func (e *cachedBillingEnv) seed(expire time.Time) {
@@ -570,6 +570,57 @@ func TestGeminiCachedContentsCreate_UnaffordableStorageDeletesUpstreamAndBillsIn
 			require.Len(t, totals, 1)
 			require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice, totals[0], 1e-9)
 			require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice*tc.multiplier, env.usage.first().ActualCost, 1e-9, "只扣输入费，采购基价不受账号售价倍率影响")
+		})
+	}
+}
+
+func TestGeminiCachedContentsCreate_RegionalDrain(t *testing.T) {
+	for _, scenario := range []string{"disconnect", "panic"} {
+		t.Run(scenario, func(t *testing.T) {
+			slots := &geminiRegionalSlots{}
+			svc := service.NewConcurrencyService(slots)
+			t.Cleanup(svc.StopAPIKeyQueue)
+			env := newCachedBillingEnvWithConcurrency(t, 500, svc, 900)
+			env.h.concurrencyHelper = NewConcurrencyHelper(svc, SSEPingFormatNone, 0)
+			env.accounts[900].Concurrency = 0
+			env.upstream.createBody = `{"name":"cachedContents/up1","expireTime":"2099-01-01T00:00:00Z"}`
+			synctest.Test(t, func(t *testing.T) {
+				create := func() *httptest.ResponseRecorder {
+					return env.serve(http.MethodPost, "/v1beta/cachedContents", cachedBillingCreateRequest, nil, func(c *gin.Context) {
+						ctx, cancel := context.WithCancel(c.Request.Context())
+						defer cancel()
+						c.Request = c.Request.WithContext(ctx)
+						env.upstream.beforeCreate = func() {
+							require.NotEmpty(t, slots.unlimitedID)
+							slots.deny = true // stop new admissions while creation still owns its seat
+							if scenario == "panic" {
+								panic("upstream stopped")
+							}
+							cancel()
+							synctest.Wait()
+							require.Zero(t, slots.accountReleases.Load(), "upstream still running")
+						}
+						env.upstream.beforeDelete = func(int) {
+							require.Zero(t, slots.accountReleases.Load(), "compensation still running")
+						}
+						env.h.GeminiCachedContentsCreate(c)
+					})
+				}
+				if scenario == "panic" {
+					require.PanicsWithValue(t, "upstream stopped", func() { create() })
+				} else {
+					require.Equal(t, http.StatusBadGateway, create().Code)
+					require.Equal(t, 1, env.upstream.methodCalls(http.MethodDelete))
+				}
+				synctest.Wait()
+				require.Equal(t, 1, env.upstream.methodCalls(http.MethodPost))
+				require.EqualValues(t, 1, slots.accountReleases.Load())
+				require.Equal(t, 1, slots.claims)
+				env.seed(time.Now().Add(time.Hour))
+				require.Equal(t, http.StatusServiceUnavailable, env.deleteCache().Code)
+				require.Equal(t, 2, slots.claims)
+				require.Empty(t, env.usage.totals())
+			})
 		})
 	}
 }
@@ -875,6 +926,91 @@ func TestGeminiCachedContentsPatch_MutationKeptOnlyWhenUpstreamOutcomeUnknown(t 
 		require.False(t, env.repo.pendingMutation(100))
 		require.Empty(t, env.usage.totals())
 	})
+}
+
+type stalledGeminiMutationSlots struct{ regionalHandlerSlots }
+
+func (*stalledGeminiMutationSlots) TrackAccountRequest(ctx context.Context, _ int64, _ string, _ bool, _ func() (bool, error)) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+func TestGeminiCachedContentsRegionalAdmissionTimeout(t *testing.T) {
+	concurrency := service.NewConcurrencyService(&stalledGeminiMutationSlots{})
+	t.Cleanup(concurrency.StopAPIKeyQueue)
+	env := newCachedBillingEnvWithConcurrency(t, 1000, concurrency, 900)
+	synctest.Test(t, func(t *testing.T) {
+		env.seed(time.Now().Add(time.Hour))
+		for _, call := range []func() *httptest.ResponseRecorder{env.patch, env.deleteCache} {
+			r := call()
+			require.Equal(t, http.StatusServiceUnavailable, r.Code, r.Body.String())
+			require.Contains(t, r.Body.String(), "UNAVAILABLE")
+			require.False(t, env.repo.pendingMutation(100))
+			require.Empty(t, env.upstream.calls)
+			require.Empty(t, env.usage.totals())
+		}
+	})
+}
+
+func TestGeminiCachedContentsRegionalMutation(t *testing.T) {
+	for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			slots := &geminiRegionalSlots{deny: true}
+			concurrency := service.NewConcurrencyService(slots)
+			t.Cleanup(concurrency.StopAPIKeyQueue)
+			env := newCachedBillingEnvWithConcurrency(t, 1000, concurrency, 900)
+			baseline := time.Now().Add(time.Hour)
+			env.seed(baseline)
+			call := env.patch
+			if method == http.MethodDelete {
+				call = env.deleteCache
+			}
+			for _, err := range []error{nil, errors.New("private database error")} {
+				slots.deny, slots.trackErr = err == nil, err
+				r := call()
+				require.Equal(t, http.StatusServiceUnavailable, r.Code, r.Body.String())
+				require.Contains(t, r.Body.String(), "UNAVAILABLE")
+				require.NotContains(t, r.Body.String(), "private database error")
+				require.NotContains(t, r.Body.String(), "shared upstream Key")
+				require.False(t, env.repo.pendingMutation(100))
+				require.Empty(t, env.repo.deleted)
+				require.Empty(t, env.upstream.calls)
+				require.Empty(t, env.usage.totals())
+			}
+			require.EqualValues(t, 900, slots.accountID)
+			require.Equal(t, 2, slots.claims)
+			slots.trackErr = nil
+			env.upstream.transportErrors = map[string]error{method: io.ErrUnexpectedEOF}
+			require.Equal(t, http.StatusBadGateway, call().Code)
+			require.True(t, env.repo.pendingMutation(100))
+			delete(env.upstream.transportErrors, method)
+			slots.deny = true
+			env.repo.expireLease(100)
+			recovered, err := env.h.geminiCachedContentService.RecoverStaleMutations(t.Context())
+			require.ErrorIs(t, err, service.ErrGeminiAuxiliaryUnavailable)
+			require.Zero(t, recovered)
+			require.True(t, env.repo.pendingMutation(100))
+			require.Equal(t, 1, env.upstream.methodCalls(method))
+			require.Empty(t, env.repo.deleted)
+			require.Empty(t, env.usage.totals())
+			slots.deny = false
+			env.repo.expireLease(100)
+			recovered, err = env.h.geminiCachedContentService.RecoverStaleMutations(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, 1, recovered)
+			require.False(t, env.repo.pendingMutation(100))
+			require.Equal(t, 2, env.upstream.methodCalls(method))
+			require.Equal(t, 5, slots.claims)
+			require.Zero(t, slots.attempts)
+			require.Empty(t, env.usage.totals())
+			if method == http.MethodDelete {
+				require.Equal(t, []int64{100}, env.repo.deleted)
+			} else {
+				require.Empty(t, env.repo.deleted)
+				requireTTLNear(t, env.upstream.patchTTLs[1], time.Until(baseline))
+			}
+		})
+	}
 }
 
 func TestGeminiCachedContentsLocalKeyAdmission(t *testing.T) {
@@ -1368,7 +1504,7 @@ func TestGeminiCachedContentMutationRecovery_AbandonBoundary(t *testing.T) {
 		disableCache(env)
 		cfg := &config.Config{}
 		cfg.Gateway.GeminiCachedContentMaxTTLSeconds = 3600
-		compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: env.accounts}, nil, nil, nil, nil, nil, env.upstream, nil, cfg)
+		compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: env.accounts}, nil, nil, nil, nil, nil, env.upstream, nil, nil, cfg)
 		svc := service.NewGeminiCachedContentService(env.repo, compat, cfg)
 
 		recovered, err := svc.RecoverStaleMutations(context.Background())

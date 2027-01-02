@@ -52,7 +52,15 @@
           </button>
         </div>
         <div v-else class="card p-5">
-          <TicketReplyBox v-model="reply" :placeholder="t('supportTickets.detail.replyPlaceholder')" :sending="busy" @submit="send" />
+          <TicketReplyBox
+            ref="replyBox"
+            v-model="reply"
+            :placeholder="t('supportTickets.detail.replyPlaceholder')"
+            :sending="busy"
+            :attachment-max-bytes="ticketStore.attachmentMaxBytes"
+            :attachment-max-per-message="ticketStore.attachmentMaxPerMessage"
+            @submit="send"
+          />
         </div>
         <p class="text-center text-xs text-gray-400">{{ t('supportTickets.detail.autoRefresh') }}</p>
       </template>
@@ -98,6 +106,7 @@ const loading = ref(false)
 const loadError = ref('')
 const busy = ref(false)
 const reply = ref('')
+const replyBox = ref<InstanceType<typeof TicketReplyBox> | null>(null)
 const confirmClose = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
 
@@ -135,8 +144,9 @@ async function run(action: () => Promise<SupportTicketDetail>, successKey: strin
   }
 }
 
-async function send(body: string) {
-  if (await run(() => replyMyTicket(ticketId.value, body), 'supportTickets.detail.sent')) reply.value = ''
+async function send(body: string, attachmentIds: number[]) {
+  const composer = replyBox.value
+  if (await run(() => replyMyTicket(ticketId.value, body, attachmentIds), 'supportTickets.detail.sent') && composer === replyBox.value) composer?.clearSent()
 }
 
 async function close() {
@@ -153,6 +163,7 @@ function poll() {
 }
 
 watch(ticketId, () => {
+  reply.value = ''
   detail.value = null
   load()
 })

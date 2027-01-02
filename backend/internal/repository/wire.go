@@ -32,6 +32,7 @@ func ProvideConcurrencyCache(rdb *redis.Client, cfg *config.Config, db *sql.DB) 
 	}
 	base := NewConcurrencyCacheWithAPIKeyTTL(rdb, cfg.Gateway.ConcurrencySlotTTLMinutes, waitTTLSeconds, apiKeySlotTTLSeconds)
 	if cfg.Runtime.RegionalConcurrencyFile == "" {
+		base.(*concurrencyCache).accountAuthority = db
 		return base, nil
 	}
 	return provideRegionalConcurrencyCache(base, rdb, db, cfg)
@@ -136,6 +137,7 @@ var ProviderSet = wire.NewSet(
 	NewChannelMonitorV2Repository,
 	NewChannelMonitorV3Repository,
 	NewSupportTicketRepository,
+	NewSupportTicketAIReviewRepository,
 	NewChannelMonitorRequestTemplateRepository,
 	NewContentModerationRepository,
 	NewAffiliateRepository,

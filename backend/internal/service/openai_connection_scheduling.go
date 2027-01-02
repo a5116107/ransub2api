@@ -38,8 +38,12 @@ func openAIConnectionCapabilityFromContext(ctx context.Context) (string, bool) {
 // supportsOpenAIEndpointCapabilityForRequest is the scheduling form of
 // SupportsOpenAIEndpointCapability. For an unprojected managed parent and a
 // Responses-family requirement it applies the same connection predicate as
-// prepareAuthConnection; every other account and capability is unchanged.
+// prepareAuthConnection. Only new Live calls require independent capacity;
+// sideband reconnects for existing leases still use the protocol predicate.
 func (a *Account) supportsOpenAIEndpointCapabilityForRequest(ctx context.Context, capability OpenAIEndpointCapability) bool {
+	if a == nil || (capability == OpenAIEndpointCapabilityLive && a.hasUpstreamPoolBinding()) {
+		return false
+	}
 	if a.HasManagedOpenAIConnections() && a.AuthConnectionID == "" {
 		switch capability {
 		case OpenAIEndpointCapabilityChatCompletions, OpenAIEndpointCapabilityResponses, OpenAIEndpointCapabilityResponsesCompact:

@@ -9,6 +9,8 @@ const {
   listAccounts,
   listWithEtag,
   batchRefresh,
+  batchDelete,
+  deleteAccount,
   getBatchTodayStats,
   getUpstreamBillingProbeSettings,
   getAllProxies,
@@ -18,6 +20,8 @@ const {
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
   batchRefresh: vi.fn(),
+  batchDelete: vi.fn(),
+  deleteAccount: vi.fn(),
   getBatchTodayStats: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn(),
   getAllProxies: vi.fn(),
@@ -33,7 +37,8 @@ vi.mock('@/api/admin', () => ({
       listWithEtag,
       getBatchTodayStats,
       getUpstreamBillingProbeSettings,
-      batchDelete: vi.fn(),
+      batchDelete,
+      delete: deleteAccount,
       batchClearError: vi.fn(),
       batchRefresh,
       bulkUpdate: vi.fn()
@@ -84,7 +89,7 @@ const makeAccounts = (count: number) => Array.from({ length: count }, (_, index)
 
 const AccountBulkActionsBarStub = {
   props: ['selectedIds', 'totalResults', 'selectingAll', 'allResultsSelected'],
-  emits: ['select-all-results', 'select-page', 'clear', 'refresh-token', 'register'],
+  emits: ['select-all-results', 'select-page', 'clear', 'refresh-token', 'register', 'delete'],
   template: `
     <div>
       <span data-test="selected-count">{{ selectedIds.length }}</span>
@@ -93,6 +98,7 @@ const AccountBulkActionsBarStub = {
       <button data-test="select-page" @click="$emit('select-page')">select page</button>
       <button data-test="select-all-results" @click="$emit('select-all-results')">select all</button>
       <button data-test="clear" @click="$emit('clear')">clear</button>
+      <button data-test="delete-selected" @click="$emit('delete')">delete selected</button>
       <button data-test="register" @click="$emit('register')">register</button>
       <button data-test="refresh-token" @click="$emit('refresh-token')">refresh token</button>
     </div>
@@ -113,11 +119,14 @@ const mountView = () => mount(AccountsView, {
       },
       DataTable: {
         props: ['data'],
-        template: '<div data-test="data-table"><div v-for="row in data" :key="row.id"><slot name="cell-select" :row="row" /></div></div>'
+        template: '<div data-test="data-table"><div v-for="row in data" :key="row.id"><slot name="cell-select" :row="row" /><slot name="cell-actions" :row="row" /></div></div>'
       },
       Pagination: true,
       NewFeatureBadge: true,
-      ConfirmDialog: true,
+      ConfirmDialog: {
+        props: ['show'],
+        template: `<button v-if="show" data-test="confirm-delete" @click="$emit('confirm')" />`
+      },
       AccountTableActions: { template: '<div><slot name="beforeCreate" /><slot name="after" /></div>' },
       AccountTableFilters: AccountTableFiltersStub,
       AccountBulkActionsBar: AccountBulkActionsBarStub,
@@ -152,6 +161,8 @@ describe('admin AccountsView select all filtered results', () => {
     listAccounts.mockReset()
     listWithEtag.mockReset()
     batchRefresh.mockReset()
+    batchDelete.mockReset()
+    deleteAccount.mockReset()
     getBatchTodayStats.mockReset()
     getUpstreamBillingProbeSettings.mockReset()
     getAllProxies.mockReset()
@@ -172,6 +183,72 @@ describe('admin AccountsView select all filtered results', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['UPSTREAM_POOL_ACCOUNT_BOUND', 'admin.accounts.deletePoolBound'],
+    ['ACCOUNT_DELETE_BUSY', 'admin.accounts.deleteBusy'],
+    ['OBSERVER_SCOPE_FORBIDDEN', 'admin.accounts.deleteOutsideScope'],
+    ['UNKNOWN', 'admin.accounts.deleteFailed']
+  ])('explains a rejected deletion without exposing internal details: %s', async (reason, key) => {
+    listAccounts.mockResolvedValue({ items: makeAccounts(1), total: 1, page: 1, page_size: 20, pages: 1 })
+    deleteAccount.mockRejectedValue({ reason, message: 'internal details' })
+    const wrapper = mountView()
+    await flushPromises()
+    const button = wrapper.findAll('[data-test="data-table"] button').find(b => b.text() === 'common.delete')
+    expect(button).toBeDefined()
+    await button!.trigger('click')
+    await wrapper.get('[data-test="confirm-delete"]').trigger('click')
+    await flushPromises()
+    expect(deleteAccount).toHaveBeenCalledWith(1)
+    expect(showError).toHaveBeenCalledWith(key)
+    expect(listAccounts).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['single', 'mixed'])('does not report a second delete failure when reloading fails: %s', async (mode) => {
+    listAccounts.mockResolvedValueOnce({ items: makeAccounts(2), total: 2, page: 1, page_size: 20, pages: 1 })
+      .mockRejectedValueOnce(new Error('list failed'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const wrapper = mountView()
+    await flushPromises()
+    if (mode === 'single') {
+      deleteAccount.mockResolvedValue({})
+      await wrapper.findAll('[data-test="data-table"] button').find(b => b.text() === 'common.delete')!.trigger('click')
+      await wrapper.get('[data-test="confirm-delete"]').trigger('click')
+    } else {
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      batchDelete.mockResolvedValue({ success: 1, failed: 1, failed_ids: [2] })
+      await wrapper.get('[data-test="select-page"]').trigger('click')
+      await wrapper.get('[data-test="delete-selected"]').trigger('click')
+    }
+    await flushPromises()
+    expect(listAccounts).toHaveBeenCalledTimes(2)
+    expect(mode === 'single' ? deleteAccount : batchDelete).toHaveBeenCalledTimes(1)
+    expect(showError.mock.calls.flat()).toEqual(mode === 'single' ? ['admin.accounts.deleteRefreshFailed']
+      : ['admin.accounts.bulkActions.partialSuccess', 'admin.accounts.deleteRefreshFailed'])
+    if (mode === 'mixed') expect(wrapper.getComponent(AccountBulkActionsBarStub).props('selectedIds')).toEqual([2])
+  })
+
+  it('keeps failed IDs after a mixed delete and explains each known reason once', async () => {
+    listAccounts.mockResolvedValue({ items: makeAccounts(4), total: 4, page: 1, page_size: 20, pages: 1 })
+    batchDelete.mockResolvedValue({
+      total: 4, success: 1, failed: 3, failed_ids: [1, 3, 4],
+      errors: [
+        { account_id: 1, reason: 'UPSTREAM_POOL_ACCOUNT_BOUND', error: 'private' },
+        { account_id: 3, reason: 'UPSTREAM_POOL_ACCOUNT_BOUND', error: 'private' },
+        { account_id: 4, reason: 'ACCOUNT_DELETE_BUSY', error: 'private' }
+      ]
+    })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-test="select-page"]').trigger('click')
+    await wrapper.get('[data-test="delete-selected"]').trigger('click')
+    await flushPromises()
+    expect(batchDelete).toHaveBeenCalledWith([1, 2, 3, 4])
+    expect(listAccounts).toHaveBeenCalledTimes(2)
+    expect(wrapper.getComponent(AccountBulkActionsBarStub).props('selectedIds')).toEqual([1, 3, 4])
+    expect(showError).toHaveBeenCalledWith('admin.accounts.bulkActions.partialSuccess admin.accounts.deletePoolBound admin.accounts.deleteBusy')
   })
 
   it.each([

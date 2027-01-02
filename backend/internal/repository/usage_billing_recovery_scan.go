@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 type usageBillingRecoveryPosition struct {
@@ -80,4 +81,47 @@ func (r *usageBillingRepository) PendingUsageBilling(ctx context.Context, limit 
 		after = nil
 	}
 	return nil, nil
+}
+
+// Claim only a short retry window, not financial ownership. A crashed worker
+// leaves the receipt due again, and a duplicate DEL can only cause a cache miss.
+func (r *usageBillingRepository) ClaimDirectBalanceCache(ctx context.Context, limit int) ([]service.DirectBalanceCacheReceipt, error) {
+	if limit < 1 || limit > 256 {
+		return nil, errors.New("invalid balance cache recovery batch size")
+	}
+	release, err := r.admission.acquireSQL(ctx, r.db.Stats().MaxOpenConnections)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rows, err := r.db.QueryContext(ctx, `WITH due AS (
+		SELECT usage_log_id FROM billing_direct_balance_cache WHERE next_attempt_at<=now()
+		ORDER BY next_attempt_at,usage_log_id LIMIT $1 FOR UPDATE SKIP LOCKED
+	) UPDATE billing_direct_balance_cache AS c SET next_attempt_at=now()+interval '10 seconds'
+	  FROM due WHERE c.usage_log_id=due.usage_log_id RETURNING c.usage_log_id,c.user_id`, limit)
+	if err != nil {
+		return nil, err
+	}
+	var receipts []service.DirectBalanceCacheReceipt
+	for rows.Next() {
+		var receipt service.DirectBalanceCacheReceipt
+		if err = rows.Scan(&receipt.UsageLogID, &receipt.UserID); err != nil {
+			break
+		}
+		receipts = append(receipts, receipt)
+	}
+	if err = errors.Join(err, rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return receipts, nil
+}
+
+func (r *usageBillingRepository) AcknowledgeDirectBalanceCache(ctx context.Context, usageLogIDs ...int64) error {
+	release, err := r.admission.acquireSQL(ctx, r.db.Stats().MaxOpenConnections)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = r.db.ExecContext(ctx, `DELETE FROM billing_direct_balance_cache WHERE usage_log_id=ANY($1)`, pq.Array(usageLogIDs))
+	return err
 }

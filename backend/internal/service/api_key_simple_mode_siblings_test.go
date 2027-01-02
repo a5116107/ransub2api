@@ -77,6 +77,73 @@ func TestIssue1081SimpleGeminiForcedPlatformNeverFallsBackToExtraGroup(t *testin
 	require.Equal(t, []int64{1}, repo.queryGroups, "empty primary must not trigger platform-wide fallback")
 }
 
+func TestStreamOnlyGeminiForcedPlatformScope(t *testing.T) {
+	ctx := context.WithValue(WithRequestStreamMode(t.Context(), RequestStreamModeNonStream), ctxkey.ForcePlatform, PlatformGemini)
+	groupID := int64(1)
+	a := Account{ID: 11, Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, GroupIDs: []int64{groupID}, StreamOnly: true}
+	b := a
+	b.ID, b.GroupIDs, b.StreamOnly = 22, []int64{2}, false
+	repo := &primaryOnlyGeminiAccounts{accounts: []Account{a, b}}
+	svc := &GeminiMessagesCompatService{accountRepo: repo, cfg: &config.Config{RunMode: config.RunModeSimple}}
+	selected, err := svc.SelectAccountForModel(ctx, &groupID, "", "gemini-2.5-flash")
+	require.Error(t, err)
+	require.Nil(t, selected)
+	require.Equal(t, []int64{1}, repo.queryGroups)
+	// A genuinely empty group retains the legacy shared simple-mode fallback.
+	repo.accounts, repo.queryGroups = []Account{b}, nil
+	selected, err = svc.SelectAccountForModel(ctx, &groupID, "", "gemini-2.5-flash")
+	require.NoError(t, err)
+	require.Equal(t, b.ID, selected.ID)
+	require.Equal(t, []int64{1, 0}, repo.queryGroups)
+}
+
+func TestStreamOnlyStalePlatformSelection(t *testing.T) {
+	for _, platform := range []string{PlatformGemini, PlatformOpenAI} {
+		t.Run(platform, func(t *testing.T) {
+			ctx, groupID := primaryOnlySiblingContext(t, platform)
+			ctx = WithRequestStreamMode(ctx, RequestStreamModeNonStream)
+			a := Account{ID: 11, Platform: platform, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Priority: 1, GroupIDs: []int64{groupID}, AccountGroups: []AccountGroup{{GroupID: groupID}}}
+			b, blocked := a, a
+			b.ID, b.Priority, blocked.StreamOnly = 22, 2, true
+			cache := &openAISnapshotCacheStub{snapshotAccounts: []*Account{&a, &b}, accountsByID: map[int64]*Account{a.ID: &blocked, b.ID: &b}}
+			cfg := &config.Config{RunMode: config.RunModeSimple}
+			snapshot := NewSchedulerSnapshotService(cache, nil, nil, nil, cfg)
+			gemini := &GeminiMessagesCompatService{schedulerSnapshot: snapshot, cfg: cfg, cache: &mockGatewayCacheForGemini{sessionBindings: map[string]int64{}}}
+			pick, model := gemini.SelectAccountForModelWithExclusions, "gemini-2.5-flash"
+			if platform == PlatformOpenAI {
+				svc := &OpenAIGatewayService{schedulerSnapshot: snapshot, cfg: cfg, accountRepo: stubOpenAIAccountRepo{accounts: []Account{blocked, b}}, cache: &stubGatewayCache{sessionBindings: map[string]int64{}}}
+				pick, model = svc.SelectAccountForModelWithExclusions, "gpt-4"
+			}
+			excluded := map[int64]struct{}{b.ID: {}}
+			selected, err := pick(ctx, &groupID, "", model, excluded)
+			require.Error(t, err)
+			require.Nil(t, selected)
+			require.Equal(t, map[int64]struct{}{b.ID: {}}, excluded)
+			selected, err = pick(ctx, &groupID, "", model, nil)
+			require.NoError(t, err)
+			require.Equal(t, b.ID, selected.ID)
+		})
+	}
+}
+
+func TestStreamOnlyGeminiSticky(t *testing.T) {
+	ctx, groupID := primaryOnlySiblingContext(t, PlatformGemini)
+	a := Account{ID: 11, Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Priority: 1, GroupIDs: []int64{groupID}, AccountGroups: []AccountGroup{{GroupID: groupID}}, StreamOnly: true}
+	b := a
+	b.ID, b.Priority, b.StreamOnly = 22, 2, false
+	for _, tc := range []struct {
+		mode RequestStreamMode
+		want int64
+	}{{RequestStreamModeNonStream, b.ID}, {RequestStreamModeStream, a.ID}} {
+		cache := &mockGatewayCacheForGemini{sessionBindings: map[string]int64{"gemini:sticky": a.ID}}
+		repo := &primaryOnlyGeminiAccounts{accounts: []Account{a, b}}
+		svc := &GeminiMessagesCompatService{accountRepo: repo, cache: cache, cfg: &config.Config{RunMode: config.RunModeSimple}, rateLimitService: &RateLimitService{}}
+		selected, err := svc.SelectAccountForModel(WithRequestStreamMode(ctx, tc.mode), &groupID, "sticky", "gemini-2.5-flash")
+		require.NoError(t, err)
+		require.Equal(t, tc.want, selected.ID)
+	}
+}
+
 func TestIssue1081SimpleGeminiRejectsBetterExtraStickyAndUsageProbe(t *testing.T) {
 	ctx, groupID := primaryOnlySiblingContext(t, PlatformGemini)
 	main := Account{ID: 11, Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Priority: 9, GroupIDs: []int64{1}, AccountGroups: []AccountGroup{{GroupID: 1}}}

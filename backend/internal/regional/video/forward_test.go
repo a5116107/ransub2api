@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func forwardPair(t *testing.T, resolve func(context.Context, Owner, string) (*Owner, error), timeouts ...int) (*Forwarder, *Forwarder) {
+func prepareForwardPair(t *testing.T, resolve func(context.Context, Owner, string) (*Owner, error), timeouts ...int) (*Forwarder, *Forwarder) {
 	t.Helper()
 	require.True(t, len(timeouts) == 0 || len(timeouts) == 2)
 	identities := mtls.Pair(t)
@@ -47,10 +49,16 @@ func forwardPair(t *testing.T, resolve func(context.Context, Owner, string) (*Ow
 	require.NoError(t, err)
 	primary.peers[LocalAuthority("us")].config.Endpoint = "https://" + local.listener.Addr().String()
 	local.peers[PrimaryAuthority].config.Endpoint = "https://" + primary.listener.Addr().String()
+	return primary, local
+}
+
+func forwardPair(t *testing.T, resolve func(context.Context, Owner, string) (*Owner, error), timeouts ...int) (*Forwarder, *Forwarder) {
+	t.Helper()
+	primary, local := prepareForwardPair(t, resolve, timeouts...)
 	for _, forwarder := range []*Forwarder{primary, local} {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
-		go func() { done <- forwarder.Run(ctx) }()
+		go func() { done <- forwarder.Run(ctx, nil) }()
 		t.Cleanup(func() {
 			cancel()
 			select {
@@ -62,6 +70,76 @@ func forwardPair(t *testing.T, resolve func(context.Context, Owner, string) (*Ow
 		})
 	}
 	return primary, local
+}
+
+func TestVideoForwardingShutdownJoinsHandler(t *testing.T) {
+	for _, failure := range []bool{false, true} {
+		t.Run(map[bool]string{false: "force-close", true: "listener-error"}[failure], func(t *testing.T) {
+			entered := make(chan context.Context, 1)
+			release := make(chan struct{})
+			primary, local := prepareForwardPair(t, func(ctx context.Context, _ Owner, _ string) (*Owner, error) {
+				entered <- ctx
+				<-release // cleanup can outlive both cancellation and socket closure
+				return nil, ctx.Err()
+			}, 20, 20)
+			t.Cleanup(func() { _ = local.Close() })
+			run, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stopped := make(chan error, 1)
+			var failed atomic.Bool
+			go func() { stopped <- primary.Run(run, func() { failed.Store(true) }) }()
+			client := make(chan error, 1)
+			go func() {
+				_, err := local.Locate(t.Context(), PrimaryAuthority, directoryFixture().Entries[0].Owner, "task-fixture")
+				client <- err
+			}()
+			finish := sync.OnceFunc(func() { close(release) })
+			defer finish()
+			var request context.Context
+			select {
+			case request = <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("forwarded lookup did not enter the origin")
+			}
+			if failure {
+				require.NoError(t, primary.listener.Close())
+			} else {
+				cancel()
+			}
+			select {
+			case <-request.Done():
+				require.ErrorIs(t, request.Err(), context.Canceled)
+			case <-time.After(2 * time.Second):
+				t.Fatal("origin handler did not receive listener shutdown")
+			}
+			require.Equal(t, failure, failed.Load())
+			if !failure {
+				select {
+				case err := <-client:
+					require.Error(t, err, "stuck connection must be closed after grace")
+				case <-time.After(7 * time.Second):
+					t.Fatal("video socket still open after grace")
+				}
+			}
+			select {
+			case err := <-stopped:
+				t.Fatalf("Run returned before origin cleanup: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			finish()
+			select {
+			case err := <-stopped:
+				if failure {
+					require.ErrorIs(t, err, net.ErrClosed)
+					require.Error(t, <-client)
+				} else {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("listener did not exit after handler returned")
+			}
+		})
+	}
 }
 
 func TestVideoForwardingPinnedBidirectional(t *testing.T) {

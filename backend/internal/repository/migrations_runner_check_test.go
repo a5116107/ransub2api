@@ -80,6 +80,43 @@ func TestCheckMigrationsFSChecksumMismatchFailsClosed(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestCheckMigrationsRetainsReleasedUserTrafficHistory(t *testing.T) {
+	const (
+		name = "398_drop_user_traffic.sql"
+		// Recorded by the v2.25.5-ransub.18 migration file, not the upstream SQL.
+		releasedChecksum = "22e0eb55188b695617398615ae31e30da9a91851aede93f860f7ba8cf26421ce"
+	)
+	released, err := migrations.FS.ReadFile(name)
+	require.NoError(t, err)
+	tests := []struct {
+		name    string
+		content []byte
+		wantErr string
+	}{
+		{name: "released SQL", content: released},
+		{name: "v2.32.3 upstream SQL", content: []byte("DROP TABLE IF EXISTS user_traffic_events, user_traffic_hourly;"), wantErr: "migration " + name + " checksum mismatch"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			expectReadOnlyMigrationCheck(mock)
+			mock.ExpectQuery("SELECT filename, checksum FROM schema_migrations").
+				WillReturnRows(sqlmock.NewRows([]string{"filename", "checksum"}).AddRow(name, releasedChecksum))
+			mock.ExpectRollback()
+
+			err = checkMigrationsFS(t.Context(), db, fstest.MapFS{name: &fstest.MapFile{Data: tt.content}})
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tt.wantErr)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func TestCheckMigrationsFSHistoryReadFailure(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

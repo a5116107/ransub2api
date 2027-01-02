@@ -133,13 +133,10 @@ var _ service.SessionLimitCache = StubSessionLimitCache{}
 
 type StubSessionLimitCache struct{}
 
-func (c StubSessionLimitCache) RegisterSession(_ context.Context, _ int64, _ string, _ int, _ time.Duration) (bool, error) {
-	return true, nil
+func (c StubSessionLimitCache) RegisterSession(_ context.Context, _ int64, _ string, _ int, _ time.Duration) (bool, service.SessionFinalizer, error) {
+	return true, nil, nil
 }
 func (c StubSessionLimitCache) RefreshSession(_ context.Context, _ int64, _ string, _ time.Duration) error {
-	return nil
-}
-func (c StubSessionLimitCache) UnregisterSession(_ context.Context, _ int64, _ string) error {
 	return nil
 }
 func (c StubSessionLimitCache) GetActiveSessionCount(_ context.Context, _ int64) (int, error) {

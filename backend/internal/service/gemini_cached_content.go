@@ -634,7 +634,7 @@ func (e *GeminiCachedContentUpstreamError) NotFound() bool {
 	return e != nil && isGeminiCachedContentNotFound(e.StatusCode, e.Body)
 }
 
-// GeminiCachedContentMalformedResponseError 表示上游返回 2xx 但响应体不可用；Name 非空时上游资源已经创建。
+// GeminiCachedContentMalformedResponseError 表示上游响应缺失、重定向或 2xx 正文不可用；Name 非空时已创建资源。
 type GeminiCachedContentMalformedResponseError struct {
 	Name string
 	Err  error
@@ -671,6 +671,7 @@ type GeminiCachedContentService struct {
 	startOnce sync.Once
 	stopOnce  sync.Once
 	stopCh    chan struct{}
+	recovery  sync.WaitGroup
 }
 
 func NewGeminiCachedContentService(repo GeminiCachedContentRepository, compat *GeminiMessagesCompatService, cfg *config.Config) *GeminiCachedContentService {
@@ -682,15 +683,18 @@ func (s *GeminiCachedContentService) Start() {
 	if s == nil || s.repo == nil {
 		return
 	}
-	s.startOnce.Do(func() { go s.runMutationRecovery() })
+	s.startOnce.Do(func() { s.recovery.Go(s.runMutationRecovery) })
 }
 
-// Stop 停止后台回滚恢复。
+// Stop 停止扫描并等待当前恢复退出；已发出的修改仍需按原租约收尾。
 func (s *GeminiCachedContentService) Stop() {
-	if s == nil {
+	if s == nil || s.stopCh == nil {
 		return
 	}
+	// Finish a concurrent Start or prevent a later one before waiting.
+	s.startOnce.Do(func() {})
 	s.stopOnce.Do(func() { close(s.stopCh) })
+	s.recovery.Wait()
 }
 
 func (s *GeminiCachedContentService) runMutationRecovery() {
@@ -963,6 +967,12 @@ func (s *GeminiCachedContentService) ReleaseMutation(ctx context.Context, m *Gem
 
 // RecoverStaleMutations 恢复一批租约已过期的修改意图，返回完成恢复的数量。
 func (s *GeminiCachedContentService) RecoverStaleMutations(ctx context.Context) (int, error) {
+	// The tick and the stop signal can become ready together.
+	select {
+	case <-s.stopCh:
+		return 0, nil
+	default:
+	}
 	listCtx, cancel := context.WithTimeout(ctx, geminiCachedContentMutationRecoveryTimeout)
 	ids, err := s.repo.ListStaleMutations(listCtx, geminiCachedContentMutationRecoveryBatch)
 	cancel()
@@ -1225,6 +1235,18 @@ func (s *GeminiCachedContentService) PatchUpstream(ctx context.Context, account 
 	return out, nil
 }
 
+type geminiCacheCreateOwnerKey struct{}
+
+// CleanupCreatedUpstream 仅供创建者在归还账号席前清理尚未登记的资源。
+// 即便此时已停止新准入，仍须在原账号和原线路上完成补偿。
+func (s *GeminiCachedContentService) CleanupCreatedUpstream(ctx context.Context, account *Account, name, routeFingerprint string) error {
+	if account == nil {
+		return geminiCachedContentNotSent(ErrGeminiCachedContentRouteMismatch)
+	}
+	ctx = context.WithValue(ctx, geminiCacheCreateOwnerKey{}, account)
+	return s.DeleteUpstream(ctx, account, &GeminiCachedContent{AccountID: account.ID, UpstreamName: name, RouteFingerprint: routeFingerprint})
+}
+
 // DeleteUpstream 删除上游缓存。
 func (s *GeminiCachedContentService) DeleteUpstream(ctx context.Context, account *Account, record *GeminiCachedContent) error {
 	resourceURL, err := s.upstreamResourceURL(account, record)
@@ -1272,7 +1294,8 @@ func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Ac
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, target, reader)
+	// Cache writes are bound to this route. A redirect must not replay them.
+	req, err := http.NewRequestWithContext(WithHTTPUpstreamRedirectsDisabled(ctx), method, target, reader)
 	if err != nil {
 		return nil, geminiCachedContentNotSent(err)
 	}
@@ -1290,13 +1313,25 @@ func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Ac
 		if s.compat.tokenProvider == nil {
 			return nil, geminiCachedContentNotSent(errors.New("gemini token provider not configured"))
 		}
+	default:
+		return nil, geminiCachedContentNotSent(fmt.Errorf("account type %s does not support explicit context caching", account.Type))
+	}
+	// The creation slot covers both POST and its synchronous orphan cleanup.
+	// Every independent mutation (including recovery) must drain on its own.
+	compensating := method == http.MethodDelete && ctx.Value(geminiCacheCreateOwnerKey{}) == account
+	if method != http.MethodPost && !compensating {
+		done, err := s.compat.beginAuxiliaryRequest(ctx, account)
+		if err != nil {
+			return nil, geminiCachedContentNotSent(err)
+		}
+		defer done()
+	}
+	if account.Type == AccountTypeServiceAccount {
 		accessToken, err := s.compat.tokenProvider.GetAccessToken(ctx, account)
 		if err != nil {
 			return nil, geminiCachedContentNotSent(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+accessToken)
-	default:
-		return nil, geminiCachedContentNotSent(fmt.Errorf("account type %s does not support explicit context caching", account.Type))
 	}
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -1309,13 +1344,21 @@ func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Ac
 		return nil, geminiCachedContentNotSent(err)
 	}
 	resp, err := s.compat.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close()
+	}
 	if err != nil {
 		if IsUpstreamKeyAdmissionFailure(err) {
 			return nil, geminiCachedContentNotSent(err)
 		}
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	if resp == nil || resp.Body == nil {
+		return nil, &GeminiCachedContentMalformedResponseError{Err: errors.New("empty upstream cached content response")}
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, &GeminiCachedContentMalformedResponseError{Err: fmt.Errorf("unexpected cached content redirect: %d", resp.StatusCode)}
+	}
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, geminiCachedContentResponseMaxBytes))
 	success := resp.StatusCode >= 200 && resp.StatusCode < 300
 	if err != nil {

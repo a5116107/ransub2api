@@ -169,7 +169,7 @@ function validAccountControls(controls: ProductPreview['account_controls'], obse
   if (typeof controls.valid_until !== 'string' || !Number.isFinite(Date.parse(controls.valid_until)) ||
     Date.parse(controls.valid_until) <= Date.parse(observedAt) || Date.parse(controls.valid_until) > Date.parse(observedAt) + 30000) return false
   return controls.state === 'pass' ? controls.reason === 'account_controls_passed' :
-    ['account_inactive', 'scheduling_disabled', 'performance_paused', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded'].includes(controls.reason)
+    ['account_inactive', 'scheduling_disabled', 'performance_paused', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded', 'shared_capacity_unavailable'].includes(controls.reason)
 }
 
 function validProductCache(item: ProcurementClassification, observedAt: string): boolean {
@@ -286,7 +286,7 @@ export function validCandidate(product: ProductPreview, requested: boolean): boo
 
 // This is evidence eligibility for a saved product, not membership or a send
 // lease. Unknown/legacy responses never acquire a client-generated green.
-export function validProcurementQualification(item: ProcurementClassification, observedAt: string): boolean {
+export function validProcurementQualification(item: ProcurementClassification, observedAt: string, sourcePreview = false): boolean {
   const e = item.qualification_evidence, product = item.product_procurement
   if (item.qualification === 'not_evaluated') return e === undefined
   if (!e || !product || e.version !== 1 || e.state !== item.qualification || !['qualified', 'blocked', 'pending'].includes(e.state) ||
@@ -294,10 +294,16 @@ export function validProcurementQualification(item: ProcurementClassification, o
     e.public_model !== item.public_model || e.catalog_revision !== product.catalog_revision || e.model_identity !== 'unknown' || e.dispatchable !== false ||
     e.evaluated_at !== observedAt || !Number.isFinite(Date.parse(observedAt)) || product.price_basis !== 'group_default' || product.sale_user_id !== undefined ||
     !e.scope || JSON.stringify(Object.entries(e.scope).sort()) !== JSON.stringify(Object.entries(item.scope).sort()) ||
-    Object.keys(e).some(key => !['version', 'state', 'reason', 'account_id', 'group_id', 'policy_revision', 'catalog_revision', 'public_model', 'source_mapping', 'scope', 'evaluated_at', 'valid_until', 'unmet_gates', 'model_identity', 'dispatchable'].includes(key)) ||
+    Object.keys(e).some(key => !['version', 'state', 'reason', 'account_id', 'group_id', 'policy_revision', 'catalog_revision', 'public_model', 'source_mapping', 'scope', 'evaluated_at', 'valid_until', 'unmet_gates', 'model_identity', 'dispatchable', 'reviewed_pool_id'].includes(key)) ||
     !Array.isArray(e.unmet_gates) || new Set(e.unmet_gates).size !== e.unmet_gates.length || !validEvaluatedGates(item, observedAt)) return false
   const keys = ['price', 'account_controls', 'answer_quality', 'availability', 'component_price', 'model_behavior', 'source_registration', 'source_group', 'cache']
   if (e.unmet_gates.some(key => ![...keys, 'model_access'].includes(key))) return false
+  // A pool read is evidence only for the selected source. Never accept it
+  // in product membership reviews, automatic confirmation or supply counts.
+  const pool = e.reviewed_pool_id
+  if (pool !== undefined && (!sourcePreview || typeof pool !== 'string' || !/^[1-9]\d{0,18}$/.test(pool) ||
+    pool.length === 19 && pool > '9223372036854775807' || !e.source_mapping || item.source_observation?.state !== 'matching' ||
+    product.evaluated_gates?.version !== 12 || product.account_controls?.reason === 'shared_capacity_unavailable')) return false
   if (e.source_mapping !== undefined) {
     if (!e.source_mapping || !item.source_observation || Object.keys(e.source_mapping).sort().join(',') !== 'group_revision,id,revision,site_revision' ||
       Object.entries(e.source_mapping).some(([key, value]) => !Number.isSafeInteger(value) || value < 1 || value !== item.source_observation![key as keyof typeof e.source_mapping])) return false

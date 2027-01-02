@@ -109,6 +109,57 @@ describe('collaboration administration', () => {
     if (!current) expect(view.get('[role="alert"]').text()).toContain('publishPending')
   })
 
+  const platformSettings = {
+    ...settings, subsite_platform_domain_suffixes: ['example.org'],
+    subsite_platform_reserved_prefixes: ['admin'], subsite_platform_prefix_min_length: 5,
+  }
+
+  it('saves platform settings and accepts only the normalized values read back', async () => {
+    api.settings.mockResolvedValue(platformSettings)
+    const saved = { ...platformSettings, subsite_platform_domain_suffixes: ['host.example.org'], subsite_platform_prefix_min_length: 7 }
+    api.saveSettings.mockImplementationOnce(async () => {
+      api.settings.mockResolvedValue(saved)
+      return saved
+    })
+    publish.mockResolvedValue(settings)
+    const { view, get, submit } = await render()
+    await get('platform-suffixes').setValue('Host.Example.org.\nhost.example.org')
+    await get('platform-min').setValue('7')
+    await submit()
+    expect(api.saveSettings).toHaveBeenCalledWith({ ...settings,
+      subsite_platform_domain_suffixes: ['Host.Example.org.', 'host.example.org'], subsite_platform_prefix_min_length: 7 })
+    expect(view.get('[role=status]').text()).toBe('companySites.saved')
+    expect((get('platform-suffixes').element as HTMLTextAreaElement).value).toBe('host.example.org')
+  })
+
+  it('does not claim success when an old endpoint ignores platform fields', async () => {
+    api.settings.mockResolvedValue(platformSettings)
+    api.saveSettings.mockImplementationOnce(async () => settings)
+    publish.mockResolvedValue(settings)
+    const { view, get, submit } = await render()
+    await get('platform-suffixes').setValue('host.example.org')
+    await submit()
+    expect(view.get('[role=alert]').text()).toBe('companySites.unconfirmed')
+    expect(view.find('[role=status]').exists()).toBe(false)
+  })
+
+  it('can repair an invalid suffix list by saving it empty', async () => {
+    api.settings.mockResolvedValue({ ...platformSettings, subsite_platform_domain_suffixes: null })
+    const saved = { ...platformSettings, subsite_platform_domain_suffixes: [] }
+    api.saveSettings.mockImplementationOnce(async () => {
+      api.settings.mockResolvedValue(saved)
+      return saved
+    })
+    publish.mockResolvedValue(settings)
+    const { view, get, submit } = await render()
+    expect(view.text()).toContain('platformSettingsInvalid')
+    expect(get('save-settings').attributes('disabled')).toBeUndefined()
+    await submit()
+    expect(api.saveSettings).toHaveBeenCalledWith({ ...settings, subsite_platform_domain_suffixes: [] })
+    expect(view.get('[role=status]').text()).toBe('companySites.saved')
+    expect(view.text()).not.toContain('platformSettingsInvalid')
+  })
+
   it('clears pricing and settlement when switching sites fails', async () => {
     const { view, click, get } = await render()
     await click('site-11')

@@ -595,9 +595,10 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 			store.BindResponseAccount(ctx, derefGroupID(groupID), responseID, accountID, s.openAIWSResponseStickyTTL()),
 		)
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
-			Account:     account,
-			Acquired:    true,
-			ReleaseFunc: result.ReleaseFunc,
+			Account:          account,
+			Acquired:         true,
+			AccountRequestID: result.RequestID,
+			ReleaseFunc:      result.ReleaseFunc,
 		}), nil
 	}
 

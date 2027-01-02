@@ -3,20 +3,66 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
+	"github.com/shopspring/decimal"
 )
 
 var (
-	ErrSubsiteDisabled  = infraerrors.ServiceUnavailable("SITE_UNAVAILABLE", "This site is unavailable")
-	ErrSubsiteConflict  = infraerrors.Conflict("SITE_CONFLICT", "Site, domain or price changed. Refresh and retry")
-	ErrSubsiteDNS       = infraerrors.BadRequest("SITE_DNS_UNVERIFIED", "Domain verification record did not match")
-	ErrSubsiteForbidden = infraerrors.Forbidden("SITE_ACCESS_DENIED", "Site or group is unavailable for this operation")
-	ErrSubsiteInvalid   = infraerrors.BadRequest("SITE_INVALID_INPUT", "Invalid site details or pricing")
+	ErrSubsiteDisabled                    = infraerrors.ServiceUnavailable("SITE_UNAVAILABLE", "This site is unavailable")
+	ErrSubsiteConflict                    = infraerrors.Conflict("SITE_CONFLICT", "Site, domain or price changed. Refresh and retry")
+	ErrSubsiteOpeningFeeSnapshotInvalid   = infraerrors.Conflict("SITE_OPENING_FEE_SNAPSHOT_INVALID", "The original charge needs manual reconciliation before the application can be closed.")
+	ErrSubsiteOpeningFeeWalletUnavailable = infraerrors.Conflict("SITE_OPENING_FEE_WALLET_UNAVAILABLE", "The original wallet needs manual reconciliation before the application can be closed.")
+	ErrSubsiteOpeningFeeChanged           = infraerrors.Conflict("SITE_OPENING_FEE_CHANGED", "Opening fee changed. Refresh and confirm the current amount.")
+	ErrSubsiteOpeningFeeUnavailable       = infraerrors.Conflict("SITE_OPENING_FEE_UNAVAILABLE", "The opening fee is not configured correctly.")
+	ErrSubsitePaidOpeningUnavailable      = infraerrors.Conflict("SITE_PAID_OPENING_UNAVAILABLE", "Paid site applications are not yet available.")
+	ErrSubsiteDomainTaken                 = infraerrors.Conflict("SITE_DOMAIN_TAKEN", "This domain is already registered")
+	ErrSubsiteDNS                         = infraerrors.BadRequest("SITE_DNS_UNVERIFIED", "Domain verification record did not match")
+	ErrSubsiteForbidden                   = infraerrors.Forbidden("SITE_ACCESS_DENIED", "Site or group is unavailable for this operation")
+	ErrSubsiteInvalid                     = infraerrors.BadRequest("SITE_INVALID_INPUT", "Invalid site details or pricing")
 )
+
+type SubsiteOpeningConfig struct {
+	OpeningFee           string `json:"opening_fee"`
+	PaidOpeningAvailable bool   `json:"paid_opening_available"`
+	SubsitePlatformPolicy
+}
+
+// SubsiteApplication preserves the original site fields for older clients.
+type SubsiteApplication struct {
+	*Subsite
+	InitialDomain *SubsiteDomain `json:"initial_domain,omitempty"`
+}
+
+type SubsiteOpeningInput struct {
+	SiteName       string
+	ExpectedFee    json.Number
+	PayOpeningFee  bool
+	CustomDomain   string
+	PlatformPrefix string
+	PlatformSuffix string
+	RequestHost    string
+	FrontendHost   string
+}
+
+// ParseSubsiteOpeningFee accepts only nonnegative fixed-point prices that
+// can be stored without rounding in the official two-decimal fee column.
+func ParseSubsiteOpeningFee(raw string) (decimal.Decimal, bool) {
+	if len(raw) == 0 || len(raw) > 48 || strings.HasPrefix(raw, ".") || strings.HasSuffix(raw, ".") {
+		return decimal.Zero, false
+	}
+	for _, c := range raw {
+		if c != '.' && (c < '0' || c > '9') {
+			return decimal.Zero, false
+		}
+	}
+	fee, err := decimal.NewFromString(raw)
+	return fee, err == nil && fee.Equal(fee.Truncate(2)) && fee.LessThanOrEqual(decimal.NewFromInt(100000))
+}
 
 type Subsite struct {
 	ID           int64     `json:"id"`
@@ -56,6 +102,7 @@ type SubsiteDomain struct {
 	Domain            string `json:"domain"`
 	Status            string `json:"status"`
 	VerificationToken string `json:"verification_token,omitempty"`
+	Kind              string `json:"domain_kind,omitempty"`
 }
 
 type SubsiteCustomer struct {
@@ -75,7 +122,8 @@ type SubsiteLedger struct {
 type SubsiteRepository interface {
 	// Owner operations take the authenticated user first, then the site ID.
 	ListOwned(context.Context, int64) ([]Subsite, error)
-	Create(context.Context, int64, string) (*Subsite, error)
+	OpeningConfig(context.Context, int64) (SubsiteOpeningConfig, error)
+	Create(ctx context.Context, owner int64, input SubsiteOpeningInput) (*SubsiteApplication, error)
 	GetOwned(context.Context, int64, int64) (*Subsite, error)
 	UpdateBrand(context.Context, int64, int64, Subsite) error
 	Domains(context.Context, int64, int64) ([]SubsiteDomain, error)

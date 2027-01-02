@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// SessionFinalizer closes one pending registration. Any served request keeps
+// the session; only the last unsuccessful participant can remove it.
+type SessionFinalizer func(ctx context.Context, served bool) error
+
 // SessionLimitCache 管理账号级别的活跃会话跟踪
 // 用于 Anthropic OAuth/SetupToken 账号的会话数量限制
 //
@@ -26,18 +30,13 @@ type SessionLimitCache interface {
 	//
 	// 返回:
 	//   allowed: true 表示允许（在限制内或会话已存在），false 表示拒绝（超出限制且是新会话）
+	//   finish: 仅待确认会话返回；已成功的会话无须确认。
 	//   error: 操作错误
-	RegisterSession(ctx context.Context, accountID int64, sessionUUID string, maxSessions int, idleTimeout time.Duration) (allowed bool, err error)
+	RegisterSession(ctx context.Context, accountID int64, sessionUUID string, maxSessions int, idleTimeout time.Duration) (allowed bool, finish SessionFinalizer, err error)
 
 	// RefreshSession 刷新现有会话的时间戳
 	// 用于活跃会话保持活动状态
 	RefreshSession(ctx context.Context, accountID int64, sessionUUID string, idleTimeout time.Duration) error
-
-	// UnregisterSession 立即移除会话注册（不等待空闲超时）
-	// 用于请求最终失败的场景：上游从未真正服务该会话，不应继续占用会话槽，
-	// 否则 max_sessions 受限的账号会被失败请求的 session hash 卡满整个空闲窗口，
-	// 导致后续新会话在超时窗口内全部被拒
-	UnregisterSession(ctx context.Context, accountID int64, sessionUUID string) error
 
 	// GetActiveSessionCount 获取当前活跃会话数
 	// 返回未过期的会话数量

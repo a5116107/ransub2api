@@ -58,7 +58,7 @@ type RegionalSchedulerRuntimeConfig struct {
 	LifetimeSeconds         int                   `json:"lifetime_seconds"`
 }
 
-func readRegionalSchedulerConfig(path string, cfg *config.Config) (RegionalSchedulerRuntimeConfig, error) {
+func readRegionalSchedulerConfig(path string, cfg *config.Config, kind regional.SnapshotKind) (RegionalSchedulerRuntimeConfig, error) {
 	var c RegionalSchedulerRuntimeConfig
 	f, err := os.Open(path)
 	if err != nil {
@@ -81,8 +81,33 @@ func readRegionalSchedulerConfig(path string, cfg *config.Config) (RegionalSched
 	if err := c.validate(cfg); err != nil {
 		return c, err
 	}
+	if c.snapshotKind() != kind {
+		return c, errors.New("regional runtime snapshot kind mismatch")
+	}
 	return c, nil
 }
+
+// RegionalSubscriberAccounts binds the slot runtime to the two provisioned
+// subscriber streams. Return only the assignment, never their credentials.
+func RegionalSubscriberAccounts(cfg *config.Config, region string) (map[int64]bool, error) {
+	scheduler, err := readRegionalSchedulerConfig(cfg.Runtime.RegionalSchedulerFile, cfg, regional.SnapshotScheduler)
+	if err != nil {
+		return nil, err
+	}
+	auth, err := readRegionalSchedulerConfig(cfg.Runtime.RegionalAuthFile, cfg, regional.SnapshotAuth)
+	if err != nil {
+		return nil, err
+	}
+	if scheduler.Mode != "subscriber" || auth.Mode != "subscriber" || scheduler.Policy.RegionID != region || auth.Policy.RegionID != region {
+		return nil, errors.New("regional scheduler, authentication and slots must share a region")
+	}
+	accounts := make(map[int64]bool, len(scheduler.AllowedIDs))
+	for _, id := range scheduler.AllowedIDs {
+		accounts[id] = true
+	}
+	return accounts, nil
+}
+
 func (c RegionalSchedulerRuntimeConfig) validate(cfg *config.Config) error {
 	if c.Kind != "" && c.Kind != regional.SnapshotScheduler && c.Kind != regional.SnapshotAuth {
 		return errors.New("invalid regional snapshot kind")
@@ -227,12 +252,9 @@ func (c RegionalSchedulerRuntimeConfig) validator() regional.PayloadValidator {
 	return RegionalSchedulerValidator(c.AllowedIDs)
 }
 func startRegionalRuntime(cfg *config.Config, authority RegionalSchedulerAuthority, authAuthority RegionalAuthAuthority, path string, kind regional.SnapshotKind) (*regionalSchedulerRuntime, error) {
-	c, err := readRegionalSchedulerConfig(path, cfg)
+	c, err := readRegionalSchedulerConfig(path, cfg, kind)
 	if err != nil {
 		return nil, err
-	}
-	if c.snapshotKind() != kind {
-		return nil, errors.New("regional runtime snapshot kind mismatch")
 	}
 	codec, err := regional.NewCodec(c.Keys)
 	if err != nil {

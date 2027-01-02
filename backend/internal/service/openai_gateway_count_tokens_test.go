@@ -23,6 +23,114 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+type auxiliaryRequestTestCache struct {
+	ConcurrencyCache // Any attempt to take a generation seat fails this test.
+	deny, finite     bool
+	trackErr         error
+	accountID        int64
+	active           string
+	claims, releases int
+}
+
+func (s *auxiliaryRequestTestCache) TrackAccountRequest(_ context.Context, id int64, request string, finite bool, _ func() (bool, error)) (bool, error) {
+	s.claims++
+	if s.deny {
+		return false, nil
+	}
+	s.active, s.accountID, s.finite = request, id, finite
+	return true, s.trackErr
+}
+
+func (s *auxiliaryRequestTestCache) ReleaseAccountSlot(ctx context.Context, id int64, request string) error {
+	s.releases++
+	if ctx.Err() != nil || id != s.accountID || request != s.active {
+		return errors.New("wrong or cancelled release")
+	}
+	s.active = ""
+	return nil
+}
+
+func TestCountTokensRegionalOwnership(t *testing.T) {
+	for _, path := range []string{"responses", "bridge", "anthropic", "passthrough"} {
+		for _, deny := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/deny=%t", path, deny), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				cache := &auxiliaryRequestTestCache{deny: deny}
+				concurrency := NewConcurrencyService(cache)
+				defer concurrency.StopAPIKeyQueue()
+				account := newAnthropicAPIKeyAccountForTest()
+				cfg := &config.Config{}
+				closed := 0
+				response := func(status int, body string) *http.Response {
+					return &http.Response{StatusCode: status, Header: make(http.Header), Body: &cacheProbeRouteCloseBody{
+						ReadCloser: io.NopCloser(strings.NewReader(body)), change: func() {
+							require.True(t, strings.HasPrefix(cache.active, AuxiliaryAccountRequestPrefix))
+							require.Equal(t, account.ID, cache.accountID)
+							require.Equal(t, account.Concurrency > 0, cache.finite)
+							closed++
+							if status != http.StatusBadRequest {
+								cancel() // Detached release must still run after the final close.
+							}
+						},
+					}}
+				}
+				upstream := &httpUpstreamSequenceRecorder{responses: []*http.Response{response(200, `{"input_tokens":42}`)}}
+				if path == "responses" {
+					upstream.responses[0] = response(404, `{}`) // remote attempt, then local fallback
+				}
+				if path == "anthropic" {
+					delete(account.Extra, "anthropic_passthrough")
+					reject := response(400, "{\"error\":{\"message\":\"Invalid `signature` in `thinking` block\"}}")
+					upstream.responses = append([]*http.Response{reject}, upstream.responses...)
+				}
+				if deny {
+					delete(account.Credentials, "api_key") // admission must precede credential reads
+				}
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages/count_tokens", nil)
+				body := []byte(`{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}]}`)
+				var err error
+				if path == "responses" || path == "bridge" {
+					account.Platform, account.Concurrency = PlatformOpenAI, 0
+					delete(account.Credentials, "base_url")
+					svc := &OpenAIGatewayService{cfg: cfg, concurrencyService: concurrency, httpUpstream: upstream}
+					if path == "responses" {
+						c.Request.URL.Path = "/v1/responses/input_tokens"
+						err = svc.ForwardResponsesInputTokens(ctx, c, account, []byte(`{"model":"gpt-5.4","input":"hi"}`))
+					} else {
+						err = svc.ForwardCountTokensAsAnthropic(ctx, c, account, body, "gpt-5.4")
+					}
+				} else {
+					svc := &GatewayService{cfg: cfg, concurrencyService: concurrency, httpUpstream: upstream,
+						settingService: NewSettingService(&panelRateLimitSettingRepo{}, cfg), rateLimitService: &RateLimitService{},
+						responseHeaderFilter: compileResponseHeaderFilter(cfg)}
+					parsed, parseErr := ParseGatewayRequest(NewRequestBodyRef(body), PlatformAnthropic)
+					require.NoError(t, parseErr)
+					err = svc.ForwardCountTokens(ctx, c, account, parsed)
+				}
+				require.Equal(t, 1, cache.claims)
+				require.Empty(t, cache.active)
+				if deny {
+					require.Error(t, err)
+					require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+					require.Equal(t, "admission_unavailable", gjson.Get(rec.Body.String(), "error.type").String())
+					require.Equal(t, path != "responses", gjson.Get(rec.Body.String(), "type").String() == "error")
+					require.Zero(t, upstream.callCount)
+					require.Zero(t, cache.releases)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Equal(t, len(upstream.responses), upstream.callCount)
+				require.Equal(t, upstream.callCount, closed)
+				require.Equal(t, 1, cache.releases)
+			})
+		}
+	}
+}
+
 type countTokensRuntimeStateRepo struct {
 	AccountRepository
 	tempUnschedCalls int

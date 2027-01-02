@@ -23,12 +23,12 @@ func TestRegionalAdmissionCancellationFencesDelayedAcquire(t *testing.T) {
 	// Cancellation may precede a delayed acquire and must survive a restart.
 	require.NoError(t, p.Release(ctx, g.Resource, "cancel-before-acquire"))
 	restartedPrimary := NewRegionalSlotAuthority(integrationDB)
-	ok, err := restartedPrimary.Acquire(ctx, g.Resource, "cancel-before-acquire")
+	ok, err := restartedPrimary.Acquire(ctx, g.Resource, "cancel-before-acquire", 0)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.NoError(t, l.ReleaseResource(ctx, g.Resource, "cancel-before-acquire"))
 	restartedLocal := &slots.Local{DB: integrationDB, Region: l.Region}
-	ok, err = restartedLocal.AcquireResource(ctx, g.Resource, "cancel-before-acquire")
+	ok, err = restartedLocal.AcquireResource(ctx, g.Resource, "cancel-before-acquire", 0)
 	require.NoError(t, err)
 	require.False(t, ok)
 	var primary, local int
@@ -36,10 +36,10 @@ func TestRegionalAdmissionCancellationFencesDelayedAcquire(t *testing.T) {
 	require.NoError(t, integrationDB.QueryRow("SELECT used FROM regional_local_slot_grants WHERE lease_id=$1", g.LeaseID).Scan(&local))
 	require.Zero(t, primary)
 	require.Zero(t, local)
-	ok, err = restartedPrimary.Acquire(ctx, g.Resource, "fresh-primary")
+	ok, err = restartedPrimary.Acquire(ctx, g.Resource, "fresh-primary", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
-	ok, err = restartedLocal.AcquireResource(ctx, g.Resource, "fresh-local")
+	ok, err = restartedLocal.AcquireResource(ctx, g.Resource, "fresh-local", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
 }
@@ -71,7 +71,7 @@ func TestRegionalAdmissionConcurrentIdentityAcrossGrants(t *testing.T) {
 			defer wg.Done()
 			<-start
 			pod := &slots.Local{DB: integrationDB, Region: local.Region}
-			ok, err := pod.AcquireResource(ctx, first.Resource, "same-request")
+			ok, err := pod.AcquireResource(ctx, first.Resource, "same-request", 0)
 			results <- result{ok, err}
 		}()
 	}
@@ -88,15 +88,15 @@ func TestRegionalAdmissionConcurrentIdentityAcrossGrants(t *testing.T) {
 	require.Equal(t, 1, held)
 	require.Equal(t, 1, records)
 	require.NoError(t, local.ReleaseResource(ctx, first.Resource, "same-request"))
-	ok, err := local.AcquireResource(ctx, first.Resource, "same-request")
+	ok, err := local.AcquireResource(ctx, first.Resource, "same-request", 0)
 	require.NoError(t, err)
 	require.False(t, ok, "released request must not move to another grant")
 	for _, id := range []string{"fresh-one", "fresh-two"} {
-		ok, err = local.AcquireResource(ctx, first.Resource, id)
+		ok, err = local.AcquireResource(ctx, first.Resource, id, 0)
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
-	ok, err = local.AcquireResource(ctx, first.Resource, "over-capacity")
+	ok, err = local.AcquireResource(ctx, first.Resource, "over-capacity", 0)
 	require.NoError(t, err)
 	require.False(t, ok)
 }
@@ -109,10 +109,10 @@ func TestRegionalAdmissionCompositeTransactionRollback(t *testing.T) {
 	tx, err := integrationDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
-	ok, err := p.AcquireTx(ctx, tx, g.Resource, "composite-primary")
+	ok, err := p.AcquireTx(ctx, tx, g.Resource, "composite-primary", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
-	ok, err = l.AcquireResourceTx(ctx, tx, g.Resource, "composite-local")
+	ok, err = l.AcquireResourceTx(ctx, tx, g.Resource, "composite-local", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.NoError(t, tx.Rollback())
@@ -122,10 +122,10 @@ func TestRegionalAdmissionCompositeTransactionRollback(t *testing.T) {
 	require.NoError(t, integrationDB.QueryRow("SELECT used FROM regional_local_slot_grants WHERE lease_id=$1", g.LeaseID).Scan(&local))
 	require.Zero(t, primary)
 	require.Zero(t, local)
-	ok, err = p.Acquire(ctx, g.Resource, "composite-primary")
+	ok, err = p.Acquire(ctx, g.Resource, "composite-primary", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
-	ok, err = l.AcquireResource(ctx, g.Resource, "composite-local")
+	ok, err = l.AcquireResource(ctx, g.Resource, "composite-local", 0)
 	require.NoError(t, err)
 	require.True(t, ok)
 }

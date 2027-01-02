@@ -219,3 +219,58 @@ func TestAPIKeyAdmissionModelsColdCancellationJoinsWithoutCancelingPeer(t *testi
 		})
 	}
 }
+
+func TestOpenAIModelsRegionalLimitedCancellationWaitsForClose(t *testing.T) {
+	for _, bps := range []bool{false, true} {
+		t.Run(map[bool]string{false: "codex", true: "bps"}[bps], func(t *testing.T) {
+			ctx, cancel := WithAPIKeyAdmissionOwner(t.Context())
+			defer cancel()
+			tracker := &auxiliaryRequestTestCache{}
+			barrier := &modelsAdmissionCloseBarrier{closing: make(chan struct{}), allowClose: make(chan struct{})}
+			allow := sync.OnceFunc(func() { close(barrier.allowClose) })
+			defer allow()
+			read := make(chan struct{})
+			s := newAdmissionModelsService(&codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+				barrier.ReadCloser = &codexModelsBlockingBody{ctx: req.Context(), readStarted: read, startedOnce: &sync.Once{}}
+				return &http.Response{StatusCode: http.StatusOK, Body: barrier}, nil
+			}})
+			s.concurrencyService = &ConcurrencyService{cache: tracker}
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				if bps {
+					_, err = s.FetchExcelBPSModelsList(ctx, excelAccount())
+				} else {
+					_, err = s.FetchCodexModelsManifest(ctx, newCodexModelsAPIKeyTestAccount("https://models.example/v1"), "", "")
+				}
+				done <- err
+			}()
+			select {
+			case <-read:
+			case err := <-done:
+				t.Fatalf("did not reach body: %v", err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("body read did not start")
+			}
+			cancel()
+			select {
+			case <-barrier.closing:
+			case <-time.After(2 * time.Second):
+				t.Fatal("body close did not start")
+			}
+			require.NotEmpty(t, tracker.active)
+			require.Zero(t, tracker.releases)
+			allow()
+			select {
+			case err := <-done:
+				require.Error(t, err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("canceled refresh did not return")
+			}
+			require.Equal(t, 1, tracker.releases)
+			require.Empty(t, tracker.active)
+			require.Empty(t, s.openAIModelsCache.entries)
+			require.Empty(t, s.excelBPSModelsCache.entries)
+		})
+	}
+}

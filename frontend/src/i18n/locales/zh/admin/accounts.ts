@@ -1,5 +1,8 @@
 export default {
     accounts: {
+      streamOnly: '仅承接流式请求',
+      streamOnlyImport: '此导入方式不支持预设仅流式。请先关闭开关，导入后在账号编辑中设置。',
+      streamOnlyHint: '非流式对话将使用其他可用账号。',
       domesticRouteAutoSchedule: '国模线路测试自动调度',
       domesticRouteAutoScheduleHint: '每小时沿此账号的出口发送一次短流式请求，可能消耗上游额度。首字低于 3 秒开启调度，达到 3 秒、超时或上游失败时关闭。暂停调度期间继续复测。',
       platformSwitch: {
@@ -187,6 +190,11 @@ export default {
       crsBack: '返回',
       editAccount: '编辑账号',
       deleteAccount: '删除账号',
+      deleteFailed: '账号删除失败，请刷新后重试。',
+      deleteRefreshFailed: '已收到删除结果，但列表未刷新。请刷新查看最新状态。',
+      deletePoolBound: '请先将账号或关联的 Spark 账号移出上游池。',
+      deleteBusy: '账号或检测计划正在更新，请稍后重试。',
+      deleteOutsideScope: '你没有权限删除该账号或其关联账号。',
       searchAccounts: '搜索账号...',
       notes: '备注',
       notesPlaceholder: '请输入备注',

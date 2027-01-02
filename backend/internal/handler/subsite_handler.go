@@ -54,17 +54,52 @@ func (h *SubsiteHandler) List(c *gin.Context) {
 	}
 }
 
+func (h *SubsiteHandler) OpeningConfig(c *gin.Context) {
+	uid, ok := collaborationActor(c, service.ErrSubsiteForbidden)
+	if !ok {
+		return
+	}
+	data, err := h.sites.OpeningConfig(c.Request.Context(), uid)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, data)
+	}
+}
+
 func (h *SubsiteHandler) Create(c *gin.Context) {
 	uid, ok := collaborationActor(c, service.ErrSubsiteForbidden)
 	if !ok {
 		return
 	}
-	var name string
-	if !httputil.DecodeFields(c, map[string]any{"site_name": &name}) {
-		response.BadRequest(c, "Expected site_name")
+	var input service.SubsiteOpeningInput
+	var mode string
+	if !httputil.DecodeFields(c, map[string]any{
+		"site_name": &input.SiteName, "expected_fee": &input.ExpectedFee, "pay_opening_fee": &input.PayOpeningFee,
+		"domain_mode": &mode, "custom_domain": &input.CustomDomain,
+		"platform_prefix": &input.PlatformPrefix, "platform_suffix": &input.PlatformSuffix,
+	}, "expected_fee", "pay_opening_fee", "domain_mode", "custom_domain", "platform_prefix", "platform_suffix") || (input.PayOpeningFee && input.ExpectedFee == "") {
+		response.BadRequest(c, "Expected site_name; confirming payment requires numeric expected_fee")
 		return
 	}
-	data, err := h.sites.Create(c.Request.Context(), uid, name)
+	platform := input.PlatformPrefix != "" || input.PlatformSuffix != ""
+	switch {
+	case (mode == "" || mode == "none") && !platform && input.CustomDomain == "":
+	case mode == "custom" && !platform:
+		domain, err := service.NormalizeSubsiteDomain(input.CustomDomain)
+		if response.ErrorFrom(c, err) {
+			return
+		}
+		input.CustomDomain = domain
+	case mode == "platform" && input.CustomDomain == "" && strings.TrimSpace(input.PlatformPrefix) != "" && strings.TrimSpace(input.PlatformSuffix) != "":
+	default:
+		response.ErrorFrom(c, service.ErrSubsiteInvalid)
+		return
+	}
+	if mode == "custom" || mode == "platform" {
+		c.Header("Cache-Control", "private, no-store")
+		input.RequestHost = subsiteRequestHost(c)
+		input.FrontendHost = h.frontendHost
+	}
+	data, err := h.sites.Create(c.Request.Context(), uid, input)
 	if !response.ErrorFrom(c, err) {
 		response.Created(c, data)
 	}
@@ -168,6 +203,11 @@ func (h *SubsiteHandler) Domains(c *gin.Context) {
 	}
 }
 
+func subsiteRequestHost(c *gin.Context) string {
+	host, _ := service.NormalizeSubsiteDomain((&url.URL{Host: c.Request.Host}).Hostname())
+	return host
+}
+
 func (h *SubsiteHandler) AddDomain(c *gin.Context) {
 	uid, id, ok := ownerSite(c)
 	if !ok {
@@ -179,8 +219,7 @@ func (h *SubsiteHandler) AddDomain(c *gin.Context) {
 		return
 	}
 	domain, err := service.NormalizeSubsiteDomain(raw)
-	requestHost, _ := service.NormalizeSubsiteDomain((&url.URL{Host: c.Request.Host}).Hostname())
-	if err != nil || domain == requestHost || domain == h.frontendHost {
+	if err != nil || domain == subsiteRequestHost(c) || domain == h.frontendHost {
 		response.ErrorFrom(c, service.ErrSubsiteInvalid)
 		return
 	}

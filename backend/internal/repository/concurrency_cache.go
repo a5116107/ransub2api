@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -555,6 +556,7 @@ var (
 )
 
 type concurrencyCache struct {
+	accountAuthority     *sql.DB
 	rdb                  *redis.Client
 	slotTTLSeconds       int // 槽位过期时间（秒）
 	waitQueueTTLSeconds  int // 等待队列过期时间（秒）
@@ -861,18 +863,49 @@ func runScriptInt64Pair(ctx context.Context, rdb *redis.Client, script *redis.Sc
 
 // Account slot operations
 
-func (c *concurrencyCache) AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
-	key := accountSlotKey(accountID)
-	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取，确保多实例时钟一致
-	result, now, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, []string{key, liveAccountSlotKey(accountID)}, maxConcurrency, c.slotTTLSeconds, requestID)
-	if err != nil {
-		return false, err
+// AllowUnlimitedAccount denies stale unlimited snapshots and bound accounts
+// even when the service would otherwise skip the Redis reservation entirely.
+func (c *concurrencyCache) AllowUnlimitedAccount(ctx context.Context, accountID int64) (bool, error) {
+	if c.accountAuthority == nil {
+		return true, nil
 	}
-	if result == 1 {
-		// 成功占槽后标记活跃账号，后台清理即可从索引定位候选账号。
+	ctx, cancel := context.WithTimeout(ctx, accountAdmissionTimeout)
+	defer cancel()
+	var allowed bool
+	err := c.accountAuthority.QueryRowContext(ctx, independentUnlimitedAccountSQL, accountID).Scan(&allowed)
+	return allowed, err
+}
+
+func (c *concurrencyCache) AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
+	var now int64
+	reserve := func(limit int) (bool, error) {
+		if limit > 0 && maxConcurrency > limit {
+			maxConcurrency = limit
+		}
+		// Redis TIME keeps the reservation and index expiration on the same clock.
+		result, timestamp, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, []string{accountSlotKey(accountID), liveAccountSlotKey(accountID)}, maxConcurrency, c.slotTTLSeconds, requestID)
+		now = timestamp
+		return result == 1, err
+	}
+	var ok bool
+	var err error
+	if c.accountAuthority == nil {
+		ok, err = reserve(0)
+	} else {
+		checkCtx, cancel := context.WithTimeout(ctx, accountAdmissionTimeout)
+		defer cancel()
+		ctx = checkCtx
+		ok, err = c.withIndependentAccount(checkCtx, accountID, reserve)
+		if errors.Is(err, errIndependentAccountIneligible) {
+			return false, nil
+		}
+	}
+	if err == nil && ok {
+		// Active indexing is best effort; do not hold the account row or
+		// database connection for this extra Redis round trip.
 		c.touchActiveIndexAt(ctx, accountActiveIndexKey, accountID, now+int64(c.slotTTLSeconds))
 	}
-	return result == 1, nil
+	return ok, err
 }
 
 func (c *concurrencyCache) ReleaseAccountSlot(ctx context.Context, accountID int64, requestID string) error {
@@ -895,6 +928,7 @@ func (c *concurrencyCache) GetAccountConcurrency(ctx context.Context, accountID 
 	return result, nil
 }
 
+// GetAccountConcurrencyBatch counts active slots without reaping expired members.
 func (c *concurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error) {
 	if len(accountIDs) == 0 {
 		return map[int64]int{}, nil
@@ -904,24 +938,21 @@ func (c *concurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, accou
 	if err != nil {
 		return nil, fmt.Errorf("redis TIME: %w", err)
 	}
-	cutoffTime := now.Unix() - int64(c.slotTTLSeconds)
-
+	// Exclusive lower bounds match the cleanup worker's inclusive cutoff.
+	regularMin := "(" + strconv.FormatInt(now.Unix()-int64(c.slotTTLSeconds), 10)
+	liveMin := "(" + strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10)
 	pipe := c.rdb.Pipeline()
 	type accountCmd struct {
-		accountID int64
-		zcardCmd  *redis.IntCmd
-		liveCmd   *redis.IntCmd
+		accountID  int64
+		regularCmd *redis.IntCmd
+		liveCmd    *redis.IntCmd
 	}
 	cmds := make([]accountCmd, 0, len(accountIDs))
 	for _, accountID := range accountIDs {
-		slotKey := accountSlotKeyPrefix + strconv.FormatInt(accountID, 10)
-		liveKey := liveAccountSlotKeyPrefix + strconv.FormatInt(accountID, 10)
-		pipe.ZRemRangeByScore(ctx, slotKey, "-inf", strconv.FormatInt(cutoffTime, 10))
-		pipe.ZRemRangeByScore(ctx, liveKey, "-inf", strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10))
 		cmds = append(cmds, accountCmd{
-			accountID: accountID,
-			zcardCmd:  pipe.ZCard(ctx, slotKey),
-			liveCmd:   pipe.ZCard(ctx, liveKey),
+			accountID:  accountID,
+			regularCmd: pipe.ZCount(ctx, accountSlotKey(accountID), regularMin, "+inf"),
+			liveCmd:    pipe.ZCount(ctx, liveAccountSlotKey(accountID), liveMin, "+inf"),
 		})
 	}
 
@@ -931,7 +962,7 @@ func (c *concurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, accou
 
 	result := make(map[int64]int, len(accountIDs))
 	for _, cmd := range cmds {
-		result[cmd.accountID] = int(cmd.zcardCmd.Val() + cmd.liveCmd.Val())
+		result[cmd.accountID] = int(cmd.regularCmd.Val() + cmd.liveCmd.Val())
 	}
 	return result, nil
 }
@@ -1349,6 +1380,60 @@ func (c *concurrencyCache) ReleaseOpenAIWSIngressLease(ctx context.Context, apiK
 	return c.rdb.ZRem(ctx, openAIWSIngressLeaseKey(apiKeyID), leaseID).Err()
 }
 
+const accountAdmissionTimeout = 2 * time.Second
+
+var errIndependentAccountIneligible = errors.New("account no longer eligible for independent capacity")
+
+// Hold the current account row through the Redis operation so rebinding
+// cannot slip between the eligibility check and the reservation. This
+// transaction writes no SQL state; a later rollback cannot undo Redis.
+func (c *concurrencyCache) withIndependentAccount(ctx context.Context, id int64, reserve func(int) (bool, error)) (bool, error) {
+	tx, err := c.accountAuthority.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var pooled bool
+	var limit int
+	err = tx.QueryRowContext(ctx, `SELECT `+poolBindingSQL+`, concurrency
+		FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable FOR SHARE`, id).Scan(&pooled, &limit)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && pooled) {
+		return false, errIndependentAccountIneligible
+	}
+	if err != nil {
+		return false, err
+	}
+	// The locking statement's snapshot can miss a pause or pool reservation
+	// committed while waiting for the row. Check both on a fresh snapshot.
+	var blocked bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+accountAdmissionPausedSQL+` OR `+previousPoolMemberSQL, id).Scan(&blocked); err != nil {
+		return false, err
+	}
+	if blocked {
+		return false, errIndependentAccountIneligible
+	}
+	return reserve(limit)
+}
+
+// WithLiveAccount serializes Redis ownership transfer with binding changes.
+func (c *concurrencyCache) WithLiveAccount(ctx context.Context, id int64, selectedMax int, move func() (bool, error)) (bool, error) {
+	if c.accountAuthority == nil {
+		return false, service.ErrLiveUnavailable
+	}
+	ok, err := c.withIndependentAccount(ctx, id, func(currentMax int) (bool, error) {
+		// An unlimited selection has no ordinary slot to transfer. Reject it
+		// before touching the Key reservation or creating a Live lease.
+		if selectedMax <= 0 && currentMax > 0 {
+			return false, service.ErrLiveAccountIneligible
+		}
+		return move()
+	})
+	if errors.Is(err, errIndependentAccountIneligible) {
+		return false, service.ErrLiveAccountIneligible
+	}
+	return ok, err
+}
+
 func (c *concurrencyCache) AcquireLiveLease(
 	ctx context.Context,
 	accountID int64,
@@ -1370,9 +1455,12 @@ func (c *concurrencyCache) AcquireLiveLease(
 // user and key reservations into the joint Live lease, so no dimension is
 // counted twice. A missing required source or an aborted handoff fails closed
 // instead of inventing capacity.
-func (c *concurrencyCache) AcquireLiveLeaseTransferring(ctx context.Context, request service.LiveLeaseTransferRequest) (bool, error) {
+func (c *concurrencyCache) AcquireLiveLeaseTransferring(ctx context.Context, request service.LiveLeaseTransferRequest, beforeMove func()) (bool, error) {
 	if c == nil || c.rdb == nil || request.AccountID <= 0 || request.UserID <= 0 || request.APIKeyID <= 0 || request.LeaseID == "" {
 		return false, nil
+	}
+	if beforeMove != nil {
+		beforeMove()
 	}
 	result, err := transferLiveLeaseScript.Run(ctx, c.rdb, []string{
 		accountSlotKey(request.AccountID),
@@ -1648,6 +1736,31 @@ func (c *concurrencyCache) GetAccountWaitingCount(ctx context.Context, accountID
 		return 0, nil
 	}
 	return val, nil
+}
+
+// Regional admission uses SQL for occupancy. Only read Redis wait counters;
+// do not touch the regular account or Live slot sets.
+func (c *concurrencyCache) accountWaitCounts(ctx context.Context, ids []int64) (map[int64]int, error) {
+	pipe := c.rdb.Pipeline()
+	cmds := make(map[int64]*redis.StringCmd, len(ids))
+	for _, id := range ids {
+		if cmds[id] == nil {
+			cmds[id] = pipe.Get(ctx, accountWaitKey(id))
+		}
+	}
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	waits := make(map[int64]int, len(cmds))
+	for id, cmd := range cmds {
+		// A missing earlier key can mask a later error in Exec.
+		n, err := cmd.Int()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return nil, fmt.Errorf("account %d waiting count: %w", id, err)
+		}
+		waits[id] = n
+	}
+	return waits, nil
 }
 
 func (c *concurrencyCache) GetAccountsLoadBatch(ctx context.Context, accounts []service.AccountWithConcurrency) (map[int64]*service.AccountLoadInfo, error) {

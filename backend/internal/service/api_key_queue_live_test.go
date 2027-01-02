@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ type liveTransferCacheStub struct {
 	legacyResult    bool
 	abortCalls      int
 	abortErr        error
+	beforeTransfer  func()
 	onTransfer      func()
 
 	migrateCalls     int
@@ -47,10 +49,16 @@ func (c *liveTransferCacheStub) AcquireLiveLease(context.Context, int64, int, in
 	c.legacyCalls++
 	return c.legacyResult, nil
 }
-func (c *liveTransferCacheStub) AcquireLiveLeaseTransferring(_ context.Context, request LiveLeaseTransferRequest) (bool, error) {
+func (c *liveTransferCacheStub) AcquireLiveLeaseTransferring(_ context.Context, request LiveLeaseTransferRequest, beforeMove func()) (bool, error) {
 	c.transferCalls++
 	c.lastTransfer = request
 	c.transferredKeys = append(c.transferredKeys, request.KeyRequestID)
+	if c.beforeTransfer != nil {
+		c.beforeTransfer()
+	}
+	if beforeMove != nil && !errors.Is(c.transferErr, ErrLiveAccountIneligible) {
+		beforeMove()
+	}
 	if c.onTransfer != nil {
 		c.onTransfer()
 	}
@@ -308,20 +316,24 @@ func (s *liveLoopStoreStub) ClaimLiveController(context.Context, string, string,
 func (s *liveLoopStoreStub) ReleaseLiveController(context.Context, string, string) (bool, error) {
 	return false, nil
 }
-func (s *liveLoopStoreStub) GetLiveController(context.Context, string) (string, error) {
-	return "", nil
+func (s *liveLoopStoreStub) GetLiveController(context.Context, string) (string, string, error) {
+	return "", "", nil
 }
 func (s *liveLoopStoreStub) MarkLiveCallClosed(context.Context, string, time.Duration) (bool, error) {
 	return false, nil
 }
 
 type liveLoopUpstreamStub struct {
-	calls    int
-	failures int
+	calls          int
+	failures       int
+	truncatedFirst bool
 }
 
 func (s *liveLoopUpstreamStub) Do(*http.Request, string, int64, int) (*http.Response, error) {
 	s.calls++
+	if s.calls == 1 && s.truncatedFirst {
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: liveKeyBrokenBody{}}, nil
+	}
 	if s.calls <= s.failures {
 		return nil, errors.New("live sdp transport failure")
 	}
@@ -445,8 +457,291 @@ func TestCreateLiveCallSafeRetryRetainsJointLease(t *testing.T) {
 	require.Equal(t, 1, store.saves)
 }
 
+func TestCreateLiveCallSkipsPoolBindingsBeforeTransfer(t *testing.T) {
+	for _, allBound := range []bool{false, true} {
+		upstream := &liveLoopUpstreamStub{}
+		svc, cache, store := newLiveLoopFixture(t, upstream, true)
+		snapshot := svc.schedulerSnapshot.cache.(*snapshotHydrationCache)
+		for i, a := range snapshot.snapshot {
+			if !allBound && i == 5 {
+				continue
+			}
+			a.Extra = []map[string]any{
+				{"upstream_pool_id": 7, "upstream_pool_concurrency": 2},
+				{"upstream_pool_id": nil}, {"upstream_pool_concurrency": 0},
+				{"upstream_pool_id": "bad"}, {"upstream_pool_id": 0}, {"upstream_pool_id": 8},
+			}[i]
+			require.False(t, a.supportsOpenAIEndpointCapabilityForRequest(t.Context(), OpenAIEndpointCapabilityLive))
+			require.True(t, a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityLive), "in-flight sideband remains supported")
+		}
+		identity := liveLoopIdentity()
+		created, err := svc.CreateLiveCall(context.Background(), liveLoopRequest(), identity, 1)
+		if allBound {
+			require.Error(t, err)
+			require.Nil(t, created)
+			require.Zero(t, cache.transferCalls)
+			require.Zero(t, upstream.calls)
+			require.Zero(t, store.saves)
+			require.Equal(t, "key-req", identity.KeyReservation.RequestID())
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, int64(6), created.Account.ID)
+		require.Equal(t, int64(6), cache.lastTransfer.AccountID)
+		require.Equal(t, 1, cache.transferCalls)
+		require.Equal(t, 1, upstream.calls)
+		require.Equal(t, 1, store.saves)
+	}
+}
+
+type liveBindingChangeCache struct {
+	*liveTransferCacheStub
+	checked     []int64
+	denyAt      int
+	denyThrough int
+}
+
+func (c *liveBindingChangeCache) WithLiveAccount(_ context.Context, id int64, _ int, move func() (bool, error)) (bool, error) {
+	c.checked = append(c.checked, id)
+	if len(c.checked) == c.denyAt || len(c.checked) <= c.denyThrough {
+		return false, ErrLiveAccountIneligible
+	}
+	return move()
+}
+
+func TestCreateLiveCallRechecksPoolOnTransferAndMigration(t *testing.T) {
+	for _, denyAt := range []int{1, 2} {
+		upstream := &liveLoopUpstreamStub{failures: denyAt - 1}
+		svc, inner, store := newLiveLoopFixture(t, upstream, true)
+		cache := &liveBindingChangeCache{liveTransferCacheStub: inner, denyAt: denyAt}
+		svc.concurrencyService.cache = cache
+		identity := liveLoopIdentity()
+		identity.KeyReservation.pauseRenewal = func() {
+			if denyAt == 1 {
+				require.Greater(t, len(cache.checked), 1, "do not pause the original key on a pre-transfer refusal")
+			}
+		}
+		created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), identity, 1)
+		require.NoError(t, err)
+		require.Len(t, cache.checked, denyAt+1)
+		denied := cache.checked[denyAt-1]
+		require.NotEqual(t, denied, created.Account.ID)
+		require.NotEqual(t, denied, cache.lastTransfer.AccountID)
+		require.NotContains(t, cache.migratedAccounts, denied)
+		require.Contains(t, cache.releasedAccountIDs, denied)
+		require.Equal(t, []string{"key-req"}, cache.transferredKeys)
+		require.Equal(t, denyAt-1, cache.migrateCalls)
+		require.Zero(t, cache.releaseLeaseCall)
+		require.Equal(t, denyAt, upstream.calls)
+		require.Equal(t, 1, store.saves)
+	}
+}
+
+func TestCreateLiveCallKeepsKeyRenewalAfterRegionalRefusal(t *testing.T) {
+	upstream := &liveLoopUpstreamStub{}
+	svc, cache, store := newLiveLoopFixture(t, upstream, true)
+	identity := liveLoopIdentity()
+	var paused bool
+	var selected []int64
+	identity.KeyReservation.pauseRenewal = func() { paused = true }
+	identity.BeforeGeneration = func(_ context.Context, account *Account) error {
+		selected = append(selected, account.ID)
+		if len(selected) == 2 {
+			require.False(t, paused, "ordinary key must still renew while qualifying the fallback account")
+		}
+		return nil
+	}
+	cache.beforeTransfer = func() {
+		if cache.transferCalls == 1 {
+			cache.transferResult = false
+			cache.transferErr = ErrLiveAccountIneligible
+		} else {
+			cache.transferResult = true
+			cache.transferErr = nil
+		}
+	}
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), identity, 1)
+	require.NoError(t, err)
+	require.Len(t, selected, 2)
+	require.NotEqual(t, selected[0], created.Account.ID)
+	require.Equal(t, selected[1], created.Account.ID)
+	require.Equal(t, []string{"key-req", "key-req"}, cache.transferredKeys)
+	require.True(t, paused)
+	require.Empty(t, identity.KeyReservation.RequestID())
+	require.Equal(t, 1, upstream.calls)
+	require.Equal(t, 1, store.saves)
+}
+
+func TestCreateLiveCallSkipsFourStaleSelectionsWithoutSpendingSDPAttempts(t *testing.T) {
+	upstream := &liveLoopUpstreamStub{}
+	svc, inner, store := newLiveLoopFixture(t, upstream, true)
+	cache := &liveBindingChangeCache{liveTransferCacheStub: inner, denyThrough: 4}
+	svc.concurrencyService.cache = cache
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), liveLoopIdentity(), 1)
+	require.NoError(t, err)
+	require.Len(t, cache.checked, 5)
+	require.NotContains(t, cache.checked[:4], created.Account.ID)
+	require.Equal(t, 1, cache.transferCalls)
+	require.Equal(t, 1, upstream.calls)
+	require.Equal(t, 1, store.saves)
+}
+
+func TestCreateLiveCallRechecksLocalSnapshotAfterModeration(t *testing.T) {
+	upstream := &liveLoopUpstreamStub{}
+	svc, cache, store := newLiveLoopFixture(t, upstream, true)
+	identity := liveLoopIdentity()
+	var selected int64
+	identity.BeforeGeneration = func(_ context.Context, a *Account) error {
+		selected = a.ID
+		// The new signed view no longer contains any of the old candidates.
+		svc.schedulerSnapshot.SetLocalSnapshotReader(performanceLocalReader{account: &Account{ID: 999}})
+		return nil
+	}
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), identity, 1)
+	require.Error(t, err)
+	require.Nil(t, created)
+	require.NotZero(t, selected)
+	require.Contains(t, cache.releasedAccountIDs, selected)
+	require.Equal(t, "key-req", identity.KeyReservation.RequestID())
+	require.Zero(t, cache.transferCalls)
+	require.Zero(t, upstream.calls)
+	require.Zero(t, store.saves)
+}
+
+func TestCreateLiveCallRejectsStaleUnlimitedLocalSnapshot(t *testing.T) {
+	upstream := &liveLoopUpstreamStub{}
+	svc, cache, store := newLiveLoopFixture(t, upstream, true)
+	snapshot := svc.schedulerSnapshot
+	accounts := snapshot.cache.(*snapshotHydrationCache).snapshot[:2]
+	for _, account := range accounts {
+		account.Concurrency = 0
+	}
+	replica := regionalTestReplica(t, filepath.Join(t.TempDir(), "live"), true)
+	doc := RegionalSchedulerDocument{Version: 2,
+		Buckets: []RegionalSchedulerBucket{{Bucket: SchedulerBucket{Platform: PlatformOpenAI, Mode: SchedulerModeSingle}, Accounts: accounts}},
+		Availability: []RegionalAccountAvailability{
+			{AccountID: accounts[0].ID, Reports: []*AvailabilityReport{}},
+			{AccountID: accounts[1].ID, Reports: []*AvailabilityReport{}},
+		},
+	}
+	publish := func(ctx context.Context) error {
+		body, err := json.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		return replica.PublishNext(ctx, "test", time.Minute, body)
+	}
+	require.NoError(t, publish(t.Context()))
+	reader, err := NewRegionalSchedulerReader(replica)
+	require.NoError(t, err)
+	snapshot.SetLocalSnapshotReader(reader)
+	identity := liveLoopIdentity()
+	var staleID int64
+	identity.BeforeGeneration = func(ctx context.Context, selected *Account) error {
+		if staleID != 0 {
+			return nil
+		}
+		staleID = selected.ID
+		for _, account := range accounts {
+			if account.ID == staleID {
+				account.Concurrency = 1
+			}
+		}
+		return publish(ctx)
+	}
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), identity, 1)
+	require.NoError(t, err)
+	require.NotZero(t, staleID)
+	require.NotEqual(t, staleID, created.Account.ID, "a newly limited account cannot take over without an ordinary account slot")
+	require.Equal(t, created.Account.ID, cache.lastTransfer.AccountID)
+	require.Equal(t, []string{"key-req"}, cache.transferredKeys)
+	require.Equal(t, 1, upstream.calls)
+	require.Equal(t, 1, store.saves)
+}
+
+func TestLiveSidebandReconnectAfterPoolBinding(t *testing.T) {
+	a := &Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{"upstream_pool_id": 7}, Credentials: map[string]any{"access_token": "test-token", "chatgpt_account_id": "acct_test"}}
+	cipher := newLiveAttestationCipher(&config.Config{JWT: config.JWTConfig{Secret: "live-reconnect-test"}})
+	encrypted, err := cipher.Encrypt(`{"v":1,"s":0,"t":"v1.sideband"}`)
+	require.NoError(t, err)
+	dialer := &liveTestDialer{conn: newLiveTestFrameConn()}
+	svc := &OpenAIGatewayService{accountRepo: &liveTestAccountRepo{account: a}, openaiWSPassthroughDialer: dialer, liveAttestationCipher: cipher}
+	conn, err := svc.dialLiveSideband(t.Context(), &LiveCallRecord{CallID: "call_reconnect", AccountID: a.ID, AttestationCiphertext: encrypted})
+	require.NoError(t, err)
+	require.Same(t, dialer.conn, conn)
+	a.Extra[OpenAIProxyModeKey] = OpenAIProxyModeRequest
+	dialer.url = ""
+	_, err = svc.dialLiveSideband(t.Context(), &LiveCallRecord{CallID: "call_reconnect", AccountID: a.ID, AttestationCiphertext: encrypted})
+	require.ErrorIs(t, err, errOpenAIRequestProxyUnavailable)
+	require.Empty(t, dialer.url, "a reconnect must never switch to direct egress")
+}
+
+func TestLiveMediaObserverLookupTimeoutIsNotExpiry(t *testing.T) {
+	call := &LiveCallRecord{CallHash: "slow", Controller: LiveControllerObserver, ControllerOwner: "old", ExpiresAt: time.Now().Add(time.Hour)}
+	store := &liveTestStore{getControllerErr: context.DeadlineExceeded}
+	require.NoError(t, store.SaveLiveCall(t.Context(), call, time.Hour))
+	conn := newLiveTestFrameConn()
+	defer conn.Close()
+	svc := &OpenAIGatewayService{cache: store}
+	err := svc.runLiveObserverConnection(call, conn)
+	require.Error(t, err)
+	require.False(t, liveSessionEnded(err), "Redis lookup timeout must not finalize an active call")
+	store.getControllerErr = nil
+	require.NoError(t, checkLiveObserver(store, call))
+	current, err := store.GetLiveCall(t.Context(), call.CallHash)
+	require.NoError(t, err)
+	require.Equal(t, LiveControllerObserver, current.Controller)
+	require.Empty(t, conn.writes)
+}
+
+func TestLiveMediaStaleObserverAfterSlowDial(t *testing.T) {
+	store := &liveTestStore{}
+	call := &LiveCallRecord{CallHash: "handoff", Controller: LiveControllerPending, ExpiresAt: time.Now().Add(time.Second)}
+	require.NoError(t, store.SaveLiveCall(t.Context(), call, time.Hour))
+	claim := func(kind, owner string) {
+		ok, err := store.ClaimLiveController(t.Context(), call.CallHash, kind, owner)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	claim(LiveControllerObserver, "old")
+	old, err := store.GetLiveCall(t.Context(), call.CallHash)
+	require.NoError(t, err)
+	claim(LiveControllerProxy, "proxy")
+	ok, err := store.ReleaseLiveController(t.Context(), call.CallHash, "proxy")
+	require.NoError(t, err)
+	require.True(t, ok)
+	claim(LiveControllerObserver, "new")
+	conn := newLiveTestFrameConn()
+	defer conn.Close()
+	conn.reads <- liveTestFrame{messageType: coderws.MessageText, payload: []byte(`{"type":"session.closed"}`)}
+	svc := &OpenAIGatewayService{cache: store}
+	require.ErrorIs(t, svc.runLiveObserverConnection(old, conn), ErrLiveControllerChanged)
+	require.Len(t, conn.reads, 1, "old dial must stop before taking control")
+	require.Empty(t, conn.writes)
+	_, owner, err := store.GetLiveController(t.Context(), call.CallHash)
+	require.NoError(t, err)
+	require.Equal(t, "new", owner)
+}
+
+func TestLiveMediaRPMRefusalIsNotLostSDP(t *testing.T) {
+	for _, storeErr := range []error{nil, io.ErrUnexpectedEOF} {
+		svc, cache, _ := newLiveLoopFixture(t, &liveLoopUpstreamStub{}, true)
+		durable := &liveMediaCleanupStub{liveTransferCacheStub: cache}
+		svc.concurrencyService.cache = durable
+		upstream := &liveLoopUpstreamStub{}
+		svc.httpUpstream = upstream
+		svc.rpmCache = &openAIRPMTestCache{counts: map[int64]int{7: 1}, err: storeErr}
+		account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{"base_rpm": 1}, Credentials: map[string]any{"access_token": "fixture", "chatgpt_account_id": "acct_test"}}
+		_, err := svc.createUpstreamLiveCall(t.Context(), account, liveLoopRequest(), "attestation", &LiveCallRecord{MediaAuthority: durable.LiveMediaAuthority()})
+		require.True(t, IsOpenAIRPMError(err))
+		require.NotErrorIs(t, err, ErrLiveUpstreamUncertain)
+		require.Zero(t, upstream.calls)
+	}
+}
+
 type liveKeyHTTPUpstreamStub struct {
 	liveHTTPUpstreamStub
+	owner           *LiveCallRecord
 	lease           *PersistentUpstreamKeyLease
 	acquireErr      error
 	transportErr    error
@@ -462,7 +757,8 @@ type liveKeyHTTPUpstreamStub struct {
 	releases        int
 }
 
-func (s *liveKeyHTTPUpstreamStub) AcquirePersistentUpstreamKeySlots(_ context.Context, req *http.Request) (*PersistentUpstreamKeyLease, error) {
+func (s *liveKeyHTTPUpstreamStub) AcquirePersistentUpstreamKeySlots(ctx context.Context, req *http.Request) (*PersistentUpstreamKeyLease, error) {
+	s.owner = LiveMediaKeyOwnerFromContext(ctx)
 	if s.onAcquire != nil {
 		s.onAcquire()
 	}
@@ -471,6 +767,10 @@ func (s *liveKeyHTTPUpstreamStub) AcquirePersistentUpstreamKeySlots(_ context.Co
 	}
 	fingerprints := config.UpstreamCredentialFingerprints(req)
 	s.lease = &PersistentUpstreamKeyLease{Authority: "redis", Member: "live:fixture", Fingerprints: fingerprints, Resources: []PersistentUpstreamKeyResource{{Fingerprint: fingerprints[0]}}}
+	if s.owner != nil {
+		s.lease.Authority = s.owner.MediaAuthority
+		s.lease.Resources[0].ResourceID = 1
+	}
 	return s.lease, nil
 }
 
@@ -543,7 +843,7 @@ func TestLiveSharedKeyCreationOutcomeAndNoUnsafeReplay(t *testing.T) {
 			upstream := test.upstream
 			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: &upstream}
 			account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "live-token", "chatgpt_account_id": "acct_test"}}
-			created, err := svc.createUpstreamLiveCall(t.Context(), account, liveLoopRequest(), "attestation")
+			created, err := svc.createUpstreamLiveCall(t.Context(), account, liveLoopRequest(), "attestation", nil)
 			if test.wantError {
 				require.Error(t, err)
 				require.Nil(t, created)
@@ -611,10 +911,230 @@ func TestLiveSharedKeyHandoffAndPreSendCancellation(t *testing.T) {
 	upstream = &liveKeyHTTPUpstreamStub{onAcquire: cancel}
 	svc.httpUpstream = upstream
 	account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "live-token", "chatgpt_account_id": "acct_test"}}
-	_, err = svc.createUpstreamLiveCall(ctx, account, liveLoopRequest(), "attestation")
+	_, err = svc.createUpstreamLiveCall(ctx, account, liveLoopRequest(), "attestation", nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, upstream.calls)
 	require.Equal(t, 1, upstream.releases)
+}
+
+type liveMediaCleanupStub struct {
+	*liveTransferCacheStub
+	confirmations []bool
+	finished      *LiveCallRecord
+	rejectErr     error
+	rejections    int
+	fail          bool
+}
+
+func (*liveMediaCleanupStub) LiveMediaAuthority() string { return "regional:local:west" }
+
+func (c *liveMediaCleanupStub) RejectLiveMediaKey(_ context.Context, owner *LiveCallRecord) error {
+	c.rejections++
+	c.finished = owner
+	if c.rejectErr != nil {
+		return c.rejectErr
+	}
+	c.accountRelease++
+	return nil
+}
+
+func (c *liveMediaCleanupStub) FinishLiveMedia(_ context.Context, owner *LiveCallRecord, confirmed bool) error {
+	c.finished = owner
+	c.confirmations = append(c.confirmations, confirmed)
+	if c.fail {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+func TestLiveMediaBindFailureStopsBeforeSend(t *testing.T) {
+	svc, cache, _ := newLiveLoopFixture(t, &liveLoopUpstreamStub{}, true)
+	durable := &liveMediaCleanupStub{liveTransferCacheStub: cache}
+	svc.concurrencyService.cache = durable
+	upstream := &liveKeyHTTPUpstreamStub{acquireErr: ErrLiveIdentityMismatch}
+	svc.httpUpstream = upstream
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), liveLoopIdentity(), 1)
+	require.ErrorIs(t, err, ErrLiveIdentityMismatch)
+	require.Nil(t, created)
+	require.NotNil(t, upstream.owner)
+	require.Equal(t, durable.LiveMediaAuthority(), upstream.owner.MediaAuthority)
+	require.Nil(t, upstream.owner.UpstreamKeyLease)
+	require.Zero(t, upstream.calls)
+	require.Zero(t, upstream.releases)
+	require.Positive(t, cache.accountRelease)
+	require.Empty(t, durable.confirmations)
+}
+
+func TestLiveMediaRejectErrorStopsFailover(t *testing.T) {
+	svc, cache, _ := newLiveLoopFixture(t, &liveLoopUpstreamStub{}, true)
+	durable := &liveMediaCleanupStub{liveTransferCacheStub: cache, rejectErr: io.ErrUnexpectedEOF}
+	svc.concurrencyService.cache = durable
+	upstream := &liveKeyHTTPUpstreamStub{status: http.StatusUnauthorized}
+	svc.httpUpstream = upstream
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), liveLoopIdentity(), 1)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.NotErrorIs(t, err, ErrLiveUpstreamUncertain)
+	require.Nil(t, created)
+	require.Equal(t, 1, upstream.calls)
+	require.Zero(t, upstream.releases)
+	require.Zero(t, cache.migrateCalls)
+	require.Same(t, upstream.owner, durable.finished)
+	require.Equal(t, []bool{true}, durable.confirmations)
+}
+
+func TestLiveMediaLostSDPWithoutPersistentKey(t *testing.T) {
+	upstream := &liveLoopUpstreamStub{failures: 1}
+	svc, cache, _ := newLiveLoopFixture(t, upstream, true)
+	durable := &liveMediaCleanupStub{liveTransferCacheStub: cache}
+	svc.concurrencyService.cache = durable
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), liveLoopIdentity(), 1)
+	require.Nil(t, created)
+	require.ErrorIs(t, err, ErrLiveUpstreamUncertain)
+	require.Equal(t, 1, upstream.calls)
+	require.Equal(t, []bool{false}, durable.confirmations)
+	require.Zero(t, cache.accountRelease)
+}
+
+func TestLiveMediaRejectedBeforeTruncatedBody(t *testing.T) {
+	svc, cache, _ := newLiveLoopFixture(t, &liveLoopUpstreamStub{}, true)
+	durable := &liveMediaCleanupStub{liveTransferCacheStub: cache}
+	svc.concurrencyService.cache = durable
+	upstream := &liveKeyHTTPUpstreamStub{status: http.StatusUnauthorized, brokenBody: true}
+	svc.httpUpstream = upstream
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), liveLoopIdentity(), 1)
+	require.Nil(t, created)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrLiveUpstreamUncertain)
+	var refusal *UpstreamFailoverError
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, http.StatusUnauthorized, refusal.StatusCode)
+	require.Empty(t, durable.confirmations)
+	require.Positive(t, upstream.calls)
+	require.Equal(t, upstream.calls, durable.rejections)
+	require.Zero(t, upstream.releases)
+}
+
+func TestLiveMediaPreSendProxyRefusal(t *testing.T) {
+	svc, cache, _ := newLiveLoopFixture(t, &liveLoopUpstreamStub{}, true)
+	durable := &liveMediaCleanupStub{liveTransferCacheStub: cache}
+	svc.concurrencyService.cache = durable
+	upstream := &liveKeyHTTPUpstreamStub{}
+	svc.httpUpstream = upstream
+	for _, account := range svc.schedulerSnapshot.cache.(*snapshotHydrationCache).snapshot {
+		account.Extra = map[string]any{OpenAIProxyModeKey: OpenAIProxyModeRequest}
+	}
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), liveLoopIdentity(), 1)
+	require.Nil(t, created)
+	require.ErrorIs(t, err, errOpenAIRequestProxyUnavailable)
+	require.Zero(t, upstream.calls)
+	require.NotErrorIs(t, err, ErrLiveUpstreamUncertain)
+	require.Empty(t, durable.confirmations)
+	require.Equal(t, 1, cache.releaseLeaseCall)
+	require.Equal(t, cache.accountRelease, durable.rejections)
+	require.Zero(t, upstream.releases)
+}
+
+func TestLiveMediaRedisCompatibility(t *testing.T) {
+	t.Run("408 releases key", func(t *testing.T) {
+		svc, _, _ := newLiveLoopFixture(t, &liveLoopUpstreamStub{}, true)
+		upstream := &liveKeyHTTPUpstreamStub{status: http.StatusRequestTimeout}
+		svc.httpUpstream = upstream
+		_, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), liveLoopIdentity(), 1)
+		var refusal *UpstreamFailoverError
+		require.ErrorAs(t, err, &refusal)
+		require.Equal(t, http.StatusRequestTimeout, refusal.StatusCode)
+		require.NotErrorIs(t, err, ErrLiveUpstreamUncertain)
+		require.Positive(t, upstream.calls)
+		require.Equal(t, upstream.calls, upstream.releases)
+	})
+	t.Run("truncated 400 retains retry", func(t *testing.T) {
+		upstream := &liveLoopUpstreamStub{truncatedFirst: true}
+		svc, _, _ := newLiveLoopFixture(t, upstream, true)
+		created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), liveLoopIdentity(), 1)
+		require.NoError(t, err)
+		require.NotNil(t, created)
+		require.Equal(t, 2, upstream.calls)
+	})
+}
+
+type liveMediaUnavailableStore struct{ *liveLoopStoreStub }
+
+func (*liveMediaUnavailableStore) MarkLiveCallClosed(context.Context, string, time.Duration) (bool, error) {
+	return false, io.ErrUnexpectedEOF
+}
+
+func TestLiveMediaConfirmationSurvivesUsageStoreFailure(t *testing.T) {
+	svc, cache, store := newLiveLoopFixture(t, &liveLoopUpstreamStub{}, true)
+	durable := &liveMediaCleanupStub{liveTransferCacheStub: cache}
+	svc.concurrencyService.cache = durable
+	usage := &liveTestUsageRepo{}
+	svc.cache, svc.usageLogRepo = &liveMediaUnavailableStore{store}, usage
+	svc.finalizeLiveCall(&LiveCallRecord{AccountID: 1, UserID: 2, APIKeyID: 3, LeaseID: "ended"}, true)
+	require.Equal(t, []bool{true}, durable.confirmations)
+	require.Empty(t, usage.logs)
+}
+
+func TestLiveMediaRedisEndBeforeUsageFailure(t *testing.T) {
+	svc, _, store := newLiveLoopFixture(t, &liveLoopUpstreamStub{}, true)
+	keys := &liveKeyHTTPUpstreamStub{}
+	svc.cache, svc.httpUpstream = &liveMediaUnavailableStore{store}, keys
+	call := &LiveCallRecord{LeaseID: "ended", UpstreamKeyLease: &PersistentUpstreamKeyLease{Member: "live:fixture"}}
+	require.False(t, svc.acceptLiveEndFrame(call, coderws.MessageText, []byte(`{"type":"session.ended"`)))
+	require.False(t, svc.acceptLiveEndFrame(call, coderws.MessageBinary, []byte(`{"type":"session.ended"}`)))
+	require.Zero(t, keys.releases)
+	require.True(t, svc.acceptLiveEndFrame(call, coderws.MessageText, []byte(`{"type":"session.ended"}`)))
+	require.Equal(t, 1, keys.releases)
+}
+
+func TestLiveMediaSidebandChecksOwnerWithoutUpstreamKey(t *testing.T) {
+	svc, cache, _ := newLiveLoopFixture(t, &liveLoopUpstreamStub{}, true)
+	store := &liveTestStore{}
+	svc.cache = store
+	svc.concurrencyService.cache = &liveMediaCleanupStub{liveTransferCacheStub: cache}
+	call := &LiveCallRecord{CallID: "local", CallHash: hashLiveCallID("local"), AccountID: 1, UserID: 20, APIKeyID: 9, LeaseID: "joint", MediaAuthority: "regional:local:east"}
+	require.NoError(t, store.SaveLiveCall(t.Context(), call, time.Hour))
+	_, err := svc.GetLiveCallForIdentity(t.Context(), call.CallID, liveLoopIdentity())
+	require.ErrorIs(t, err, ErrLiveCallNotFound)
+	call.MediaAuthority = svc.liveMediaAuthority()
+	require.NoError(t, store.SaveLiveCall(t.Context(), call, time.Hour))
+	_, err = svc.GetLiveCallForIdentity(t.Context(), call.CallID, liveLoopIdentity())
+	require.NoError(t, err)
+	svc.concurrencyService.cache = cache
+	_, err = svc.GetLiveCallForIdentity(t.Context(), call.CallID, liveLoopIdentity())
+	require.ErrorIs(t, err, ErrLiveCallNotFound)
+}
+
+func TestLiveMediaCleanupIndependentOfUsage(t *testing.T) {
+	svc, cache, _ := newLiveLoopFixture(t, &liveLoopUpstreamStub{}, true)
+	durable := &liveMediaCleanupStub{liveTransferCacheStub: cache}
+	svc.concurrencyService.cache = durable
+	upstream := &liveKeyHTTPUpstreamStub{transportErr: io.ErrUnexpectedEOF}
+	upstream.onSend = func() {
+		require.NotNil(t, upstream.owner)
+		require.Same(t, upstream.lease, upstream.owner.UpstreamKeyLease)
+	}
+	svc.httpUpstream = upstream
+	created, err := svc.CreateLiveCall(t.Context(), liveLoopRequest(), liveLoopIdentity(), 1)
+	require.Nil(t, created)
+	require.ErrorIs(t, err, ErrLiveUpstreamUncertain)
+	require.Equal(t, 1, upstream.calls)
+	require.Same(t, upstream.owner, durable.finished)
+	require.Same(t, upstream.lease, durable.finished.UpstreamKeyLease)
+	require.Zero(t, upstream.releases)
+	require.Zero(t, cache.accountRelease, "uncertain media must not be detached as an ordinary refusal")
+	require.Equal(t, []bool{false}, durable.confirmations)
+	store := &liveTestStore{}
+	record := &LiveCallRecord{CallHash: hashLiveCallID("cleanup"), AccountID: 1, UserID: 2, APIKeyID: 3, LeaseID: "cleanup", CreatedAt: time.Now()}
+	require.NoError(t, store.SaveLiveCall(t.Context(), record, time.Hour))
+	usage := &liveTestUsageRepo{}
+	svc.cache, svc.usageLogRepo = store, usage
+	durable.fail = true
+	svc.finalizeLiveCall(record, false)
+	require.Equal(t, []bool{false, false, false}, durable.confirmations, "one bounded cleanup retry without another media request")
+	durable.fail = false
+	svc.finalizeLiveCall(record, true)
+	require.True(t, durable.confirmations[len(durable.confirmations)-1])
+	require.Len(t, usage.logs, 1)
 }
 
 func TestLiveSharedKeyFinalizationRequiresUpstreamClosure(t *testing.T) {

@@ -146,7 +146,7 @@ func newGatewayCacheAffinityHandler(t *testing.T, cache service.GatewayCache, gr
 	return &GatewayHandler{
 		gatewayService: gateway, billingCacheService: billing, cfg: cfg, maxAccountSwitches: 1, maxAccountSwitchesGemini: 1,
 		concurrencyHelper:   NewConcurrencyHelper(concurrency, SSEPingFormatClaude, 0),
-		geminiCompatService: service.NewGeminiMessagesCompatService(accountRepo, groupRepo, cache, snapshot, nil, rateLimits, upstream, nil, cfg),
+		geminiCompatService: service.NewGeminiMessagesCompatService(accountRepo, groupRepo, cache, snapshot, nil, rateLimits, upstream, nil, concurrency, cfg),
 	}, slots, groupRepo
 }
 

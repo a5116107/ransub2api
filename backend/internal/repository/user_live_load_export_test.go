@@ -22,6 +22,10 @@ func NewUserLiveLoadTestRequest(t *testing.T, c *UserLiveLoadTestCache) (service
 	return userLiveLoadUnlimitedRequest(t, c.regionalConcurrencyCache)
 }
 
+func (c *UserLiveLoadTestCache) AcquireUnlimitedLiveSource(t *testing.T, r *service.LiveLeaseTransferRequest) {
+	acquireUnlimitedLiveSource(t, c.regionalConcurrencyCache, r)
+}
+
 func (c *UserLiveLoadTestCache) Database() *sql.DB { return c.database() }
 func (c *UserLiveLoadTestCache) Region() string    { return c.region() }
 

@@ -357,58 +357,9 @@ test('shows validation errors for invalid inputs', async ({ page }) => {
 
 ## Integration with Navigation Guards
 
-### Router Guard Example
-
-```typescript
-import { useAuthStore } from '@/stores'
-
-router.beforeEach((to, from, next) => {
-  const authStore = useAuthStore()
-
-  // Redirect authenticated users away from auth pages
-  if (authStore.isAuthenticated && (to.path === '/login' || to.path === '/register')) {
-    next('/dashboard')
-    return
-  }
-
-  // Redirect unauthenticated users to login
-  if (to.meta.requiresAuth && !authStore.isAuthenticated) {
-    next({
-      path: '/login',
-      query: { redirect: to.fullPath }
-    })
-    return
-  }
-
-  next()
-})
-```
+The [router](../../router/README.md) already handles restoration, role checks and login redirects. Keep password, passkey and second-factor success in [LoginView](LoginView.vue) on the same `finishLogin` path. A second-factor challenge is not a successful login.
 
 ## Customization Examples
-
-### Custom Success Redirect
-
-```typescript
-// In LoginView.vue
-async function handleLogin(): Promise<void> {
-  try {
-    await authStore.login({
-      username: formData.username,
-      password: formData.password
-    })
-
-    appStore.showSuccess('Login successful!')
-
-    // Custom redirect logic
-    const isAdmin = authStore.isAdmin
-    const redirectTo = isAdmin ? '/admin/dashboard' : '/dashboard'
-
-    await router.push(redirectTo)
-  } catch (error) {
-    // Error handling...
-  }
-}
-```
 
 ### Custom Validation Rules
 
@@ -544,62 +495,13 @@ import LoginView from '@/views/auth/LoginView.vue'; // ❌ Eager loaded
 
 ## Common Issues and Solutions
 
-### Issue: Token not persisting after refresh
+### Issue: Login lost on refresh or stuck redirecting
 
-```typescript
-// Solution: Initialize auth state on app mount
-// In main.ts or App.vue
-import { useAuthStore } from '@/stores'
-
-const authStore = useAuthStore()
-authStore.checkAuth() // Restore auth from localStorage
-```
-
-### Issue: Redirect loop after login
-
-```typescript
-// Solution: Check router guard logic
-router.beforeEach((to, from, next) => {
-  const authStore = useAuthStore()
-
-  // ✅ Correct: Check specific routes
-  if (authStore.isAuthenticated && (to.path === '/login' || to.path === '/register')) {
-    next('/dashboard')
-    return
-  }
-
-  // ❌ Wrong: Blanket redirect
-  // if (authStore.isAuthenticated) {
-  //   next('/dashboard'); // This causes loops!
-  // }
-
-  next()
-})
-```
+Check the initial `/auth/me` response and site mode. An observer's default page is `/admin/accounts`, not the customer dashboard. A blocked customer has no protected destination in backend-only mode. Do not add a second `beforeEach` or `checkAuth()` call to the component.
 
 ### Issue: Form not clearing after successful submission
 
-```typescript
-// Solution: Reset form data
-async function handleLogin(): Promise<void> {
-  try {
-    await authStore.login({...});
-
-    // Reset form
-    formData.username = '';
-    formData.password = '';
-    formData.remember = false;
-
-    // Clear errors
-    errors.username = '';
-    errors.password = '';
-
-    await router.push('/dashboard');
-  } catch (error) {
-    // Error handling...
-  }
-}
-```
+Reset the form after the last required factor succeeds. Use `finishLogin()` rather than navigating directly to the customer dashboard.
 
 ## Additional Resources
 
